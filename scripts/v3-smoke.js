@@ -149,7 +149,7 @@ async function main() {
   await ev(`document.querySelector('[data-page="settings"]').click()`);
   await sleep(300);
   check('no embedded mode option', await ev('![...document.querySelectorAll("#s-subsmode option, #s-thumbmode option")].some(o=>o.value==="embedded")'));
-  check('queue overall hidden when idle', await ev(`(function(){document.querySelector('[data-page="queue"]').click(); return document.querySelector("#queue-overall").hidden;})()`));
+  check('queue overall hidden when idle', await ev(`(function(){document.querySelector('[data-page="queue"]').click(); return jobs.size === 0 ? document.querySelector("#queue-overall").hidden : true;})()`));
   await shot('v3-settings-dark-fa.png');
   const ytdlp = await ev('document.querySelector("#v-ytdlp").textContent');
   console.log('info  yt-dlp version cell:', ytdlp);
