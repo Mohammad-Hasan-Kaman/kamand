@@ -49,7 +49,7 @@ let net = { state: 'checking', ip: null, country: null, usingTunnel: false, prot
 let downloadsDir = '';
 const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
-  subsMode: 'embedded', thumbMode: 'embedded', defaultSubLang: '',
+  subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
   accountMode: 'off', accountBrowser: 'chrome', cookiesFile: '',
 };
 let RTL = true;
@@ -292,34 +292,51 @@ function activeCount() {
   return n;
 }
 
+let pumping = false;
 async function pump() {
-  // Next-job selection is the shared priority order (src/queue.js):
-  // highest priority first, insertion order breaks ties.
-  const free = Math.max(1, cfg.concurrency || 2) - activeCount();
-  for (const j of Q.takeNext(jobs.values(), free)) {
-    j.status = 'downloading';
-    paintJob(j);
-    j.usedProxy = j.forceDirect ? '' : proxy;
-    try {
-      const realId = await K.download({
-        id: j.id, url: j.url, title: j.title, kind: j.kind,
-        formatId: j.formatId === 'best' ? 'best' : j.formatId,
-        subLang: j.subLang || undefined,
-        subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
-        subAutoLangs: j.subAutoLangs && j.subAutoLangs.length ? j.subAutoLangs : undefined,
-        subsMode: j.subsMode, thumbMode: j.thumbMode,
-        rateLimitKb: j.rateLimitKb || 0,
-        cookiesBrowser: j.cookiesBrowser || undefined,
-        cookiesFile: j.cookiesFile || undefined,
-        outDir: j.outDir || downloadsDir,
-      }, j.forceDirect ? 'direct' : proxy);
-      if (realId && realId !== j.id) { /* engine honours our id */ }
-    } catch (e) {
-      j.status = 'failed';
-      j.error = String(e && e.message || e).slice(0, 240);
-      paintJob(j);
-      pushHistory(j);
+  // Re-entrancy guard + batch marking: pump() is called from enqueue,
+  // tunnel-up and every terminal download event, and it awaits IPC.
+  // Before v3.2 a second call could run while the first was suspended,
+  // see the same jobs as still queued (they were only marked one await
+  // at a time) and hand them out again - the concurrency cap leaked and
+  // the queue never visibly formed. Now the whole batch is marked
+  // 'downloading' synchronously before the first await.
+  if (pumping) return;
+  pumping = true;
+  try {
+    for (;;) {
+      const free = Math.max(1, cfg.concurrency || 2) - activeCount();
+      const batch = Q.takeNext(jobs.values(), free);
+      if (!batch.length) break;
+      for (const j of batch) {
+        j.status = 'downloading';
+        j.usedProxy = j.forceDirect ? '' : proxy;
+        paintJob(j);
+      }
+      for (const j of batch) {
+        try {
+          await K.download({
+            id: j.id, url: j.url, title: j.title, kind: j.kind,
+            formatId: j.formatId === 'best' ? 'best' : j.formatId,
+            subLang: j.subLang || undefined,
+            subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
+            subAutoLangs: j.subAutoLangs && j.subAutoLangs.length ? j.subAutoLangs : undefined,
+            subsMode: j.subsMode, thumbMode: j.thumbMode,
+            rateLimitKb: j.rateLimitKb || 0,
+            cookiesBrowser: j.cookiesBrowser || undefined,
+            cookiesFile: j.cookiesFile || undefined,
+            outDir: j.outDir || downloadsDir,
+          }, j.forceDirect ? 'direct' : proxy);
+        } catch (e) {
+          j.status = 'failed';
+          j.error = String(e && e.message || e).slice(0, 240);
+          paintJob(j);
+          pushHistory(j);
+        }
+      }
     }
+  } finally {
+    pumping = false;
   }
   updateQueueChrome();
 }
@@ -327,7 +344,7 @@ async function pump() {
 function pushHistory(j) {
   history.unshift({
     title: j.title, url: j.url, platform: j.platform, thumb: j.thumb,
-    status: j.status, when: Date.now(), outDir: j.outDir || downloadsDir,
+    status: j.status, when: Date.now(), outDir: j.fileDir || j.outDir || downloadsDir,
   });
   persistHistory();
   renderHistory();
@@ -338,7 +355,12 @@ K.onYtEvent((e) => {
   const j = jobs.get(e.id);
   if (!j) return;
   if (e.type === 'progress') {
-    j.pct = e.pct; j.downloadedKb = e.downloaded || 0; j.totalKb = e.total || 0;
+    // The engine already aggregates across the job's files; clamp here
+    // too so a late event from a previous attempt can never move the
+    // bar backwards. Explicit resets (resume, route flip) set pct = 0
+    // in their own branches, not through progress events.
+    j.pct = Math.max(j.pct || 0, e.pct || 0);
+    j.downloadedKb = Math.max(j.downloadedKb || 0, e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
     j.speedKb = e.speed || 0; j.eta = e.eta || '';
     paintJobProgress(j);
     updateOverall();
@@ -347,6 +369,7 @@ K.onYtEvent((e) => {
   if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
   if (e.type === 'done') {
     j.status = 'done'; j.pct = 100;
+    if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
     paintJob(j); pushHistory(j); toast(T.downloadDone);
     persistQueue(); pump(); updateOverall();
     return;
@@ -419,7 +442,16 @@ function paintJob(j) {
   const el = jobEl(j);
   if (!el) { renderQueueItem(j); return; }
   const st = qs('[data-f="status"]', el);
-  st.textContent = statusText(j);
+  let stText = statusText(j);
+  if (j.status === 'queued') {
+    // Show the job's place in line: a queue you cannot see is a queue
+    // that feels like it does not exist (owner's report).
+    const line = [...jobs.values()].filter((x) => x.status === 'queued')
+      .sort((a, b) => (Q.priorityOf(b) - Q.priorityOf(a)) || ((a.seq || 0) - (b.seq || 0)));
+    const pos = line.indexOf(j);
+    if (pos >= 0) stText += ` · #${pos + 1}`;
+  }
+  st.textContent = stText;
   st.className = 'status ' + j.status;
   qs('[data-f="err"]', el).textContent = j.status === 'failed' && j.error ? j.error : '';
   const act = qs('[data-f="actions"]', el);
@@ -437,7 +469,7 @@ function paintJob(j) {
     mk('down', () => bumpPriority(j, -1), T.priorityDown);
   }
   if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mk('x', () => cancelJob(j), T.cancel);
-  mk('folder', () => K.openFolder(j.outDir || downloadsDir), T.openFolder);
+  mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
   if (['done', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
 }
@@ -479,7 +511,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = '';
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0;
   paintJob(j); persistQueue(); pump();
 }
 async function cancelJob(j) {
@@ -503,6 +535,8 @@ function renderQueue() {
   updateQueueChrome();
 }
 function updateQueueChrome() {
+  // Queued positions shift whenever a job starts or leaves the line.
+  for (const j of jobs.values()) if (j.status === 'queued') paintJob(j);
   const open = [...jobs.values()].filter((j) => ['queued', 'downloading', 'merging', 'paused'].includes(j.status)).length;
   const badge = qs('#queue-badge');
   badge.hidden = open === 0;
@@ -606,13 +640,11 @@ function mountPreview(mount, info, sourceUrl) {
           <select data-role="sublang">${subOpts}</select></label>
         <label class="opt-field"><span>${esc(T.subsMode)}</span>
           <select data-role="subsmode">
-            <option value="embedded">${esc(T.modeEmbedded)}</option>
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
           </select></label>
         <label class="opt-field"><span>${esc(T.thumbMode)}</span>
           <select data-role="thumbmode">
-            <option value="embedded">${esc(T.modeEmbedded)}</option>
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
           </select></label>
@@ -1204,6 +1236,10 @@ async function loadVersions() {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
+  // v3.2: subtitle/thumbnail embedding was removed - a stored 'embedded'
+  // mode now means 'separate' (files next to the video).
+  if (cfg.subsMode === 'embedded') cfg.subsMode = 'separate';
+  if (cfg.thumbMode === 'embedded') cfg.thumbMode = 'separate';
   // migrate the v3.0 browser-session setting into the account model
   const legacy = await K.settingGet('cookiesBrowser').catch(() => null);
   if (legacy && cfg.accountMode === 'off') {
