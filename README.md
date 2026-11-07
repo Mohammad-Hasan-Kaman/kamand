@@ -34,25 +34,32 @@ License     MIT (third-party components keep their own licenses)
 - **Subtitles and thumbnails, next to the video** — subtitles in the
   languages the video itself provides, saved next to the video as a
   separate `.srt`; the thumbnail likewise as an image file, or both
-  skipped. Defaults live in Settings and can be overridden for every
-  single download. Every video downloads into its own folder, so the
-  video and its companion files stay together.
-- **Playlists, channels, profiles and boards** — load a whole listing,
-  review the entries, cap the quality if you like, and queue all of
-  them or just a selection.
+  skipped. The picker shows real language names (in your UI language),
+  manual tracks and auto-generated captions in separate groups.
+  Subtitles are fetched as their own step after the video lands, so a
+  rate-limited captions endpoint (the classic HTTP 429) can no longer
+  fail a finished download. Defaults live in Settings and can be
+  overridden for every single download. Every video downloads into its
+  own folder, so the video and its companion files stay together.
+- **Playlists, channels, profiles and boards** — inside each platform's
+  own page: load a whole listing, review the entries, cap the quality
+  if you like, and queue all of them or just a selection.
 - **In-app YouTube search** — search without leaving the app (20 results,
   videos and playlists). The other platforms offer no public search for the
-  download core to read, so the Search page routes you to each platform's
-  listing page instead of pretending otherwise.
+  download core to read, so the Search page opens each platform's own
+  section instead of pretending otherwise.
 - **A detail page for every result** — clicking a search result opens that
   content's own page: preview, the real qualities the site offers (the
   "best" option names its actual resolution) and the download options.
 - **A section per platform, and every supported site** — the Platforms
-  page gives each platform its own space (its link box, capabilities and
-  shortcuts), and the home page is the directory of everything the
-  engine can download from: over 1,700 sites as searchable icon tiles,
-  read live from yt-dlp itself rather than copied from a marketing page.
-  Each tile opens that site's own page.
+  page gives each platform its own space (its link box, its search
+  where the platform has one, and its listing loader), and the home
+  page is the directory of everything the engine can download from:
+  the main sites behind yt-dlp's 1,700+ extractors — variant entries
+  folded into their main site, broken and adult entries excluded — as
+  a searchable grid of tiles with the sites' real icons, read live
+  from yt-dlp itself rather than copied from a marketing page. Each
+  tile opens that site's own page.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app.
 - **Diagnostics** — your public IP and country, the active routing mode and

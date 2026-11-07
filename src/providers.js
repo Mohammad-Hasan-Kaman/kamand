@@ -185,6 +185,12 @@ const ADULT_HOSTS = [
   'hentai2read.com', 'hentai-foundry.com', 'sankakucomplex.com',
   // Erotica
   'literotica.com', 'asstr.org',
+  // Adult extractors surfaced by the v3.3 directory audit (their sites
+  // also appear in yt-dlp's extractor list, so their hosts block too)
+  'cam4.com', 'cammodels.com', 'hellporno.com', 'lovehomeporn.com',
+  'moviefap.com', 'pornbox.com', 'pornotube.com', 'webcamera.pl',
+  'xxxymovies.com', 'zenporn.com', 'rule34video.com', 'pornflip.com',
+  'porntop.com',
 ];
 
 function hostBlocked(host, list) {
@@ -199,9 +205,79 @@ function isBlocked(url) {
   return hostBlocked(host, ADULT_HOSTS);
 }
 
+/* ------------------------------------------------- sites directory -- */
+/**
+ * Adult sites in yt-dlp's extractor list, as normalized site keys
+ * (lowercase, alphanumerics only). The Home directory never shows them;
+ * ADULT_HOSTS above blocks their URLs at download time. Derived from the
+ * ADULT_HOSTS stems plus the adult extractors yt-dlp ships whose hosts
+ * were not in the download blocklist (added there too, v3.3).
+ */
+const ADULT_SITES = [
+  'pornhub', 'xvideos', 'xnxx', 'xhamster', 'redtube', 'youporn',
+  'spankbang', 'eporner', 'porntrex', 'faphouse', 'tube8', 'beeg', 'txxx',
+  'porndig', 'porn', 'sex', 'youjizz', 'drtuber', 'tnaflix', 'empflix',
+  'keezmovies', 'extremetube', 'alphaporno', 'sunporno', 'perfectgirls',
+  'cliphunter', 'pornhost', 'largeporntube', 'watchmygf', 'porntube',
+  'pornotube', 'jizzbunker', 'fuq', 'zbporn', 'hqporner', 'pornerbros',
+  'dinotube', 'uflash', 'vporn', 'nudevista', 'fapster', 'porn300',
+  'motherless', 'efukt', 'imagefap', 'heavyr', 'xtube', 'chaturbate',
+  'livejasmin', 'stripchat', 'bongacams', 'myfreecams', 'streamate',
+  'camsoda', 'flirt4free', 'liveprivates', 'xlovecam', 'amateurtv',
+  'imlive', 'cams', 'brazzers', 'onlyfans', 'fansly', 'manyvids',
+  'clips4sale', 'bangbros', 'mofos', 'realitykings', 'naughtyamerica',
+  'digitalplayground', 'playboy', 'penthouse', 'hustler', 'vivid',
+  'wicked', 'twistys', 'babes', 'xart', 'metart', 'nubiles', 'teamskeet',
+  'fakehub', 'letsdoeit', 'vixen', 'blacked', 'tushy', 'deeper', 'slayed',
+  'mylf', 'evilangel', 'kink', 'behindkink', 'hardx', 'elegantangel',
+  'hanime', 'hentaihaven', 'rule34', 'rule34video', 'nhentai', 'ehentai',
+  'exhentai', 'hitomi', 'fakku', 'gelbooru', 'xbooru', 'danbooru',
+  'hentai2read', 'hentaifoundry', 'sankakucomplex', 'literotica', 'asstr',
+  'cam4', 'cammodels', 'hellporno', 'lovehomeporn', 'moviefap',
+  'nubilesporn', 'pornbox', 'webcamerapl', 'xxxymovies', 'zenporn',
+  'pornflip', 'porntop',
+];
+
+/**
+ * Reduce yt-dlp's raw extractor list to the main site of each service
+ * (owner's v3.3 call): entries yt-dlp itself marks CURRENTLY BROKEN are
+ * dropped, every "site:variant" entry folds into its base site, the
+ * generic fallback (not a site) is dropped, and adult sites never
+ * appear. A site's display name keeps the spelling of its bare
+ * extractor when one exists.
+ */
+/**
+ * Adult FAMILIES: sub-extractors of these services carry no colon
+ * (PornHubUser, YouPornCategory...), so membership is a prefix test.
+ * Every extractor under one of these names belongs to the adult
+ * service itself - there are no innocent lookalikes under them.
+ */
+const ADULT_FAMILIES = [
+  'pornhub', 'youporn', 'xvideos', 'xhamster', 'xnxx', 'redtube',
+  'spankbang', 'chaturbate', 'stripchat', 'bongacams', 'camsoda',
+  'tnaflix', 'eporner', 'brazzers', 'onlyfans', 'manyvids', 'clips4sale',
+  'nhentai', 'rule34',
+];
+
+function cleanSiteList(names) {
+  const byKey = new Map();
+  const put = (display) => {
+    const key = String(display).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!key || key === 'generic' || ADULT_SITES.includes(key)) return;
+    if (ADULT_FAMILIES.some((f) => key.startsWith(f))) return;
+    if (!byKey.has(key)) byKey.set(key, display);
+  };
+  const usable = (Array.isArray(names) ? names : []).filter(
+    (n) => typeof n === 'string' && !/currently broken/i.test(n));
+  for (const n of usable) if (!n.includes(':')) put(n);
+  for (const n of usable) if (n.includes(':')) put(n.split(':')[0]);
+  return [...byKey.values()]
+    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
 const api = {
   PROVIDERS, FALLBACK, detect, getProvider, getCapabilities, canHandle, hostOf,
-  kindOf, ADULT_HOSTS, isBlocked,
+  kindOf, ADULT_HOSTS, isBlocked, ADULT_SITES, ADULT_FAMILIES, cleanSiteList,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof window !== 'undefined') window.KamanProviders = api;

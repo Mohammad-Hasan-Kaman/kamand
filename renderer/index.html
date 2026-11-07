@@ -26,8 +26,6 @@
         <button class="nav-btn" data-page="home"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
         <button class="nav-btn" data-page="search"><span class="nav-ico" data-ico="search"></span><span data-i18n="navSearch"></span></button>
         <button class="nav-btn" data-page="platforms"><span class="nav-ico" data-ico="grid"></span><span data-i18n="navPlatforms"></span></button>
-        <button class="nav-btn" data-page="new"><span class="nav-ico" data-ico="plus"></span><span data-i18n="navNew"></span></button>
-        <button class="nav-btn" data-page="playlists"><span class="nav-ico" data-ico="playlist"></span><span data-i18n="navPlaylists"></span></button>
         <div class="nav-group" data-i18n="groupLibrary"></div>
         <button class="nav-btn" data-page="queue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
         <button class="nav-btn" data-page="history"><span class="nav-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
@@ -82,6 +80,10 @@
             <span class="platform-tag" id="home-platform" hidden></span>
             <button class="btn btn-primary" id="home-fetch" data-i18n="fetchBtn"></button>
           </div>
+          <div id="home-recent-wrap" hidden>
+            <h3 class="section-h" data-i18n="navHistory"></h3>
+            <div class="list" id="home-recent"></div>
+          </div>
           <div class="sites-head">
             <h3 class="section-h" data-i18n="supportedSites"></h3>
             <span class="sites-count" id="home-sites-count"></span>
@@ -91,10 +93,6 @@
             <input type="text" id="home-sites-filter" class="url-input" spellcheck="false" />
           </div>
           <div class="sites-grid" id="home-sites-grid"></div>
-          <div id="home-recent-wrap" hidden>
-            <h3 class="section-h" data-i18n="navHistory"></h3>
-            <div class="list" id="home-recent"></div>
-          </div>
         </section>
 
         <!-- ======== SEARCH ======== -->
@@ -121,18 +119,6 @@
           <div id="detail-preview"></div>
         </section>
 
-        <!-- ======== NEW DOWNLOAD ======== -->
-        <section class="page" data-page-panel="new">
-          <p class="page-sub" data-i18n="newSub"></p>
-          <div class="paste-box">
-            <input type="text" id="new-url" class="url-input" spellcheck="false" />
-            <span class="platform-tag" id="new-platform" hidden></span>
-            <button class="btn btn-primary" id="new-fetch" data-i18n="fetchBtn"></button>
-          </div>
-          <div class="status-line" id="new-status" hidden></div>
-          <div id="new-preview"></div>
-        </section>
-
         <!-- ======== PLATFORMS ======== -->
         <section class="page" data-page-panel="platforms">
           <p class="page-sub" data-i18n="platformsSub"></p>
@@ -152,8 +138,11 @@
           </div>
           <div class="pf-actions">
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
-            <button class="btn" id="pf-playlists" data-i18n="navPlaylists" hidden></button>
+            <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
+          <div class="status-line" id="pf-status" hidden></div>
+          <div class="kind-line" id="pf-kind" hidden></div>
+          <div id="pf-listing" class="pf-listing"></div>
         </section>
 
         <!-- ======== SITE ======== -->
@@ -174,19 +163,6 @@
             <button class="btn btn-primary" id="site-fetch" data-i18n="fetchBtn"></button>
           </div>
           <div id="site-extra"></div>
-        </section>
-
-        <!-- ======== PLAYLISTS ======== -->
-        <section class="page" data-page-panel="playlists">
-          <p class="page-sub" data-i18n="playlistsSub"></p>
-          <div class="paste-box">
-            <input type="text" id="pl-url" class="url-input" spellcheck="false" />
-            <button class="btn btn-primary" id="pl-load" data-i18n="loadPlaylist"></button>
-          </div>
-          <div class="status-line" id="pl-status" hidden></div>
-          <div class="kind-line" id="pl-kind" hidden></div>
-          <div id="pl-preview"></div>
-          <div id="pl-jobs"></div>
         </section>
 
         <!-- ======== QUEUE ======== -->

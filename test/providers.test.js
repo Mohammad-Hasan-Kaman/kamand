@@ -149,3 +149,37 @@ test('blocklist: coverage spans tubes, cams, studios and hentai', () => {
     'https://hanime.tv/x', 'https://www.motherless.com/x',
   ]) assert.equal(P.isBlocked(u), true, u);
 });
+
+test('blocklist: v3.3 directory-audit hosts block too', () => {
+  for (const u of [
+    'https://www.cam4.com/x', 'https://rule34video.com/x',
+    'https://www.pornbox.com/x', 'https://hellporno.com/x',
+  ]) assert.equal(P.isBlocked(u), true, u);
+});
+
+/* ------------------------------------------------------- site list -- */
+
+test('site list: variants fold into their main site', () => {
+  const out = P.cleanSiteList(['youtube', 'youtube:tab', 'youtube:search', 'vimeo', 'vimeo:album']);
+  assert.deepEqual(out, ['vimeo', 'youtube']);
+});
+
+test('site list: broken entries and the generic fallback are dropped', () => {
+  const out = P.cleanSiteList(['20min (CURRENTLY BROKEN)', 'generic', 'generic:quoted-html', 'acast']);
+  assert.deepEqual(out, ['acast']);
+});
+
+test('site list: adult sites never appear, whatever their form', () => {
+  const out = P.cleanSiteList(['PornHub', 'PornHubUser', 'YouPorn', 'youporn:category', 'XHamster', 'Rule34Video', 'twitch']);
+  assert.deepEqual(out, ['twitch']);
+});
+
+test('site list: colon-only sites keep their prefix as the site name', () => {
+  const out = P.cleanSiteList(['AcademicEarth:Course', 'abc.net.au:iview']);
+  assert.deepEqual(out, ['abc.net.au', 'AcademicEarth']);
+});
+
+test('site list: lookalikes that are not adult survive', () => {
+  const out = P.cleanSiteList(['AdultSwim', 'Bandcamp', 'CamtasiaEmbed']);
+  assert.deepEqual(out, ['AdultSwim', 'Bandcamp', 'CamtasiaEmbed']);
+});

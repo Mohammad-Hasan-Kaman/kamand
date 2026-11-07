@@ -54,7 +54,7 @@ const cfg = {
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', site: 'supportedSites', new: 'navNew', playlists: 'navPlaylists', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -92,8 +92,6 @@ function applyStrings() {
   qsAll('[data-i18n-title]').forEach((el) => { const v = T[el.dataset.i18nTitle]; if (v) el.title = v; });
   qs('#page-title').textContent = T[NAV_KEYS[page]] || '';
   qs('#home-url').placeholder = T.pastePlaceholder || '';
-  qs('#new-url').placeholder = T.pastePlaceholder || '';
-  qs('#pl-url').placeholder = T.playlistPlaceholder || '';
   qs('#search-input').placeholder = T.searchPlaceholder || '';
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
@@ -372,6 +370,7 @@ K.onYtEvent((e) => {
     return;
   }
   if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
+  if (e.type === 'warning') { toast(T.subFailed || e.message || '', false); return; }
   if (e.type === 'done') {
     j.status = 'done'; j.pct = 100;
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
@@ -635,10 +634,29 @@ function mountPreview(mount, info, sourceUrl) {
   const platform = P.detect(sourceUrl) || 'web';
   const wrap = document.createElement('div');
   wrap.className = 'preview card';
-  const subOpts = ['<option value="">' + esc(T.subtitleNone) + '</option>']
-    .concat((info.subtitles || []).map((s) => `<option value="${esc(s.lang)}">${esc(s.name)} (${esc(s.lang)})</option>`))
-    .concat((info.autoSubtitles || []).map((s) => `<option value="${esc(s.lang)}">${esc(s.name)} (${esc(s.lang)}) · ${esc(T.subAuto)}</option>`))
-    .join('');
+  // Subtitle picker (v3.3): language NAMES in the current UI language,
+  // manual tracks and auto-generated captions in separate labelled
+  // groups, each sorted by name. The engine's own name field is baked
+  // in Persian, so names are recomputed here; the option value stays
+  // the language code the engine needs.
+  const langName = (code) => {
+    try {
+      const d = new Intl.DisplayNames([LANG], { type: 'language' });
+      return d.of(code) || code;
+    } catch (_) { return code; }
+  };
+  const subGroup = (list, label) => {
+    if (!list || !list.length) return '';
+    const opts = list.slice()
+      .map((s) => ({ lang: s.lang, name: langName(s.lang) }))
+      .sort((a, b) => a.name.localeCompare(b.name, LANG))
+      .map((s) => `<option value="${esc(s.lang)}">${esc(s.name)} (${esc(s.lang)})</option>`)
+      .join('');
+    return `<optgroup label="${esc(label)}">${opts}</optgroup>`;
+  };
+  const subOpts = '<option value="">' + esc(T.subtitleNone) + '</option>'
+    + subGroup(info.subtitles, T.subtitles)
+    + subGroup(info.autoSubtitles, T.subAuto);
   wrap.innerHTML = `
     <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
@@ -844,14 +862,13 @@ function renderPlatformGrid() {
   if (!grid) return;
   grid.innerHTML = '';
   for (const p of [...P.PROVIDERS, P.FALLBACK]) {
-    grid.appendChild(platformCard(p, () => {
-      if (p.id === 'youtube') { go('search'); qs('#search-input').focus(); }
-      else { go('new'); qs('#new-url').focus(); }
-    }));
+    grid.appendChild(platformCard(p, () => openPlatform(p)));
   }
 }
-/** Explore block on the Search page: same platforms, routed to the
- *  listing page - the honest answer to "why does only YouTube search". */
+/** Explore block on the Search page: every card opens the platform's
+ *  own section (v3.3 - there are no separate New Download or Playlists
+ *  pages anymore; each platform page carries its own paste box, search
+ *  and listing loader). */
 function renderExploreGrid() {
   const grid = qs('#explore-grid');
   if (!grid) return;
@@ -859,8 +876,7 @@ function renderExploreGrid() {
   for (const p of P.PROVIDERS) {
     grid.appendChild(platformCard(p, () => {
       if (p.id === 'youtube') { qs('#search-input').focus(); window.scrollTo(0, 0); return; }
-      go('playlists');
-      qs('#pl-url').focus();
+      openPlatform(p);
     }));
   }
 }
@@ -890,17 +906,17 @@ function openPlatform(p) {
     ${chips ? `<div class="feat-chips">${chips}</div>` : ''}`;
   qs('#pf-url').value = '';
   qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
-  qs('#pf-playlists').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
+  qs('#pf-list').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
+  qs('#pf-status').hidden = true;
+  qs('#pf-kind').hidden = true;
+  qs('#pf-listing').innerHTML = '';
   qs('#pf-url').focus();
 }
 qs('#pf-back').addEventListener('click', () => go('platforms'));
-qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value));
+qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 qs('#pf-search').addEventListener('click', () => { go('search'); qs('#search-input').focus(); });
-qs('#pf-playlists').addEventListener('click', () => {
-  const v = qs('#pf-url').value.trim();
-  go('playlists');
-  if (/^https?:\/\//i.test(v)) { qs('#pl-url').value = v; loadPlaylist(); }
-  else qs('#pl-url').focus();
+qs('#pf-list').addEventListener('click', () => {
+  loadListing(qs('#pf-url').value, qs('#pf-listing'), qs('#pf-status'), qs('#pf-kind'));
 });
 
 /* --------------------------------------------------------- sites ------
@@ -922,17 +938,25 @@ function siteLetters(name) {
 async function loadHomeSites() {
   const grid = qs('#home-sites-grid');
   if (!grid || sitesCache) return;
-  try { sitesCache = await K.extractors(); } catch (_) { sitesCache = []; }
+  try { sitesCache = P.cleanSiteList(await K.extractors()); } catch (_) { sitesCache = []; }
   const count = qs('#home-sites-count');
   if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
   renderHomeSites(qs('#home-sites-filter') ? qs('#home-sites-filter').value : '');
+}
+/** Best-guess domain for a site's favicon: dotted names are domains
+ *  already; bare names get .com. A wrong guess 404s and the tile keeps
+ *  its letter mark - the icon is decoration, never required. */
+function siteDomain(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(n)) return n;
+  return n.replace(/[^a-z0-9]/g, '') + '.com';
 }
 function renderHomeSites(filter) {
   const grid = qs('#home-sites-grid');
   if (!grid || !sitesCache) return;
   const f = String(filter || '').trim().toLowerCase();
   const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}</span><span class="site-name">${esc(n)}</span></button>`).join('');
+  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}<img class="site-favicon" loading="lazy" alt="" src="https://icons.duckduckgo.com/ip3/${esc(siteDomain(n))}.ico" onerror="this.remove()"></span><span class="site-name">${esc(n)}</span></button>`).join('');
 }
 let homeSitesFilterTimer = null;
 qs('#home-sites-filter').addEventListener('input', (e) => {
@@ -951,7 +975,7 @@ function openSite(name) {
   qs('#page-title').textContent = name;
   qs('#site-name').textContent = name;
   const ico = qs('#site-ico');
-  ico.textContent = siteLetters(name);
+  ico.innerHTML = `${esc(siteLetters(name))}<img class="site-favicon" alt="" src="https://icons.duckduckgo.com/ip3/${esc(siteDomain(name))}.ico" onerror="this.remove()">`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
   const extra = qs('#site-extra');
@@ -1003,13 +1027,10 @@ function wirePaste(inputSel, tagSel) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.dispatchEvent(new CustomEvent('kt-fetch')); });
 }
 wirePaste('#home-url', '#home-platform');
-wirePaste('#new-url', '#new-platform');
 wirePaste('#pf-url', '#pf-platform');
-qs('#pf-url').addEventListener('kt-fetch', () => startFetch(qs('#pf-url').value));
-qs('#home-fetch').addEventListener('click', () => startFetch(qs('#home-url').value));
-qs('#home-url').addEventListener('kt-fetch', () => startFetch(qs('#home-url').value));
-qs('#new-fetch').addEventListener('click', () => startFetch(qs('#new-url').value));
-qs('#new-url').addEventListener('kt-fetch', () => startFetch(qs('#new-url').value));
+qs('#pf-url').addEventListener('kt-fetch', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
+qs('#home-fetch').addEventListener('click', () => startFetch(qs('#home-url').value, 'detail', 'home'));
+qs('#home-url').addEventListener('kt-fetch', () => startFetch(qs('#home-url').value, 'detail', 'home'));
 
 function skeletonPreview(mount) {
   mount.innerHTML = `
@@ -1034,18 +1055,13 @@ function friendlyError(raw) {
 let detailFrom = 'search';
 async function startFetch(raw, dest, from) {
   const url = String(raw || '').trim();
-  // dest 'detail' renders into the dedicated detail page (opened from a
-  // search result or a site page); anything else uses the New Download
-  // page as before.
-  const onDetail = dest === 'detail';
-  if (onDetail) detailFrom = from || 'search';
-  go(onDetail ? 'detail' : 'new');
-  if (!onDetail) {
-    qs('#new-url').value = url;
-    qs('#new-url').dispatchEvent(new Event('input'));
-  }
-  const status = qs(onDetail ? '#detail-status' : '#new-status');
-  const mount = qs(onDetail ? '#detail-preview' : '#new-preview');
+  // Everything renders into the dedicated detail page (v3.3: the old
+  // New Download page is gone; Home, platform pages, site pages and
+  // search results all land here, and Back returns to the caller).
+  detailFrom = from || 'search';
+  go('detail');
+  const status = qs('#detail-status');
+  const mount = qs('#detail-preview');
   mount.innerHTML = '';
   if (!/^https?:\/\//i.test(url)) {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
@@ -1083,7 +1099,7 @@ async function runSearch() {
   const status = qs('#search-status');
   const grid = qs('#search-results');
   if (!q) return;
-  if (/^https?:\/\//i.test(q)) { startFetch(q); return; }
+  if (/^https?:\/\//i.test(q)) { startFetch(q, 'detail', 'search'); return; }
   status.textContent = T.searching;
   grid.innerHTML = '';
   for (let i = 0; i < 4; i++) {
@@ -1118,7 +1134,7 @@ function searchCard(it) {
   // card carrying inline Download / Quality buttons.
   el.classList.add('clickable');
   el.addEventListener('click', () => {
-    if (it.isPlaylist) { go('playlists'); qs('#pl-url').value = it.url; loadPlaylist(); return; }
+    if (it.isPlaylist) { startFetch(it.url, 'detail', 'search'); return; }
     startFetch(it.url, 'detail');
   });
   return el;
@@ -1128,11 +1144,13 @@ qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
 /* ----------------------------------------------------- playlists ------ */
-async function loadPlaylist() {
-  const url = qs('#pl-url').value.trim();
-  const status = qs('#pl-status');
-  const kindLine = qs('#pl-kind');
-  const mount = qs('#pl-preview');
+/**
+ * Listing loader (v3.3): lives inside each platform's own page - paste a
+ * playlist / channel / profile / board link there and the entries mount
+ * under it. The standalone Playlists page is gone.
+ */
+async function loadListing(rawUrl, mount, status, kindLine) {
+  const url = String(rawUrl || '').trim();
   mount.innerHTML = '';
   kindLine.hidden = true;
   if (!/^https?:\/\//i.test(url)) {
@@ -1161,8 +1179,6 @@ async function loadPlaylist() {
     }
   }
 }
-qs('#pl-load').addEventListener('click', loadPlaylist);
-qs('#pl-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadPlaylist(); });
 
 /* ------------------------------------------------------- library ------ */
 let libFiles = [];

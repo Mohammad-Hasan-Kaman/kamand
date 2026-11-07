@@ -4,6 +4,43 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.3.0] - 2026-11-07
+
+A third revision from the owner's hands-on test: the sites directory
+shows main sites only with their real icons and no adult entries, the
+standalone New Download and Playlists pages are folded into each
+platform's own page, and subtitles stop being able to kill a download.
+
+### Changed
+
+- **The Home sites directory lists main sites only.** yt-dlp's raw
+  extractor list (1,755 entries) folds every "site:variant" entry into
+  its main site and drops the entries yt-dlp itself marks broken:
+  1,212 main sites remain. Tiles now carry the site's real favicon
+  (letter mark as fallback). Recent downloads moved above the
+  directory, so history is visible without scrolling past it.
+- **No more New Download or Playlists & Profiles pages.** Everything
+  they did now lives where it belongs: pasting a link on Home, on a
+  platform page or on a site page opens the detail page directly, and
+  each platform page carries its own listing loader for playlists,
+  channels, profiles and boards.
+- **The subtitle picker speaks plainly.** Languages are shown by their
+  real names in the current UI language (the engine's list was baked
+  in Persian), manual tracks and auto-generated captions sit in
+  separate labelled groups, each sorted by name.
+
+### Fixed
+
+- **Adult sites in the directory.** The raw extractor list includes
+  adult services; they are now filtered out of the directory entirely
+  (exact names, sub-extractors and whole families), and the audit also
+  added their hosts (cam4.com, rule34video.com, pornbox.com and more)
+  to the always-on download blocklist.
+- **A subtitle 429 no longer fails the download.** Subtitles are
+  fetched as their own step after the media lands; a rate-limited
+  pass is retried once after a pause, and any remaining failure only
+  warns - the finished video is never marked failed over captions.
+
 ## [3.2.0] - 2026-11-07
 
 A second revision from the owner's hands-on test of 3.1.0: the queue and

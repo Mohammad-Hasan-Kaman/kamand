@@ -3,7 +3,7 @@
  * KamanTube v3 - CDP smoke test.
  * Launch the app with --remote-debugging-port=9222 first, then:
  *   node scripts/v3-smoke.js [outDir]
- * Checks: preload bridge, 10 pages + routing, theme switch (dark/light/
+ * Checks: preload bridge, pages + routing (12 panels since v3.3), theme switch (dark/light/
  * system), live language switch fa/en/de with dir flip, tunnel + version
  * IPC. Captures one screenshot per state into outDir.
  */
@@ -54,9 +54,10 @@ async function main() {
   check('preload bridge (window.kaman)', await ev('!!window.kaman'));
   check('providers registry', await ev('!!window.KamanProviders && window.KamanProviders.detect("https://www.tiktok.com/@x/video/1")==="tiktok"'));
   check('queue registry (v3.1 regression)', await ev('!!window.KamanQueue && typeof window.KamanQueue.takeNext==="function"'));
-  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length>=14'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===12'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('v3.3: new/playlists pages are gone', await ev('!document.querySelector("[data-page-panel=new]") && !document.querySelector("[data-page-panel=playlists]") && !document.querySelector("[data-page=new]") && !document.querySelector("[data-page=playlists]")'));
 
-  for (const p of ['search', 'platforms', 'new', 'playlists', 'queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
+  for (const p of ['search', 'platforms', 'queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
     const ok = await ev(`(function(){document.querySelector('[data-page="${p}"]').click();return document.querySelector('[data-page-panel="${p}"]').classList.contains('active');})()`);
     check('route -> ' + p, ok === true);
     await sleep(120);
@@ -136,9 +137,15 @@ async function main() {
   // v3.2: the home page is the sites directory (searchable icon tiles);
   // a tile opens the site's own page; embedding options are gone; the
   // queue overall bar stays hidden while the queue is idle.
+  // v3.3: the directory holds main sites only (no variants, no broken,
+  // no adult), tiles carry favicons, and Recent sits above the grid.
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(1800);
   check('home sites grid populated (1000+)', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length>1000'));
+  check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
+  check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
+  check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));
+  check('recent sits above the sites grid', await ev(`(function(){const w=document.querySelector('#home-recent-wrap'); if(!w||w.hidden) return true; return w.getBoundingClientRect().top < document.querySelector('#home-sites-grid').getBoundingClientRect().top;})()`));
   check('lang select present', await ev('!!document.querySelector("#lang-select")'));
   await ev(`document.querySelector('[data-site="youtube"]').click()`);
   await sleep(500);
@@ -153,6 +160,38 @@ async function main() {
   await shot('v3-settings-dark-fa.png');
   const ytdlp = await ev('document.querySelector("#v-ytdlp").textContent');
   console.log('info  yt-dlp version cell:', ytdlp);
+
+  // v3.3: the platform page carries its own listing loader - a YouTube
+  // playlist URL loads its entries right inside the YouTube section.
+  await ev(`(function(){openPlatform(window.KamanProviders.getProvider('youtube'));})()`);
+  await sleep(400);
+  check('platform page has inline listing button', await ev('!!document.querySelector("#pf-list")'));
+  await ev(`(function(){document.querySelector('#pf-url').value='https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf'; document.querySelector('#pf-list').click();})()`);
+  let pfEntries = 0;
+  for (let i = 0; i < 40 && !pfEntries; i++) {
+    await sleep(1500);
+    pfEntries = await ev('document.querySelectorAll("#pf-listing [data-role=entries] .row-item").length');
+  }
+  check('platform listing loads inline', pfEntries > 0, pfEntries + ' entries');
+  await shot('v33-platform-listing.png');
+
+  // v3.3: pasting a link on Home opens the detail page, and the
+  // subtitle picker is grouped with real language names.
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
+  await ev(`(function(){document.querySelector('#home-url').value='https://www.youtube.com/watch?v=dQw4w9WgXcQ'; document.querySelector('#home-fetch').click();})()`);
+  let detailReady = false;
+  for (let i = 0; i < 40 && !detailReady; i++) {
+    await sleep(1500);
+    detailReady = await ev('!!document.querySelector("[data-page-panel=detail].active") && !!document.querySelector("#detail-preview [data-role=sublang]")');
+  }
+  check('home fetch opens detail with subtitle picker', detailReady === true);
+  check('subtitle picker is grouped (optgroups)', await ev('document.querySelectorAll("#detail-preview [data-role=sublang] optgroup").length>=1'));
+  check('subtitle options use language names', await ev(`(function(){const o=[...document.querySelectorAll('#detail-preview [data-role=sublang] option')]; return o.length>5 && o.some(x=>/[()]/.test(x.textContent) && !/^[a-z-]{2,}$/.test(x.textContent.trim()));})()`));
+  await shot('v33-detail-subs.png');
+  await ev(`document.querySelector('#detail-back').click()`);
+  await sleep(300);
+  check('detail back returns home', await ev('!!document.querySelector("[data-page-panel=home].active")'));
 
   const tun = await ev('window.kaman.tunnelGet().then(s=>({ip:s.ip,country:s.country,active:s.active,usingTunnel:s.usingTunnel}))');
   console.log('info  tunnelGet:', JSON.stringify(tun));

@@ -360,9 +360,11 @@ class YtdlpService extends EventEmitter {
       args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
-    // Subtitles: a separate .srt next to the video, or skipped;
-    // auto-generated captions go through --write-auto-subs (see _subArgs).
-    args.push(...this._subArgs(job, subsMode));
+    // Subtitles are NOT part of the main run (v3.3): they are fetched as
+    // their own step after the media lands (see the close handler). A
+    // subtitle failure - classically YouTube's HTTP 429 on the captions
+    // endpoint - used to fail the whole download with it.
+    const subArgs = this._subArgs(job, subsMode);
     // Thumbnail: a separate image file next to the video (embedding was
     // removed in v3.2 - see the mode normalisation in download()).
     if (job.kind === 'image') {
@@ -398,6 +400,33 @@ class YtdlpService extends EventEmitter {
     child.once('exit', () => clearInterval(hangWatch));
 
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
+
+    // One subtitle-only pass: same output template, same route and
+    // account options as the main run, media skipped.
+    const fetchSubsOnce = () => new Promise((resolve) => {
+      const sArgs = [
+        '--no-warnings', '--skip-download', '--no-playlist',
+        '--socket-timeout', '20', '--trim-filenames', '110',
+        '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
+        ...(proxy ? ['--proxy', proxy] : []),
+        ...(job.cookiesFile ? ['--cookies', String(job.cookiesFile)] : []),
+        ...(job.cookiesBrowser ? ['--cookies-from-browser', String(job.cookiesBrowser)] : []),
+        ...subArgs,
+        job.url,
+      ];
+      let errText = '';
+      let sChild;
+      try { sChild = spawn(this.binPath(), sArgs, { windowsHide: true }); } catch (_) {
+        resolve({ ok: false, rateLimited: false });
+        return;
+      }
+      if (sChild.stderr) sChild.stderr.on('data', (c) => { errText += c.toString(); });
+      sChild.on('error', () => resolve({ ok: false, rateLimited: false }));
+      sChild.on('close', (c) => resolve({
+        ok: c === 0,
+        rateLimited: /429|Too Many Requests/i.test(errText),
+      }));
+    });
 
     send({ type: 'start' });
 
@@ -482,8 +511,25 @@ class YtdlpService extends EventEmitter {
       this._jobs.delete(id);
       if (settled) return;
       settled = true;
-      if (code === 0) send({ type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir });
-      else send({ type: 'error', message: lastError || `exited with code ${code}` });
+      if (code !== 0) {
+        send({ type: 'error', message: lastError || `exited with code ${code}` });
+        return;
+      }
+      const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
+      if (!subArgs.length) { send(doneEv); return; }
+      // The media is complete; subtitles follow as their own step. A
+      // rate-limited (429) pass is retried once after a pause; any other
+      // failure only warns - it never fails the finished download.
+      send({ type: 'merging', message: 'subtitles' });
+      (async () => {
+        let r = await fetchSubsOnce();
+        if (!r.ok && r.rateLimited) {
+          await new Promise((res) => setTimeout(res, 8000));
+          r = await fetchSubsOnce();
+        }
+        if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
+        send(doneEv);
+      })();
     });
 
     return id;
