@@ -141,9 +141,9 @@ test('sub args: manual language, separate file - --write-sub, never --write-auto
     ['--write-sub', '--sub-langs', 'en', '--convert-subs', 'srt']);
 });
 
-test('sub args: manual language, embedded - --embed-subs only', () => {
+test('sub args: legacy embedded mode behaves as separate (embedding removed in v3.2)', () => {
   assert.deepEqual(svc._subArgs(subJob({}), 'embedded'),
-    ['--embed-subs', '--sub-langs', 'en', '--convert-subs', 'srt']);
+    ['--write-sub', '--sub-langs', 'en', '--convert-subs', 'srt']);
 });
 
 test('sub args: auto-only language - --write-auto-subs, never --write-sub', () => {
@@ -153,10 +153,10 @@ test('sub args: auto-only language - --write-auto-subs, never --write-sub', () =
   assert.ok(!args.includes('--embed-subs'));
 });
 
-test('sub args: auto-only language, embedded mode - the written auto caption is embedded', () => {
+test('sub args: auto-only language, legacy embedded mode - written, never embedded', () => {
   const args = svc._subArgs(subJob({ subLangs: [], subAutoLangs: ['en'] }), 'embedded');
   assert.ok(args.includes('--write-auto-subs'));
-  assert.ok(args.includes('--embed-subs'));
+  assert.ok(!args.includes('--embed-subs'));
   assert.ok(!args.includes('--write-sub'));
 });
 

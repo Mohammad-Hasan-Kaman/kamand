@@ -184,12 +184,12 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
-   * Subtitle arguments for a download job. A requested language the video
-   * only has as an auto-generated caption (listed in job.subAutoLangs and
-   * not in job.subLangs) is fetched with --write-auto-subs; an embedded
-   * auto caption is still embedded after being written. Every other case
-   * keeps the manual behaviour: --embed-subs soft-embedded into the
-   * container, or --write-sub as a separate file. A job carrying no
+   * Subtitle arguments for a download job. Subtitles are always a
+   * separate .srt file next to the video - embedding was removed in
+   * v3.2, and a legacy 'embedded' mode value behaves exactly like
+   * 'separate'. A requested language the video only has as an
+   * auto-generated caption (listed in job.subAutoLangs and not in
+   * job.subLangs) is fetched with --write-auto-subs. A job carrying no
    * language lists at all is treated as manual, exactly as before.
    */
   _subArgs(job, subsMode) {
@@ -200,10 +200,9 @@ class YtdlpService extends EventEmitter {
     const out = ['--sub-langs', job.subLang, '--convert-subs', 'srt'];
     if (autoOnly) {
       out.unshift('--write-auto-subs');
-      if (subsMode === 'embedded') out.push('--embed-subs');
       return out;
     }
-    out.unshift(subsMode === 'separate' ? '--write-sub' : '--embed-subs');
+    out.unshift('--write-sub');
     return out;
   }
 
@@ -310,12 +309,14 @@ class YtdlpService extends EventEmitter {
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
     const isAudio = job.kind === 'audio';
-    // Subtitle / thumbnail placement modes: 'embedded' | 'separate' | 'disabled'.
-    // Legacy flags (embedSubs / embedThumb / separateFiles) still honoured.
-    const subsMode = job.subsMode
-      || (job.separateFiles ? 'separate' : (job.embedSubs === false ? 'disabled' : 'embedded'));
-    const thumbMode = job.thumbMode
-      || (job.separateFiles ? 'separate' : (job.embedThumb === false ? 'disabled' : 'embedded'));
+    // Subtitle / thumbnail placement: 'separate' | 'disabled'. Embedding
+    // was removed in v3.2 (owner's call: muxing subs or the thumbnail into
+    // the media file proved unreliable) - subs and the thumbnail are
+    // separate files next to the video. A legacy 'embedded' value, or the
+    // old embed flags, therefore mean 'separate'.
+    const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
+    const subsMode = normMode(job.subsMode, !job.subsMode && job.embedSubs === false);
+    const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     const args = [
       '--no-warnings',
       '--newline',
@@ -329,7 +330,11 @@ class YtdlpService extends EventEmitter {
       '--fragment-retries', '3',
       '--extractor-retries', '3',
       '--merge-output-format', 'mp4',
-      '-o', path.join(outDir, '%(title)s [%(id)s].%(ext)s'),
+      '--trim-filenames', '110',
+      // One folder per video inside the downloads dir (v3.2, owner's
+      // call): the video, its subtitle files and its thumbnail stay
+      // together instead of mixing with every other download.
+      '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
       ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--limit-rate', `${job.rateLimitKb}K`] : []),
@@ -350,20 +355,24 @@ class YtdlpService extends EventEmitter {
       args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
-    // Subtitles: embedded into the container, a separate .srt, or skipped;
+    // Subtitles: a separate .srt next to the video, or skipped;
     // auto-generated captions go through --write-auto-subs (see _subArgs).
     args.push(...this._subArgs(job, subsMode));
-    // Thumbnail: embedded into the media file or saved next to it.
+    // Thumbnail: a separate image file next to the video (embedding was
+    // removed in v3.2 - see the mode normalisation in download()).
     if (job.kind === 'image') {
       // the file IS the image - no thumbnail handling
     } else if (thumbMode === 'separate') {
       args.push('--write-thumbnail');
-    } else if (thumbMode === 'embedded') {
-      args.push('--embed-thumbnail');
     }
     args.push(job.url);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    // Never run the same job twice at once: the renderer's pump can be
+    // re-entered while a spawn is in flight, and two yt-dlp processes on
+    // one output file interleave their progress lines (the bar jumped
+    // back and forth) and corrupt each other's .part files.
+    if (this._jobs.has(id)) return id;
     const child = spawn(this.binPath(), args, { windowsHide: true });
     this._jobs.set(id, child);
     let settled = false;
@@ -387,28 +396,55 @@ class YtdlpService extends EventEmitter {
 
     send({ type: 'start' });
 
-    let lastPct = -1;
+    // Progress is aggregated across every file of the job (video, audio,
+    // thumbnail...): yt-dlp reports a per-file percentage, so the raw
+    // number restarts at 0 when the audio part begins and the bar visibly
+    // ran backwards (owner's report). Parts are weighted by their totals
+    // and the reported percentage never decreases within a run.
+    const parts = []; // { totalKb, downKb } per Destination file
+    let curPart = -1;
+    let shownPct = 0;
+    let lastSentBucket = -1;
+    let lastDest = '';
+    const ensurePart = () => {
+      if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
+      return parts[curPart];
+    };
+    const pushProgress = (speedKb, eta) => {
+      let tot = 0;
+      let down = 0;
+      for (const p of parts) { tot += p.totalKb || 0; down += p.downKb || 0; }
+      if (!tot) return;
+      shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+      lastProgress = Date.now();
+      const bucket = Math.floor(shownPct * 10);
+      if (bucket === lastSentBucket) return;
+      lastSentBucket = bucket;
+      send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
+    };
     child.stdout.on('data', (chunk) => {
       for (const line of chunk.toString().split('\n')) {
+        const dest = /\[download\] Destination: (.+)$/.exec(line);
+        if (dest) {
+          curPart = parts.length;
+          parts.push({ totalKb: 0, downKb: 0 });
+          lastDest = dest[1].trim();
+          continue;
+        }
+        if (/\[download\] .+ has already been downloaded/.test(line)) {
+          const p = ensurePart();
+          if (!p.totalKb) { p.totalKb = 1; p.downKb = 1; }
+          continue;
+        }
         const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s ETA (\d+):(\d+)/.exec(line)
           || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s/.exec(line);
         if (m) {
-          lastProgress = Date.now();
           const units = { KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
-          const pct = parseFloat(m[1]);
-          if (pct !== lastPct) {
-            lastPct = pct;
-            // m[2] is the TOTAL size ("x% of ~SIZE"); downloaded derives from pct.
-            const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
-            send({
-              type: 'progress',
-              pct,
-              downloaded: totalKb * (pct / 100),
-              total: totalKb,
-              speed: (parseFloat(m[4]) || 0) * units[m[5]],
-              eta: m[6] ? `${m[6]}:${m[7]}` : '',
-            });
-          }
+          const p = ensurePart();
+          const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
+          if (totalKb > p.totalKb) p.totalKb = totalKb;
+          p.downKb = Math.max(p.downKb, (p.totalKb || totalKb) * (parseFloat(m[1]) / 100));
+          pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
         } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
           lastProgress = Date.now();
           send({ type: 'merging', message: 'merging' });
@@ -441,7 +477,7 @@ class YtdlpService extends EventEmitter {
       this._jobs.delete(id);
       if (settled) return;
       settled = true;
-      if (code === 0) send({ type: 'done', title: job.title });
+      if (code === 0) send({ type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir });
       else send({ type: 'error', message: lastError || `exited with code ${code}` });
     });
 
