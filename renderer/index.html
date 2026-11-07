@@ -52,25 +52,22 @@
         <div class="topbar-end">
           <div class="net-chip" id="net-chip">
             <span class="net-dot" id="net-dot"></span>
-            <div class="net-text">
-              <div class="net-ip" id="net-ip">…</div>
-              <div class="net-state" id="net-state"></div>
-            </div>
+            <span class="net-state" id="net-state"></span>
           </div>
           <div class="seg" id="theme-seg" role="group" aria-label="theme">
             <button class="seg-btn" data-theme-pick="dark" data-i18n-title="themeDark">◐</button>
             <button class="seg-btn" data-theme-pick="light" data-i18n-title="themeLight">○</button>
             <button class="seg-btn" data-theme-pick="system" data-i18n-title="themeSystem">◑</button>
           </div>
-          <div class="seg" id="lang-seg" role="group" aria-label="language">
-            <button class="seg-btn" data-lang-pick="fa">فا</button>
-            <button class="seg-btn" data-lang-pick="en">EN</button>
-            <button class="seg-btn" data-lang-pick="de">DE</button>
-            <button class="seg-btn" data-lang-pick="ar">ع</button>
-            <button class="seg-btn" data-lang-pick="es">ES</button>
-            <button class="seg-btn" data-lang-pick="ru">RU</button>
-            <button class="seg-btn" data-lang-pick="zh">中文</button>
-          </div>
+          <select class="lang-select" id="lang-select" aria-label="language">
+            <option value="fa">فارسی</option>
+            <option value="en">English</option>
+            <option value="de">Deutsch</option>
+            <option value="ar">العربية</option>
+            <option value="es">Español</option>
+            <option value="ru">Русский</option>
+            <option value="zh">中文</option>
+          </select>
         </div>
       </header>
 
@@ -85,8 +82,15 @@
             <span class="platform-tag" id="home-platform" hidden></span>
             <button class="btn btn-primary" id="home-fetch" data-i18n="fetchBtn"></button>
           </div>
-          <h3 class="section-h" data-i18n="supportedPlatforms"></h3>
-          <div class="platform-grid" id="platform-grid"></div>
+          <div class="sites-head">
+            <h3 class="section-h" data-i18n="supportedSites"></h3>
+            <span class="sites-count" id="home-sites-count"></span>
+          </div>
+          <p class="page-sub" data-i18n="sitesSub"></p>
+          <div class="search-row">
+            <input type="text" id="home-sites-filter" class="url-input" spellcheck="false" />
+          </div>
+          <div class="sites-grid" id="home-sites-grid"></div>
           <div id="home-recent-wrap" hidden>
             <h3 class="section-h" data-i18n="navHistory"></h3>
             <div class="list" id="home-recent"></div>
@@ -133,10 +137,6 @@
         <section class="page" data-page-panel="platforms">
           <p class="page-sub" data-i18n="platformsSub"></p>
           <div class="platform-grid" id="platforms-grid"></div>
-          <button class="platform-card sites-card" id="sites-open">
-            <span class="platform-body"><span class="platform-name" data-i18n="supportedSites"></span>
-            <span class="platform-note" id="sites-count" style="display:block"></span></span>
-          </button>
         </section>
 
         <!-- ======== PLATFORM ======== -->
@@ -156,17 +156,24 @@
           </div>
         </section>
 
-        <!-- ======== SITES ======== -->
-        <section class="page" data-page-panel="sites">
+        <!-- ======== SITE ======== -->
+        <section class="page" data-page-panel="site">
           <div class="detail-head">
-            <button class="btn" id="sites-back"><span data-i18n="back"></span></button>
+            <button class="btn" id="site-back"><span data-i18n="back"></span></button>
           </div>
-          <p class="page-sub" data-i18n="sitesSub"></p>
-          <div class="search-row">
-            <input type="text" id="sites-filter" class="url-input" spellcheck="false" />
+          <div class="site-head">
+            <span class="site-ico site-ico-big" id="site-ico"></span>
+            <div>
+              <h2 class="page-h" id="site-name"></h2>
+              <p class="page-sub" data-i18n="siteHint"></p>
+            </div>
           </div>
-          <p class="page-sub" id="sites-status"></p>
-          <div class="sites-grid" id="sites-grid"></div>
+          <div class="paste-box">
+            <input type="text" id="site-url" class="url-input" spellcheck="false" />
+            <span class="platform-tag" id="site-platform" hidden></span>
+            <button class="btn btn-primary" id="site-fetch" data-i18n="fetchBtn"></button>
+          </div>
+          <div id="site-extra"></div>
         </section>
 
         <!-- ======== PLAYLISTS ======== -->

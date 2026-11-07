@@ -54,7 +54,7 @@ const cfg = {
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', sites: 'supportedSites', new: 'navNew', playlists: 'navPlaylists', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', site: 'supportedSites', new: 'navNew', playlists: 'navPlaylists', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -97,8 +97,8 @@ function applyStrings() {
   qs('#search-input').placeholder = T.searchPlaceholder || '';
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
-  const sitesFilter = qs('#sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
-  qsAll('#lang-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.langPick === LANG));
+  const sitesFilter = qs('#home-sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
+  const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   renderPlatformGrid();
   renderExploreGrid();
@@ -132,15 +132,15 @@ function go(p) {
   // Platforms: keep the parent nav entry highlighted on sub-pages.
   qsAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === p
     || (p === 'detail' && b.dataset.page === 'search')
-    || ((p === 'platform' || p === 'sites') && b.dataset.page === 'platforms')));
+    || (p === 'platform' && b.dataset.page === 'platforms')
+    || (p === 'site' && b.dataset.page === 'home')));
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
   if (p === 'library') loadLibrary();
   if (p === 'diagnostics') refreshDiagnostics();
-  if (p === 'home') renderHomeRecent();
+  if (p === 'home') { renderHomeRecent(); loadHomeSites(); }
   if (p === 'platforms') renderPlatformsPage();
-  if (p === 'sites') loadSites();
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -154,7 +154,10 @@ function routeLabel() {
 function renderNetChip() {
   const dot = qs('#net-dot');
   dot.className = 'net-dot ' + (net.state === 'tunnel' ? 'tunnel' : net.state === 'direct' ? 'direct' : net.state === 'offline' ? 'offline' : '');
-  qs('#net-ip').textContent = net.ip ? `${T.yourIp}: ${net.ip}${net.country ? ' · ' + net.country : ''}` : (T.checkingNet || '…');
+  // The chip is a one-line status pill (v3.2): the full IP line lives in
+  // its tooltip and on the Diagnostics page - a two-line chip made the
+  // topbar tall and crowded at ordinary window widths.
+  qs('#net-chip').title = net.ip ? `${T.yourIp}: ${net.ip}${net.country ? ' · ' + net.country : ''}` : '';
   qs('#net-state').textContent = routeLabel() + (net.protocol ? ' · ' + net.protocol : '');
   qs('#d-ip').textContent = net.ip || T.unknown || '…';
   qs('#d-country').textContent = net.country || T.unknown || '…';
@@ -851,15 +854,6 @@ function renderPlatformsPage() {
   for (const p of [...P.PROVIDERS, P.FALLBACK]) {
     grid.appendChild(platformCard(p, () => openPlatform(p)));
   }
-  loadSitesCount();
-}
-async function loadSitesCount() {
-  const el = qs('#sites-count');
-  if (!el) return;
-  try {
-    const names = await K.extractors();
-    el.textContent = `${names.length.toLocaleString()} · yt-dlp`;
-  } catch (_) { el.textContent = ''; }
 }
 function openPlatform(p) {
   curPlatform = p;
@@ -876,8 +870,6 @@ function openPlatform(p) {
   qs('#pf-playlists').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
   qs('#pf-url').focus();
 }
-qs('#sites-open').addEventListener('click', () => go('sites'));
-qs('#sites-back').addEventListener('click', () => go('platforms'));
 qs('#pf-back').addEventListener('click', () => go('platforms'));
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value));
 qs('#pf-search').addEventListener('click', () => { go('search'); qs('#search-input').focus(); });
@@ -888,27 +880,84 @@ qs('#pf-playlists').addEventListener('click', () => {
   else qs('#pl-url').focus();
 });
 
+/* --------------------------------------------------------- sites ------
+ * The home page IS the directory (owner's v3.2 call): every site the
+ * engine supports - 1,700+ names read live from yt-dlp
+ * --list-extractors - as a searchable grid of icon tiles. A tile opens
+ * that site's own page: paste a link there, and search too where the
+ * platform supports it (YouTube). */
 let sitesCache = null;
-async function loadSites() {
-  const status = qs('#sites-status');
-  if (!qs('#sites-grid')) return;
-  if (!sitesCache) {
-    status.textContent = T.fetchingInfo || '…';
-    try { sitesCache = await K.extractors(); } catch (_) { sitesCache = []; }
-  }
-  status.textContent = sitesCache.length
-    ? `${T.supportedSites}: ${sitesCache.length.toLocaleString()}`
-    : (T.searchFailed || '');
-  renderSites(qs('#sites-filter').value);
+function siteHue(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return h % 360;
 }
-function renderSites(filter) {
-  const grid = qs('#sites-grid');
+function siteLetters(name) {
+  const clean = String(name || '?').replace(/[^a-z0-9]/gi, '');
+  return (clean.slice(0, 2) || '?').toUpperCase();
+}
+async function loadHomeSites() {
+  const grid = qs('#home-sites-grid');
+  if (!grid || sitesCache) return;
+  try { sitesCache = await K.extractors(); } catch (_) { sitesCache = []; }
+  const count = qs('#home-sites-count');
+  if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
+  renderHomeSites(qs('#home-sites-filter') ? qs('#home-sites-filter').value : '');
+}
+function renderHomeSites(filter) {
+  const grid = qs('#home-sites-grid');
   if (!grid || !sitesCache) return;
   const f = String(filter || '').trim().toLowerCase();
   const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2000).map((n) => `<span class="site-chip">${esc(n)}</span>`).join('');
+  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}</span><span class="site-name">${esc(n)}</span></button>`).join('');
 }
-qs('#sites-filter').addEventListener('input', (e) => renderSites(e.target.value));
+let homeSitesFilterTimer = null;
+qs('#home-sites-filter').addEventListener('input', (e) => {
+  clearTimeout(homeSitesFilterTimer);
+  homeSitesFilterTimer = setTimeout(() => renderHomeSites(e.target.value), 120);
+});
+qs('#home-sites-grid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-site]');
+  if (b) openSite(b.dataset.site);
+});
+
+let curSite = null;
+function openSite(name) {
+  curSite = name;
+  go('site');
+  qs('#page-title').textContent = name;
+  qs('#site-name').textContent = name;
+  const ico = qs('#site-ico');
+  ico.textContent = siteLetters(name);
+  ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
+  qs('#site-url').value = '';
+  const extra = qs('#site-extra');
+  extra.innerHTML = '';
+  if (name === 'youtube') {
+    // YouTube is the one platform with real in-app search - offer it
+    // here too, running the Search page's own flow.
+    const row = document.createElement('div');
+    row.className = 'search-row';
+    row.innerHTML = `<input type="text" class="url-input" id="site-search-input" spellcheck="false" /><button class="btn btn-primary" id="site-search-btn">${esc(T.searchBtn || '')}</button>`;
+    extra.appendChild(row);
+    const input = qs('#site-search-input', row);
+    input.placeholder = qs('#search-input').placeholder || '';
+    const run = () => {
+      const q = input.value.trim();
+      if (!q) return;
+      go('search');
+      qs('#search-input').value = q;
+      qs('#search-btn').click();
+    };
+    qs('#site-search-btn', row).addEventListener('click', run);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  }
+  qs('#site-url').focus();
+}
+qs('#site-back').addEventListener('click', () => go('home'));
+qs('#site-fetch').addEventListener('click', () => startFetch(qs('#site-url').value, 'detail', 'site'));
+qs('#site-url').addEventListener('kt-fetch', () => startFetch(qs('#site-url').value, 'detail', 'site'));
+wirePaste('#site-url', '#site-platform');
 
 function wirePaste(inputSel, tagSel) {
   const input = qs(inputSel), tag = qs(tagSel);
@@ -949,11 +998,14 @@ function friendlyError(raw) {
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
-async function startFetch(raw, dest) {
+let detailFrom = 'search';
+async function startFetch(raw, dest, from) {
   const url = String(raw || '').trim();
   // dest 'detail' renders into the dedicated detail page (opened from a
-  // search result); anything else uses the New Download page as before.
+  // search result or a site page); anything else uses the New Download
+  // page as before.
   const onDetail = dest === 'detail';
+  if (onDetail) detailFrom = from || 'search';
   go(onDetail ? 'detail' : 'new');
   if (!onDetail) {
     qs('#new-url').value = url;
@@ -1038,7 +1090,7 @@ function searchCard(it) {
   });
   return el;
 }
-qs('#detail-back').addEventListener('click', () => go('search'));
+qs('#detail-back').addEventListener('click', () => go(detailFrom));
 qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
@@ -1206,11 +1258,11 @@ qs('#btn-open-folder').addEventListener('click', () => K.openFolder(downloadsDir
 
 /* ------------------------------------------- topbar quick controls ---- */
 qsAll('#theme-seg .seg-btn').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themePick)));
-qsAll('#lang-seg .seg-btn').forEach((b) => b.addEventListener('click', async () => {
-  if (b.dataset.langPick === LANG) return;
-  const r = await K.langSet(b.dataset.langPick);
+qs('#lang-select').addEventListener('change', async (e) => {
+  if (e.target.value === LANG) return;
+  const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); }
-}));
+});
 K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); });
 
 /* ---------------------------------------------------------- versions -- */
