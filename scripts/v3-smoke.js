@@ -76,31 +76,31 @@ async function main() {
   await shot('v3-home-dark-fa.png');
 
   // language: en (LTR), de (LTR), ar (RTL), zh (LTR), fa (RTL) - live, no reload
-  await ev(`document.querySelector('[data-lang-pick="en"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='en'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('en: dir=ltr', await ev('document.documentElement.dir==="ltr"'));
   check('en: title is English', await ev('document.querySelector("#page-title").textContent'), await ev('document.querySelector("#page-title").textContent'));
   await shot('v3-home-dark-en.png');
-  await ev(`document.querySelector('[data-lang-pick="de"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='de'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('de: settings nav in German', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Einstellungen")'));
   await shot('v3-home-dark-de.png');
-  await ev(`document.querySelector('[data-lang-pick="ar"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='ar'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('ar: dir=rtl', await ev('document.documentElement.dir==="rtl"'));
   check('ar: settings nav in Arabic', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="الإعدادات")'));
   await shot('v3-home-dark-ar.png');
-  await ev(`document.querySelector('[data-lang-pick="es"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='es'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('es: dir=ltr + Spanish nav', await ev('document.documentElement.dir==="ltr" && [...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Ajustes")'));
-  await ev(`document.querySelector('[data-lang-pick="ru"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='ru'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('ru: Russian nav', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Настройки")'));
-  await ev(`document.querySelector('[data-lang-pick="zh"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='zh'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('zh: dir=ltr + Chinese nav', await ev('document.documentElement.dir==="ltr" && [...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="设置")'));
   await shot('v3-home-dark-zh.png');
-  await ev(`document.querySelector('[data-lang-pick="fa"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='fa'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
 
