@@ -104,8 +104,13 @@ async function main() {
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
 
-  // home tiles show feature chips; explore grid exists on the search page
-  check('feature chips on home tiles', await ev('document.querySelectorAll("#platform-grid .chip").length>5'));
+  // platform cards show feature chips (they live on the Platforms page
+  // since v3.2 made Home the sites directory); explore grid on Search
+  await ev(`document.querySelector('[data-page="platforms"]').click()`);
+  await sleep(500);
+  check('feature chips on platform cards', await ev('document.querySelectorAll("#platforms-grid .chip").length>5'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
   await ev(`document.querySelector('[data-page="search"]').click()`);
   await sleep(200);
   check('explore grid rendered', await ev('document.querySelectorAll("#explore-grid .platform-card").length===5'));
