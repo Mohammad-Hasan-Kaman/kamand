@@ -265,6 +265,7 @@ function enqueue(input) {
   const job = {
     id: 'j' + Date.now().toString(36) + (++jobSeq).toString(36),
     url, title: input.title || url,
+    maxHeight: input.maxHeight || 0,
     platform: input.platform || P.detect(url) || 'web',
     thumb: input.thumb || '', kind: input.kind || 'video',
     formatId, formatLabel: input.formatLabel || '',
@@ -320,6 +321,7 @@ async function pump() {
         try {
           await K.download({
             id: j.id, url: j.url, title: j.title, kind: j.kind,
+            maxHeight: j.maxHeight || undefined,
             formatId: j.formatId === 'best' ? 'best' : j.formatId,
             subLang: j.subLang || undefined,
             subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
@@ -556,6 +558,18 @@ function updateOverall() {
   qs('#queue-overall-fill').style.width = pct + '%';
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
+qs('#queue-pause-all').addEventListener('click', async () => {
+  for (const j of [...jobs.values()]) {
+    if (j.status === 'downloading' || j.status === 'merging') await pauseJob(j);
+    else if (j.status === 'queued') { j.status = 'paused'; paintJob(j); }
+  }
+  persistQueue(); updateQueueChrome(); updateOverall();
+});
+qs('#queue-resume-all').addEventListener('click', async () => {
+  for (const j of [...jobs.values()]) {
+    if (j.status === 'paused') await resumeJob(j);
+  }
+});
 qs('#queue-clear').addEventListener('click', () => {
   for (const j of [...jobs.values()]) {
     if (['done', 'failed', 'canceled'].includes(j.status)) {
@@ -768,6 +782,13 @@ function mountPlaylist(mount, info, sourceUrl) {
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
+      <select data-role="quality" class="pl-quality">
+        <option value="">${esc(T.qualityBest)}</option>
+        <option value="1080">1080p</option>
+        <option value="720">720p</option>
+        <option value="480">480p</option>
+        <option value="360">360p</option>
+      </select>
       <span class="grow"></span>
       <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
     </div>
@@ -790,12 +811,14 @@ function mountPlaylist(mount, info, sourceUrl) {
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
+    const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
     let n = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
       enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
-        platform, kind: 'video', formatId: 'best', formatLabel: T.qualityBest, playlistId: pid,
+        platform, kind: 'video', formatId: 'best', playlistId: pid,
+        maxHeight: mh, formatLabel: mh ? `${mh}p` : T.qualityBest,
       });
       n++;
     }
@@ -933,6 +956,16 @@ function openSite(name) {
   qs('#site-url').value = '';
   const extra = qs('#site-extra');
   extra.innerHTML = '';
+  // The five main platforms also have a rich dedicated section (search,
+  // listings, capability chips) - link it from their site page.
+  const majorOf = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x' }[name];
+  if (majorOf) {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = T.openPlatformSection || '';
+    b.addEventListener('click', () => openPlatform(P.getProvider(majorOf)));
+    extra.appendChild(b);
+  }
   if (name === 'youtube') {
     // YouTube is the one platform with real in-app search - offer it
     // here too, running the Search page's own flow.

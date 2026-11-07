@@ -322,6 +322,7 @@ textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; tex
 .pl-head img { width: 120px; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; background: var(--bg-inset); }
 .pl-head-title { font-weight: 700; font-size: 15px; }
 .pl-toolbar { display: flex; gap: 8px; align-items: center; margin: 14px 0 10px; flex-wrap: wrap; }
+.pl-quality { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 12.5px; }
 
 /* ---------------- Settings / diagnostics / about ---------------- */
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 16px; align-items: start; margin-top: 6px; }

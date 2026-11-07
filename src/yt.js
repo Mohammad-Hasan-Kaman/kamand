@@ -351,6 +351,11 @@ class YtdlpService extends EventEmitter {
     } else if (job.formatId && job.formatId !== 'best') {
       // download selected video+top audio and merge
       args.push('-f', `${job.formatId}+bestaudio[ext=m4a]/${job.formatId}+bestaudio/best`);
+    } else if (job.maxHeight) {
+      // Batch downloads (playlists/profiles) carry no per-entry format
+      // ids - the picker there caps the height instead (v3.2).
+      const h = parseInt(job.maxHeight, 10);
+      args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else {
       args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
