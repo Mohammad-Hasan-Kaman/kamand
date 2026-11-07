@@ -49,12 +49,12 @@ let net = { state: 'checking', ip: null, country: null, usingTunnel: false, prot
 let downloadsDir = '';
 const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
-  subsMode: 'embedded', thumbMode: 'embedded', defaultSubLang: '',
+  subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
   accountMode: 'off', accountBrowser: 'chrome', cookiesFile: '',
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', sites: 'supportedSites', new: 'navNew', playlists: 'navPlaylists', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', site: 'supportedSites', new: 'navNew', playlists: 'navPlaylists', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -97,8 +97,8 @@ function applyStrings() {
   qs('#search-input').placeholder = T.searchPlaceholder || '';
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
-  const sitesFilter = qs('#sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
-  qsAll('#lang-seg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.langPick === LANG));
+  const sitesFilter = qs('#home-sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
+  const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   renderPlatformGrid();
   renderExploreGrid();
@@ -132,15 +132,15 @@ function go(p) {
   // Platforms: keep the parent nav entry highlighted on sub-pages.
   qsAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === p
     || (p === 'detail' && b.dataset.page === 'search')
-    || ((p === 'platform' || p === 'sites') && b.dataset.page === 'platforms')));
+    || (p === 'platform' && b.dataset.page === 'platforms')
+    || (p === 'site' && b.dataset.page === 'home')));
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
   if (p === 'library') loadLibrary();
   if (p === 'diagnostics') refreshDiagnostics();
-  if (p === 'home') renderHomeRecent();
+  if (p === 'home') { renderHomeRecent(); loadHomeSites(); }
   if (p === 'platforms') renderPlatformsPage();
-  if (p === 'sites') loadSites();
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -154,7 +154,10 @@ function routeLabel() {
 function renderNetChip() {
   const dot = qs('#net-dot');
   dot.className = 'net-dot ' + (net.state === 'tunnel' ? 'tunnel' : net.state === 'direct' ? 'direct' : net.state === 'offline' ? 'offline' : '');
-  qs('#net-ip').textContent = net.ip ? `${T.yourIp}: ${net.ip}${net.country ? ' · ' + net.country : ''}` : (T.checkingNet || '…');
+  // The chip is a one-line status pill (v3.2): the full IP line lives in
+  // its tooltip and on the Diagnostics page - a two-line chip made the
+  // topbar tall and crowded at ordinary window widths.
+  qs('#net-chip').title = net.ip ? `${T.yourIp}: ${net.ip}${net.country ? ' · ' + net.country : ''}` : '';
   qs('#net-state').textContent = routeLabel() + (net.protocol ? ' · ' + net.protocol : '');
   qs('#d-ip').textContent = net.ip || T.unknown || '…';
   qs('#d-country').textContent = net.country || T.unknown || '…';
@@ -262,6 +265,7 @@ function enqueue(input) {
   const job = {
     id: 'j' + Date.now().toString(36) + (++jobSeq).toString(36),
     url, title: input.title || url,
+    maxHeight: input.maxHeight || 0,
     platform: input.platform || P.detect(url) || 'web',
     thumb: input.thumb || '', kind: input.kind || 'video',
     formatId, formatLabel: input.formatLabel || '',
@@ -292,34 +296,52 @@ function activeCount() {
   return n;
 }
 
+let pumping = false;
 async function pump() {
-  // Next-job selection is the shared priority order (src/queue.js):
-  // highest priority first, insertion order breaks ties.
-  const free = Math.max(1, cfg.concurrency || 2) - activeCount();
-  for (const j of Q.takeNext(jobs.values(), free)) {
-    j.status = 'downloading';
-    paintJob(j);
-    j.usedProxy = j.forceDirect ? '' : proxy;
-    try {
-      const realId = await K.download({
-        id: j.id, url: j.url, title: j.title, kind: j.kind,
-        formatId: j.formatId === 'best' ? 'best' : j.formatId,
-        subLang: j.subLang || undefined,
-        subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
-        subAutoLangs: j.subAutoLangs && j.subAutoLangs.length ? j.subAutoLangs : undefined,
-        subsMode: j.subsMode, thumbMode: j.thumbMode,
-        rateLimitKb: j.rateLimitKb || 0,
-        cookiesBrowser: j.cookiesBrowser || undefined,
-        cookiesFile: j.cookiesFile || undefined,
-        outDir: j.outDir || downloadsDir,
-      }, j.forceDirect ? 'direct' : proxy);
-      if (realId && realId !== j.id) { /* engine honours our id */ }
-    } catch (e) {
-      j.status = 'failed';
-      j.error = String(e && e.message || e).slice(0, 240);
-      paintJob(j);
-      pushHistory(j);
+  // Re-entrancy guard + batch marking: pump() is called from enqueue,
+  // tunnel-up and every terminal download event, and it awaits IPC.
+  // Before v3.2 a second call could run while the first was suspended,
+  // see the same jobs as still queued (they were only marked one await
+  // at a time) and hand them out again - the concurrency cap leaked and
+  // the queue never visibly formed. Now the whole batch is marked
+  // 'downloading' synchronously before the first await.
+  if (pumping) return;
+  pumping = true;
+  try {
+    for (;;) {
+      const free = Math.max(1, cfg.concurrency || 2) - activeCount();
+      const batch = Q.takeNext(jobs.values(), free);
+      if (!batch.length) break;
+      for (const j of batch) {
+        j.status = 'downloading';
+        j.usedProxy = j.forceDirect ? '' : proxy;
+        paintJob(j);
+      }
+      for (const j of batch) {
+        try {
+          await K.download({
+            id: j.id, url: j.url, title: j.title, kind: j.kind,
+            maxHeight: j.maxHeight || undefined,
+            formatId: j.formatId === 'best' ? 'best' : j.formatId,
+            subLang: j.subLang || undefined,
+            subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
+            subAutoLangs: j.subAutoLangs && j.subAutoLangs.length ? j.subAutoLangs : undefined,
+            subsMode: j.subsMode, thumbMode: j.thumbMode,
+            rateLimitKb: j.rateLimitKb || 0,
+            cookiesBrowser: j.cookiesBrowser || undefined,
+            cookiesFile: j.cookiesFile || undefined,
+            outDir: j.outDir || downloadsDir,
+          }, j.forceDirect ? 'direct' : proxy);
+        } catch (e) {
+          j.status = 'failed';
+          j.error = String(e && e.message || e).slice(0, 240);
+          paintJob(j);
+          pushHistory(j);
+        }
+      }
     }
+  } finally {
+    pumping = false;
   }
   updateQueueChrome();
 }
@@ -327,7 +349,7 @@ async function pump() {
 function pushHistory(j) {
   history.unshift({
     title: j.title, url: j.url, platform: j.platform, thumb: j.thumb,
-    status: j.status, when: Date.now(), outDir: j.outDir || downloadsDir,
+    status: j.status, when: Date.now(), outDir: j.fileDir || j.outDir || downloadsDir,
   });
   persistHistory();
   renderHistory();
@@ -338,7 +360,12 @@ K.onYtEvent((e) => {
   const j = jobs.get(e.id);
   if (!j) return;
   if (e.type === 'progress') {
-    j.pct = e.pct; j.downloadedKb = e.downloaded || 0; j.totalKb = e.total || 0;
+    // The engine already aggregates across the job's files; clamp here
+    // too so a late event from a previous attempt can never move the
+    // bar backwards. Explicit resets (resume, route flip) set pct = 0
+    // in their own branches, not through progress events.
+    j.pct = Math.max(j.pct || 0, e.pct || 0);
+    j.downloadedKb = Math.max(j.downloadedKb || 0, e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
     j.speedKb = e.speed || 0; j.eta = e.eta || '';
     paintJobProgress(j);
     updateOverall();
@@ -347,6 +374,7 @@ K.onYtEvent((e) => {
   if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
   if (e.type === 'done') {
     j.status = 'done'; j.pct = 100;
+    if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
     paintJob(j); pushHistory(j); toast(T.downloadDone);
     persistQueue(); pump(); updateOverall();
     return;
@@ -419,7 +447,16 @@ function paintJob(j) {
   const el = jobEl(j);
   if (!el) { renderQueueItem(j); return; }
   const st = qs('[data-f="status"]', el);
-  st.textContent = statusText(j);
+  let stText = statusText(j);
+  if (j.status === 'queued') {
+    // Show the job's place in line: a queue you cannot see is a queue
+    // that feels like it does not exist (owner's report).
+    const line = [...jobs.values()].filter((x) => x.status === 'queued')
+      .sort((a, b) => (Q.priorityOf(b) - Q.priorityOf(a)) || ((a.seq || 0) - (b.seq || 0)));
+    const pos = line.indexOf(j);
+    if (pos >= 0) stText += ` · #${pos + 1}`;
+  }
+  st.textContent = stText;
   st.className = 'status ' + j.status;
   qs('[data-f="err"]', el).textContent = j.status === 'failed' && j.error ? j.error : '';
   const act = qs('[data-f="actions"]', el);
@@ -437,7 +474,7 @@ function paintJob(j) {
     mk('down', () => bumpPriority(j, -1), T.priorityDown);
   }
   if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mk('x', () => cancelJob(j), T.cancel);
-  mk('folder', () => K.openFolder(j.outDir || downloadsDir), T.openFolder);
+  mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
   if (['done', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
 }
@@ -479,7 +516,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = '';
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0;
   paintJob(j); persistQueue(); pump();
 }
 async function cancelJob(j) {
@@ -503,6 +540,8 @@ function renderQueue() {
   updateQueueChrome();
 }
 function updateQueueChrome() {
+  // Queued positions shift whenever a job starts or leaves the line.
+  for (const j of jobs.values()) if (j.status === 'queued') paintJob(j);
   const open = [...jobs.values()].filter((j) => ['queued', 'downloading', 'merging', 'paused'].includes(j.status)).length;
   const badge = qs('#queue-badge');
   badge.hidden = open === 0;
@@ -519,6 +558,18 @@ function updateOverall() {
   qs('#queue-overall-fill').style.width = pct + '%';
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
+qs('#queue-pause-all').addEventListener('click', async () => {
+  for (const j of [...jobs.values()]) {
+    if (j.status === 'downloading' || j.status === 'merging') await pauseJob(j);
+    else if (j.status === 'queued') { j.status = 'paused'; paintJob(j); }
+  }
+  persistQueue(); updateQueueChrome(); updateOverall();
+});
+qs('#queue-resume-all').addEventListener('click', async () => {
+  for (const j of [...jobs.values()]) {
+    if (j.status === 'paused') await resumeJob(j);
+  }
+});
 qs('#queue-clear').addEventListener('click', () => {
   for (const j of [...jobs.values()]) {
     if (['done', 'failed', 'canceled'].includes(j.status)) {
@@ -606,13 +657,11 @@ function mountPreview(mount, info, sourceUrl) {
           <select data-role="sublang">${subOpts}</select></label>
         <label class="opt-field"><span>${esc(T.subsMode)}</span>
           <select data-role="subsmode">
-            <option value="embedded">${esc(T.modeEmbedded)}</option>
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
           </select></label>
         <label class="opt-field"><span>${esc(T.thumbMode)}</span>
           <select data-role="thumbmode">
-            <option value="embedded">${esc(T.modeEmbedded)}</option>
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
           </select></label>
@@ -733,6 +782,13 @@ function mountPlaylist(mount, info, sourceUrl) {
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
+      <select data-role="quality" class="pl-quality">
+        <option value="">${esc(T.qualityBest)}</option>
+        <option value="1080">1080p</option>
+        <option value="720">720p</option>
+        <option value="480">480p</option>
+        <option value="360">360p</option>
+      </select>
       <span class="grow"></span>
       <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
     </div>
@@ -755,12 +811,14 @@ function mountPlaylist(mount, info, sourceUrl) {
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
+    const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
     let n = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
       enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
-        platform, kind: 'video', formatId: 'best', formatLabel: T.qualityBest, playlistId: pid,
+        platform, kind: 'video', formatId: 'best', playlistId: pid,
+        maxHeight: mh, formatLabel: mh ? `${mh}p` : T.qualityBest,
       });
       n++;
     }
@@ -819,15 +877,6 @@ function renderPlatformsPage() {
   for (const p of [...P.PROVIDERS, P.FALLBACK]) {
     grid.appendChild(platformCard(p, () => openPlatform(p)));
   }
-  loadSitesCount();
-}
-async function loadSitesCount() {
-  const el = qs('#sites-count');
-  if (!el) return;
-  try {
-    const names = await K.extractors();
-    el.textContent = `${names.length.toLocaleString()} · yt-dlp`;
-  } catch (_) { el.textContent = ''; }
 }
 function openPlatform(p) {
   curPlatform = p;
@@ -844,8 +893,6 @@ function openPlatform(p) {
   qs('#pf-playlists').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
   qs('#pf-url').focus();
 }
-qs('#sites-open').addEventListener('click', () => go('sites'));
-qs('#sites-back').addEventListener('click', () => go('platforms'));
 qs('#pf-back').addEventListener('click', () => go('platforms'));
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value));
 qs('#pf-search').addEventListener('click', () => { go('search'); qs('#search-input').focus(); });
@@ -856,27 +903,94 @@ qs('#pf-playlists').addEventListener('click', () => {
   else qs('#pl-url').focus();
 });
 
+/* --------------------------------------------------------- sites ------
+ * The home page IS the directory (owner's v3.2 call): every site the
+ * engine supports - 1,700+ names read live from yt-dlp
+ * --list-extractors - as a searchable grid of icon tiles. A tile opens
+ * that site's own page: paste a link there, and search too where the
+ * platform supports it (YouTube). */
 let sitesCache = null;
-async function loadSites() {
-  const status = qs('#sites-status');
-  if (!qs('#sites-grid')) return;
-  if (!sitesCache) {
-    status.textContent = T.fetchingInfo || '…';
-    try { sitesCache = await K.extractors(); } catch (_) { sitesCache = []; }
-  }
-  status.textContent = sitesCache.length
-    ? `${T.supportedSites}: ${sitesCache.length.toLocaleString()}`
-    : (T.searchFailed || '');
-  renderSites(qs('#sites-filter').value);
+function siteHue(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return h % 360;
 }
-function renderSites(filter) {
-  const grid = qs('#sites-grid');
+function siteLetters(name) {
+  const clean = String(name || '?').replace(/[^a-z0-9]/gi, '');
+  return (clean.slice(0, 2) || '?').toUpperCase();
+}
+async function loadHomeSites() {
+  const grid = qs('#home-sites-grid');
+  if (!grid || sitesCache) return;
+  try { sitesCache = await K.extractors(); } catch (_) { sitesCache = []; }
+  const count = qs('#home-sites-count');
+  if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
+  renderHomeSites(qs('#home-sites-filter') ? qs('#home-sites-filter').value : '');
+}
+function renderHomeSites(filter) {
+  const grid = qs('#home-sites-grid');
   if (!grid || !sitesCache) return;
   const f = String(filter || '').trim().toLowerCase();
   const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2000).map((n) => `<span class="site-chip">${esc(n)}</span>`).join('');
+  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}</span><span class="site-name">${esc(n)}</span></button>`).join('');
 }
-qs('#sites-filter').addEventListener('input', (e) => renderSites(e.target.value));
+let homeSitesFilterTimer = null;
+qs('#home-sites-filter').addEventListener('input', (e) => {
+  clearTimeout(homeSitesFilterTimer);
+  homeSitesFilterTimer = setTimeout(() => renderHomeSites(e.target.value), 120);
+});
+qs('#home-sites-grid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-site]');
+  if (b) openSite(b.dataset.site);
+});
+
+let curSite = null;
+function openSite(name) {
+  curSite = name;
+  go('site');
+  qs('#page-title').textContent = name;
+  qs('#site-name').textContent = name;
+  const ico = qs('#site-ico');
+  ico.textContent = siteLetters(name);
+  ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
+  qs('#site-url').value = '';
+  const extra = qs('#site-extra');
+  extra.innerHTML = '';
+  // The five main platforms also have a rich dedicated section (search,
+  // listings, capability chips) - link it from their site page.
+  const majorOf = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x' }[name];
+  if (majorOf) {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = T.openPlatformSection || '';
+    b.addEventListener('click', () => openPlatform(P.getProvider(majorOf)));
+    extra.appendChild(b);
+  }
+  if (name === 'youtube') {
+    // YouTube is the one platform with real in-app search - offer it
+    // here too, running the Search page's own flow.
+    const row = document.createElement('div');
+    row.className = 'search-row';
+    row.innerHTML = `<input type="text" class="url-input" id="site-search-input" spellcheck="false" /><button class="btn btn-primary" id="site-search-btn">${esc(T.searchBtn || '')}</button>`;
+    extra.appendChild(row);
+    const input = qs('#site-search-input', row);
+    input.placeholder = qs('#search-input').placeholder || '';
+    const run = () => {
+      const q = input.value.trim();
+      if (!q) return;
+      go('search');
+      qs('#search-input').value = q;
+      qs('#search-btn').click();
+    };
+    qs('#site-search-btn', row).addEventListener('click', run);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  }
+  qs('#site-url').focus();
+}
+qs('#site-back').addEventListener('click', () => go('home'));
+qs('#site-fetch').addEventListener('click', () => startFetch(qs('#site-url').value, 'detail', 'site'));
+qs('#site-url').addEventListener('kt-fetch', () => startFetch(qs('#site-url').value, 'detail', 'site'));
+wirePaste('#site-url', '#site-platform');
 
 function wirePaste(inputSel, tagSel) {
   const input = qs(inputSel), tag = qs(tagSel);
@@ -917,11 +1031,14 @@ function friendlyError(raw) {
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
-async function startFetch(raw, dest) {
+let detailFrom = 'search';
+async function startFetch(raw, dest, from) {
   const url = String(raw || '').trim();
   // dest 'detail' renders into the dedicated detail page (opened from a
-  // search result); anything else uses the New Download page as before.
+  // search result or a site page); anything else uses the New Download
+  // page as before.
   const onDetail = dest === 'detail';
+  if (onDetail) detailFrom = from || 'search';
   go(onDetail ? 'detail' : 'new');
   if (!onDetail) {
     qs('#new-url').value = url;
@@ -1006,7 +1123,7 @@ function searchCard(it) {
   });
   return el;
 }
-qs('#detail-back').addEventListener('click', () => go('search'));
+qs('#detail-back').addEventListener('click', () => go(detailFrom));
 qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
@@ -1174,11 +1291,11 @@ qs('#btn-open-folder').addEventListener('click', () => K.openFolder(downloadsDir
 
 /* ------------------------------------------- topbar quick controls ---- */
 qsAll('#theme-seg .seg-btn').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themePick)));
-qsAll('#lang-seg .seg-btn').forEach((b) => b.addEventListener('click', async () => {
-  if (b.dataset.langPick === LANG) return;
-  const r = await K.langSet(b.dataset.langPick);
+qs('#lang-select').addEventListener('change', async (e) => {
+  if (e.target.value === LANG) return;
+  const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); }
-}));
+});
 K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); });
 
 /* ---------------------------------------------------------- versions -- */
@@ -1204,6 +1321,10 @@ async function loadVersions() {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
+  // v3.2: subtitle/thumbnail embedding was removed - a stored 'embedded'
+  // mode now means 'separate' (files next to the video).
+  if (cfg.subsMode === 'embedded') cfg.subsMode = 'separate';
+  if (cfg.thumbMode === 'embedded') cfg.thumbMode = 'separate';
   // migrate the v3.0 browser-session setting into the account model
   const legacy = await K.settingGet('cookiesBrowser').catch(() => null);
   if (legacy && cfg.accountMode === 'off') {

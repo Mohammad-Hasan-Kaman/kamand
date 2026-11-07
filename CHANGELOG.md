@@ -4,6 +4,50 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [3.2.0] - 2026-11-07
+
+A second revision from the owner's hands-on test of 3.1.0: the queue and
+the progress bar are rebuilt to behave the way a download manager
+should, the home page becomes the full sites directory, and downloads
+are organised one folder per video.
+
+### Fixed
+
+- **The queue never formed.** The renderer's pump could be re-entered
+  while a spawn was in flight and hand the same jobs out again, so the
+  concurrency cap leaked and everything started at once. The pump is
+  now guarded and marks its whole batch before the first await; the
+  engine also refuses to run one job id twice at the same time. Queued
+  rows show their place in line, and Pause all / Resume all sit next to
+  Clear completed.
+- **The progress bar ran backwards.** yt-dlp reports a per-file
+  percentage, so the bar restarted when the audio part of a download
+  began. Progress is now aggregated across all of a job's files,
+  weighted by their sizes, and never decreases within a run.
+- **Top bar and narrow-window layout.** The network chip is a one-line
+  pill (the IP moved to its tooltip and the Diagnostics page), the
+  seven-button language segment is a compact select, and the collapsed
+  sidebar rail no longer leaks its brand text and group labels into
+  the topbar corner.
+
+### Changed
+
+- **Home is the sites directory.** Every supported site (1,700+, read
+  live from yt-dlp) is a searchable icon tile on the home page; a tile
+  opens the site's own page with a paste box (in-app search for
+  YouTube, and a link to the dedicated section for the five main
+  platforms). The separate Sites page is gone.
+- **One folder per video.** Each download lands in its own folder
+  inside the downloads directory, so the video, its subtitle files and
+  its thumbnail stay together. The media library already reads one
+  level deep, and open-folder actions point at the video's folder.
+- **No more embedding.** Subtitle and thumbnail embedding is removed
+  everywhere; both are separate files next to the video. A stored
+  'embedded' setting migrates to 'separate'. The Persian UI calls the
+  thumbnail "Thumbnail" now.
+- **Batch quality picker.** Playlist and profile downloads can cap the
+  height (1080p/720p/480p/360p) instead of always taking the best.
+
 ## [3.1.0] - 2026-11-07
 
 A revision driven by the first hands-on test of 3.0.0 by the owner: two

@@ -31,13 +31,15 @@ License     MIT (third-party components keep their own licenses)
   link and quality twice is refused instead of duplicated.
 - **Real quality lists** — the qualities shown for a video are the formats
   the site actually offers for that video, with file sizes where known.
-- **Subtitles and thumbnails, your choice per download** — subtitles in the
-  languages the video itself provides, either embedded into the file or
-  saved next to it as a separate `.srt`; the thumbnail embedded, separate,
-  or skipped. Defaults live in Settings and can be overridden for every
-  single download.
+- **Subtitles and thumbnails, next to the video** — subtitles in the
+  languages the video itself provides, saved next to the video as a
+  separate `.srt`; the thumbnail likewise as an image file, or both
+  skipped. Defaults live in Settings and can be overridden for every
+  single download. Every video downloads into its own folder, so the
+  video and its companion files stay together.
 - **Playlists, channels, profiles and boards** — load a whole listing,
-  review the entries, and queue all of them or just a selection.
+  review the entries, cap the quality if you like, and queue all of
+  them or just a selection.
 - **In-app YouTube search** — search without leaving the app (20 results,
   videos and playlists). The other platforms offer no public search for the
   download core to read, so the Search page routes you to each platform's
@@ -47,9 +49,10 @@ License     MIT (third-party components keep their own licenses)
   "best" option names its actual resolution) and the download options.
 - **A section per platform, and every supported site** — the Platforms
   page gives each platform its own space (its link box, capabilities and
-  shortcuts), and the Supported Sites directory lists everything the
-  engine can download from: over 1,700 sites, read live from yt-dlp
-  itself rather than copied from a marketing page.
+  shortcuts), and the home page is the directory of everything the
+  engine can download from: over 1,700 sites as searchable icon tiles,
+  read live from yt-dlp itself rather than copied from a marketing page.
+  Each tile opens that site's own page.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app.
 - **Diagnostics** — your public IP and country, the active routing mode and
@@ -233,7 +236,7 @@ file — see above.
 | [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; KamanTube never links or modifies its code. |
 | [PattN](https://github.com/patterniha/PattN) (patterniha) | GPL-3.0 | Architecture reference only: PattN — a fork of [v2rayN](https://github.com/2dust/v2rayN) — integrates the Aether core into a desktop client the same way. No PattN code is copied or bundled. |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | Search, extraction and downloading. Bundled binary. |
-| [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams, audio extraction, embedding subtitles/thumbnails. Bundled binary. |
+| [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams and audio extraction. Bundled binary. |
 | [Electron](https://www.electronjs.org/) / Chromium / Node.js | MIT / BSD-3-Clause | Application runtime. |
 
 Full attributions and license texts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

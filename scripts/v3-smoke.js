@@ -76,36 +76,41 @@ async function main() {
   await shot('v3-home-dark-fa.png');
 
   // language: en (LTR), de (LTR), ar (RTL), zh (LTR), fa (RTL) - live, no reload
-  await ev(`document.querySelector('[data-lang-pick="en"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='en'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('en: dir=ltr', await ev('document.documentElement.dir==="ltr"'));
   check('en: title is English', await ev('document.querySelector("#page-title").textContent'), await ev('document.querySelector("#page-title").textContent'));
   await shot('v3-home-dark-en.png');
-  await ev(`document.querySelector('[data-lang-pick="de"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='de'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('de: settings nav in German', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Einstellungen")'));
   await shot('v3-home-dark-de.png');
-  await ev(`document.querySelector('[data-lang-pick="ar"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='ar'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('ar: dir=rtl', await ev('document.documentElement.dir==="rtl"'));
   check('ar: settings nav in Arabic', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="الإعدادات")'));
   await shot('v3-home-dark-ar.png');
-  await ev(`document.querySelector('[data-lang-pick="es"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='es'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('es: dir=ltr + Spanish nav', await ev('document.documentElement.dir==="ltr" && [...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Ajustes")'));
-  await ev(`document.querySelector('[data-lang-pick="ru"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='ru'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('ru: Russian nav', await ev('[...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="Настройки")'));
-  await ev(`document.querySelector('[data-lang-pick="zh"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='zh'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('zh: dir=ltr + Chinese nav', await ev('document.documentElement.dir==="ltr" && [...document.querySelectorAll(".nav-btn span")].some(s=>s.textContent==="设置")'));
   await shot('v3-home-dark-zh.png');
-  await ev(`document.querySelector('[data-lang-pick="fa"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='fa'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
 
-  // home tiles show feature chips; explore grid exists on the search page
-  check('feature chips on home tiles', await ev('document.querySelectorAll("#platform-grid .chip").length>5'));
+  // platform cards show feature chips (they live on the Platforms page
+  // since v3.2 made Home the sites directory); explore grid on Search
+  await ev(`document.querySelector('[data-page="platforms"]').click()`);
+  await sleep(500);
+  check('feature chips on platform cards', await ev('document.querySelectorAll("#platforms-grid .chip").length>5'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
   await ev(`document.querySelector('[data-page="search"]').click()`);
   await sleep(200);
   check('explore grid rendered', await ev('document.querySelectorAll("#explore-grid .platform-card").length===5'));
@@ -124,15 +129,27 @@ async function main() {
   await ev(`document.querySelector('[data-page="platforms"]').click()`);
   await sleep(600);
   check('platforms grid populated', await ev('document.querySelectorAll("#platforms-grid .platform-card").length>=6'));
-  check('sites count shown', await ev('/\\d/.test(document.querySelector("#sites-count").textContent)'));
   await ev(`document.querySelector('#platforms-grid .platform-card').click()`);
   await sleep(400);
   check('platform section opens', await ev('!!document.querySelector("[data-page-panel=platform].active") && !!document.querySelector("#pf-url")'));
-  await ev(`document.querySelector('[data-page="platforms"]').click()`);
+
+  // v3.2: the home page is the sites directory (searchable icon tiles);
+  // a tile opens the site's own page; embedding options are gone; the
+  // queue overall bar stays hidden while the queue is idle.
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(1800);
+  check('home sites grid populated (1000+)', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length>1000'));
+  check('lang select present', await ev('!!document.querySelector("#lang-select")'));
+  await ev(`document.querySelector('[data-site="youtube"]').click()`);
+  await sleep(500);
+  check('site page opens', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-url")'));
+  check('youtube site page has search', await ev('!!document.querySelector("#site-search-input")'));
+  await ev(`document.querySelector('#site-back').click()`);
   await sleep(300);
-  await ev(`document.querySelector('#sites-open').click()`);
-  await sleep(900);
-  check('sites list populated (1000+)', await ev('document.querySelectorAll("#sites-grid .site-chip").length>1000'));
+  await ev(`document.querySelector('[data-page="settings"]').click()`);
+  await sleep(300);
+  check('no embedded mode option', await ev('![...document.querySelectorAll("#s-subsmode option, #s-thumbmode option")].some(o=>o.value==="embedded")'));
+  check('queue overall hidden when idle', await ev(`(function(){document.querySelector('[data-page="queue"]').click(); return jobs.size === 0 ? document.querySelector("#queue-overall").hidden : true;})()`));
   await shot('v3-settings-dark-fa.png');
   const ytdlp = await ev('document.querySelector("#v-ytdlp").textContent');
   console.log('info  yt-dlp version cell:', ytdlp);
