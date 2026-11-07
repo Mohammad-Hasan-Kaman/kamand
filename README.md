@@ -49,9 +49,10 @@ License     MIT (third-party components keep their own licenses)
   "best" option names its actual resolution) and the download options.
 - **A section per platform, and every supported site** — the Platforms
   page gives each platform its own space (its link box, capabilities and
-  shortcuts), and the Supported Sites directory lists everything the
-  engine can download from: over 1,700 sites, read live from yt-dlp
-  itself rather than copied from a marketing page.
+  shortcuts), and the home page is the directory of everything the
+  engine can download from: over 1,700 sites as searchable icon tiles,
+  read live from yt-dlp itself rather than copied from a marketing page.
+  Each tile opens that site's own page.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app.
 - **Diagnostics** — your public IP and country, the active routing mode and

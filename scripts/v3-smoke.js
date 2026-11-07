@@ -124,15 +124,27 @@ async function main() {
   await ev(`document.querySelector('[data-page="platforms"]').click()`);
   await sleep(600);
   check('platforms grid populated', await ev('document.querySelectorAll("#platforms-grid .platform-card").length>=6'));
-  check('sites count shown', await ev('/\\d/.test(document.querySelector("#sites-count").textContent)'));
   await ev(`document.querySelector('#platforms-grid .platform-card').click()`);
   await sleep(400);
   check('platform section opens', await ev('!!document.querySelector("[data-page-panel=platform].active") && !!document.querySelector("#pf-url")'));
-  await ev(`document.querySelector('[data-page="platforms"]').click()`);
+
+  // v3.2: the home page is the sites directory (searchable icon tiles);
+  // a tile opens the site's own page; embedding options are gone; the
+  // queue overall bar stays hidden while the queue is idle.
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(1800);
+  check('home sites grid populated (1000+)', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length>1000'));
+  check('lang select present', await ev('!!document.querySelector("#lang-select")'));
+  await ev(`document.querySelector('[data-site="youtube"]').click()`);
+  await sleep(500);
+  check('site page opens', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-url")'));
+  check('youtube site page has search', await ev('!!document.querySelector("#site-search-input")'));
+  await ev(`document.querySelector('#site-back').click()`);
   await sleep(300);
-  await ev(`document.querySelector('#sites-open').click()`);
-  await sleep(900);
-  check('sites list populated (1000+)', await ev('document.querySelectorAll("#sites-grid .site-chip").length>1000'));
+  await ev(`document.querySelector('[data-page="settings"]').click()`);
+  await sleep(300);
+  check('no embedded mode option', await ev('![...document.querySelectorAll("#s-subsmode option, #s-thumbmode option")].some(o=>o.value==="embedded")'));
+  check('queue overall hidden when idle', await ev(`(function(){document.querySelector('[data-page="queue"]').click(); return document.querySelector("#queue-overall").hidden;})()`));
   await shot('v3-settings-dark-fa.png');
   const ytdlp = await ev('document.querySelector("#v-ytdlp").textContent');
   console.log('info  yt-dlp version cell:', ytdlp);
