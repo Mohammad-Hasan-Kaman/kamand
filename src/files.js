@@ -70,6 +70,21 @@ function extractUrls(text) {
   return out;
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls };
+/**
+ * Routing decision for text pasted into the Home input. The input
+ * is single-line, so the browser rewrites pasted text before the
+ * app can read the value - line breaks vanish and newline-
+ * separated links glue into one unreadable string (the v4.1 live
+ * caveat). Deciding on the clipboard text itself, at paste time:
+ * 2+ links -> { type: 'batch', urls } (the caller intercepts the
+ * paste and runs the batch path); anything else -> 'pass' (let
+ * the paste land and the normal input/fetch flow handle it).
+ */
+function pasteAction(text) {
+  const urls = extractUrls(text);
+  return urls.length > 1 ? { type: 'batch', urls } : { type: 'pass', urls };
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

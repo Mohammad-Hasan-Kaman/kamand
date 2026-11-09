@@ -56,6 +56,11 @@ function apkFileName(pkg) {
   return `${String(pkg || 'app').replace(/[<>:"/\\|?*\s]/g, '_')}.apk`;
 }
 
+/** True for the APKPure mirror download route this module builds. */
+function isApkMirrorUrl(url) {
+  return hostOf(url) === 'd.apkpure.com';
+}
+
 /**
  * App name + icon from a store page's Open Graph meta (Play pages
  * carry og:title / og:image server-side; APKPure's app page does
@@ -79,6 +84,6 @@ function parseStoreMeta(html) {
   return { title, icon: meta('image') };
 }
 
-const gplayApi = { playPackageId, isPlayUrl, apkUrlFor, apkFileName, parseStoreMeta };
+const gplayApi = { playPackageId, isPlayUrl, apkUrlFor, apkFileName, isApkMirrorUrl, parseStoreMeta };
 if (typeof module !== 'undefined' && module.exports) module.exports = gplayApi;
 if (typeof window !== 'undefined') window.KamanGplay = gplayApi;

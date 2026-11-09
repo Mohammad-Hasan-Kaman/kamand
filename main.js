@@ -375,18 +375,30 @@ async function igSession(opts) {
 async function igApiGet(path, session) {
   const res = await sessionFetch(`https://i.instagram.com/api/v1/${path}`, {
     headers: ig.igHeaders(session),
+    // Never follow redirects for this call: anonymously Instagram
+    // answers api/v1 with a 302 to the login page, and a followed
+    // redirect would surface as an HTML 200 that only explodes at
+    // JSON time. The verdict maps the raw status/Location instead
+    // (and still recognises a login landing via the final URL, if
+    // the fetch stack followed the redirect despite 'manual').
+    redirect: 'manual',
   });
-  if (res.status === 401 || res.status === 429) throw new Error('ig-account-needed');
-  if (!res.ok) throw new Error(`instagram api HTTP ${res.status}`);
+  const verdict = ig.igResponseVerdict(
+    res.status,
+    res.headers && typeof res.headers.get === 'function' ? res.headers.get('location') : '',
+    res.url || '');
+  if (verdict === 'account') throw new Error('ig-account-needed');
+  if (verdict !== 'ok') throw new Error(`instagram api HTTP ${res.status}`);
   return res.json();
 }
 
 /**
  * Instagram posts / reels / stories / profile pictures via api/v1
  * (src/ig.js): full carousels and photo posts, which stock yt-dlp
- * cannot deliver. A 401/429 becomes the account-needed error and is
- * shown as-is; any other failure returns null so the caller falls
- * back to the stock extractor.
+ * cannot deliver. A session refusal (401/429, or the anonymous
+ * login redirect - see ig.igResponseVerdict) becomes the
+ * account-needed error and is shown as-is; any other failure
+ * returns null so the caller falls back to the stock extractor.
  */
 async function igInfo(url, opts) {
   const cls = ig.classifyIgUrl(url);

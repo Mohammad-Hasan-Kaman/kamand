@@ -153,3 +153,47 @@ test('parseProfilePic: hd url preferred, missing user -> empty', () => {
   assert.equal(IG.parseProfilePic({ data: {} }), '');
   assert.equal(IG.parseProfilePic(null), '');
 });
+
+test('igResponseVerdict: 2xx is ok; 401/429 are the account refusal', () => {
+  assert.equal(IG.igResponseVerdict(200, ''), 'ok');
+  assert.equal(IG.igResponseVerdict(204, ''), 'ok');
+  assert.equal(IG.igResponseVerdict(401, ''), 'account');
+  assert.equal(IG.igResponseVerdict(429, ''), 'account');
+});
+
+test('igResponseVerdict: the anonymous 302 login redirect maps to account', () => {
+  // The v4.1 live case: anonymously api/v1 answers 302, not 401.
+  assert.equal(IG.igResponseVerdict(302,
+    'https://www.instagram.com/accounts/login/?next=%2Fapi%2Fv1%2Fmedia%2F3412345678901234567%2Finfo%2F'), 'account');
+  // Relative login Location.
+  assert.equal(IG.igResponseVerdict(302, '/accounts/login/?next=/api/v1/'), 'account');
+  // Any 'login' in the target counts.
+  assert.equal(IG.igResponseVerdict(302, 'https://i.instagram.com/accounts/login/'), 'account');
+});
+
+test('igResponseVerdict: a redirect away from the api host/path is the login wall too', () => {
+  assert.equal(IG.igResponseVerdict(302, 'https://www.instagram.com/'), 'account');
+  assert.equal(IG.igResponseVerdict(301, 'https://www.instagram.com/challenge/123/'), 'account');
+  // A redirect INSIDE the api path is not a session refusal: it is
+  // a plain API failure, and the caller falls back as before.
+  assert.equal(IG.igResponseVerdict(302, 'https://i.instagram.com/api/v1/media/123/info/'), 'error');
+  assert.equal(IG.igResponseVerdict(302, ''), 'account'); // no Location: not an api answer
+});
+
+test('igResponseVerdict: a followed login redirect landing as 200 is still account', () => {
+  // Fetch stacks that ignore redirect:'manual' report the login
+  // page as a 200; the final URL gives it away.
+  assert.equal(IG.igResponseVerdict(200, '',
+    'https://www.instagram.com/accounts/login/?next=%2Fapi%2Fv1%2Fmedia%2F1%2Finfo%2F'), 'account');
+  // A genuine api answer keeps its api URL - ok.
+  assert.equal(IG.igResponseVerdict(200, '',
+    'https://i.instagram.com/api/v1/media/3412345678901234567/info/'), 'ok');
+});
+
+test('igResponseVerdict: other statuses are plain errors', () => {
+  assert.equal(IG.igResponseVerdict(404, ''), 'error');
+  assert.equal(IG.igResponseVerdict(500, ''), 'error');
+  assert.equal(IG.igResponseVerdict(400, ''), 'error');
+  assert.equal(IG.igResponseVerdict(0, ''), 'error');
+  assert.equal(IG.igResponseVerdict(undefined, ''), 'error');
+});

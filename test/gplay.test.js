@@ -48,3 +48,12 @@ test('parseStoreMeta: attribute order varies; missing meta -> empty strings', ()
   assert.deepEqual(G.parseStoreMeta('<html></html>'), { title: '', icon: '' });
   assert.deepEqual(G.parseStoreMeta(''), { title: '', icon: '' });
 });
+
+test('isApkMirrorUrl: only the APKPure download host counts', () => {
+  assert.equal(G.isApkMirrorUrl(G.apkUrlFor('com.whatsapp')), true);
+  assert.equal(G.isApkMirrorUrl('https://apkpure.com/app/com.whatsapp'), false);
+  assert.equal(G.isApkMirrorUrl('https://play.google.com/store/apps/details?id=com.whatsapp'), false);
+  assert.equal(G.isApkMirrorUrl('https://d.apkpure.com.evil.example/b/APK/x'), false);
+  assert.equal(G.isApkMirrorUrl(''), false);
+  assert.equal(G.isApkMirrorUrl(null), false);
+});

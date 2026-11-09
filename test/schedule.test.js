@@ -62,3 +62,41 @@ test('gate: armed and target ahead -> hold; target reached -> fire once', () => 
   assert.deepEqual(S.gate(state, target), { action: 'fire', target });
   assert.equal(S.isHolding(state, target), false);
 });
+
+test('transitions: arm -> hold -> manual disarm releases the queue', () => {
+  // Enable: the settings handler stores enabled=true, armedFor=0,
+  // and the tick arms for the next occurrence.
+  let g = S.gate({ enabled: true, time: '18:00', armedFor: 0 }, NOW);
+  assert.equal(g.action, 'arm');
+  const armed = { enabled: true, time: '18:00', armedFor: g.target };
+  // While the target is ahead the gate holds the queue.
+  assert.equal(S.gate(armed, NOW).action, 'hold');
+  assert.equal(S.isHolding(armed, NOW), true);
+  // Manual disarm: the handler stores enabled=false and clears the
+  // arm. The gate must report idle and NOT holding, so the wiring's
+  // idle-branch pump lets the held jobs flow (the v4.1 live bug:
+  // gate returned 'idle' and nothing ever pumped again).
+  const disarmed = { enabled: false, time: '18:00', armedFor: 0 };
+  assert.equal(S.gate(disarmed, NOW).action, 'idle');
+  assert.equal(S.isHolding(disarmed, NOW), false);
+  // Even if a stale arm somehow survived the disarm, a disabled
+  // schedule never holds and never fires.
+  const staleArm = { enabled: false, time: '18:00', armedFor: g.target };
+  assert.equal(S.gate(staleArm, NOW).action, 'idle');
+  assert.equal(S.isHolding(staleArm, NOW), false);
+});
+
+test('transitions: clearing the time while armed releases the queue', () => {
+  // Arm for 18:00, then the user clears the time input: the handler
+  // stores time='' and armedFor=0, still enabled. The gate must not
+  // keep holding on the old arm.
+  const g = S.gate({ enabled: true, time: '18:00', armedFor: 0 }, NOW);
+  assert.equal(g.action, 'arm');
+  const cleared = { enabled: true, time: '', armedFor: 0 };
+  assert.equal(S.gate(cleared, NOW).action, 'idle');
+  assert.equal(S.isHolding(cleared, NOW), false);
+  // Same for an unparseable time left in the box.
+  const junk = { enabled: true, time: 'soon', armedFor: 0 };
+  assert.equal(S.gate(junk, NOW).action, 'idle');
+  assert.equal(S.isHolding(junk, NOW), false);
+});

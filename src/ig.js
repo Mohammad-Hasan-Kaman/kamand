@@ -15,8 +15,9 @@
  * header. Browser mode cannot be materialised - the codebase never
  * turns a browser session into cookie values outside yt-dlp - so it
  * is treated as no-session (the API is still tried; public posts
- * sometimes answer logged-out, and a 401/429 surfaces as the
- * account-needed error rather than a silent fallback).
+ * sometimes answer logged-out, and a refusal - 401/429 or the
+ * login redirect - surfaces as the account-needed error rather
+ * than a silent fallback; see igResponseVerdict).
  *
  * Highlights are NOT covered: a /highlights/<id> link names a tray,
  * not a media item, and the bot does not resolve those either.
@@ -109,6 +110,47 @@ function cookieHeaderFromText(text) {
   return { header: pairs.join('; '), csrf };
 }
 
+/**
+ * Verdict for one api/v1 response: 'ok' (parse the body),
+ * 'account' (refused for want of a session - the caller turns it
+ * into ig-account-needed) or 'error' (a plain API failure).
+ *
+ * The fetch for this call must NOT follow redirects. Anonymously -
+ * and for an expired session - Instagram answers api/v1 with a 302
+ * to the login page rather than the 401 the status mapping used to
+ * expect; followed blindly, that lands on an HTML page whose 200
+ * looks like success until JSON parsing explodes. So the mapping
+ * works on the raw status + Location:
+ *   401 / 429                       -> account
+ *   3xx into a login path           -> account
+ *   3xx away from the api host/path -> account (the login wall
+ *                                      wears many URLs)
+ *   2xx                             -> ok, EXCEPT when the caller's
+ *     stack followed the login redirect anyway: then the final
+ *     URL names a login page and it is 'account' after all.
+ *   anything else                   -> error
+ */
+function igResponseVerdict(status, location, finalUrl) {
+  const s = Number(status) || 0;
+  if (s === 401 || s === 429) return 'account';
+  if (s >= 300 && s < 400) {
+    const loc = String(location || '');
+    if (/login/i.test(loc)) return 'account';
+    let away = true;
+    try {
+      const u = new URL(loc, 'https://i.instagram.com');
+      away = u.hostname !== 'i.instagram.com' || !u.pathname.startsWith('/api/');
+    } catch (_) { /* an unparseable Location is not an api answer */ }
+    return away ? 'account' : 'error';
+  }
+  if (s >= 200 && s < 300) {
+    const fin = String(finalUrl || '');
+    if (fin && /login/i.test(fin) && !/^https:\/\/i\.instagram\.com\/api\//i.test(fin)) return 'account';
+    return 'ok';
+  }
+  return 'error';
+}
+
 /** The header set for one api/v1 call (session optional). */
 function igHeaders(session) {
   const h = {
@@ -194,7 +236,7 @@ function parseProfilePic(json) {
 const igApi = {
   IG_APP_ID, IG_UA,
   shortcodeToMediaId, classifyIgUrl, isIgUrl,
-  cookieHeaderFromText, igHeaders, parseMediaInfo, parseProfilePic,
+  cookieHeaderFromText, igHeaders, igResponseVerdict, parseMediaInfo, parseProfilePic,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = igApi;
 if (typeof window !== 'undefined') window.KamanIg = igApi;

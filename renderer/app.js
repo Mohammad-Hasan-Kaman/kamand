@@ -19,6 +19,7 @@ const Q = window.KamanQueue;
 const A = window.KamanAccounts;
 const R = window.KamanRoutes;
 const FL = window.KamanFiles;
+const GP = window.KamanGplay;
 const SCH = window.KamanSchedule;
 
 /* ------------------------------------------------------------ icons --- */
@@ -368,6 +369,13 @@ async function tickSchedule() {
     updateScheduleLine();
     pump();
     return;
+  } else if (g.action === 'idle') {
+    // Scheduler off, or its time was cleared: nothing may stay
+    // held. A MANUAL disarm lands here - gate never returns 'fire'
+    // for a disabled schedule, so without this pump the jobs the
+    // gate was holding would sit queued forever (v4.1 live bug).
+    // pump() is idempotent, so the 15 s tick doing this is cheap.
+    pump();
   }
   updateScheduleLine();
 }
@@ -447,6 +455,31 @@ function pushHistory(j) {
   renderHistory();
 }
 
+/**
+ * The user-facing text for a job's terminal failure. Known engine
+ * codes map to their localized explanations; everything else is
+ * the engine's own (truncated) wording. Play APK jobs get one
+ * extra mapping: they download from the APKPure mirror, whose
+ * Cloudflare refuses some exits outright (diagnosed live in the
+ * v4.1 fix round: the direct route is filtered, and the tunnel
+ * and system-proxy exits both get its 403 block page), so a
+ * transport-stage failure there is reported as a mirror/route
+ * problem - a bare "aria2c exited with code 1" would blame the
+ * app for a route the mirror rejected.
+ */
+function terminalErrorText(j, em) {
+  if (GP && GP.isApkMirrorUrl(j.url)
+    && /aria2c exited|HTTP 403|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
+    return T.apkMirrorUnreachable || em.slice(0, 240);
+  }
+  if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
+  if (/Sign in to confirm|not a bot/i.test(em)) return T.botCheckHint || em.slice(0, 240);
+  if (/login required|sign in|cookies/i.test(em) && !j.cookiesBrowser && !j.cookiesFile) {
+    return T.loginNeededHint || em.slice(0, 240);
+  }
+  return em.slice(0, 240);
+}
+
 K.onYtEvent((e) => {
   const j = jobs.get(e.id);
   if (!j) return;
@@ -503,14 +536,7 @@ K.onYtEvent((e) => {
       return;
     }
     j.status = 'failed';
-    const em = String(e.message || '');
-    j.error = /blocked-by-user-list/.test(em)
-      ? (T.blockedMsg || em)
-      : /Sign in to confirm|not a bot/i.test(em)
-        ? (T.botCheckHint || em.slice(0, 240))
-        : /login required|sign in|cookies/i.test(em) && !j.cookiesBrowser && !j.cookiesFile
-          ? (T.loginNeededHint || em.slice(0, 240))
-          : em.slice(0, 240);
+    j.error = terminalErrorText(j, String(e.message || ''));
     paintJob(j); pushHistory(j); toast(T.downloadFailed, true);
     persistQueue(); pump(); updateOverall();
   }
@@ -751,6 +777,7 @@ qs('#home-history-btn').addEventListener('click', () => go('history'));
  */
 function mountPreview(mount, info, sourceUrl) {
   mount.innerHTML = '';
+  if (!info) return; // the caller surfaces the failure; never deref null
   if (info.type === 'playlist') { mountPlaylist(mount, info, sourceUrl); return; }
   if (info.type === 'image') { mountImage(mount, info, sourceUrl); return; }
   if (info.type === 'play') { mountPlay(mount, info, sourceUrl); return; }
@@ -1621,18 +1648,23 @@ async function enqueueBatch(urls) {
   return added;
 }
 
+/**
+ * Several links at once: the first opens in the detail page and
+ * the rest really enqueue (v4.1 replaced the old toast-only
+ * behaviour); the toast reports how many landed. Shared by the
+ * Fetch button (value already readable) and the paste handler
+ * (decision made on the clipboard text).
+ */
+async function openBatch(urls) {
+  const added = await enqueueBatch(urls.slice(1));
+  if (added) toast((T.multiAdded || '{n} links added').replace('{n}', added));
+  startFetch(urls[0], 'detail', 'home');
+}
+
 async function homeFetch() {
   const raw = qs('#home-url').value;
   const urls = extractUrls(raw);
-  if (urls.length > 1) {
-    // Several links pasted at once: the first opens in the detail
-    // page and the rest now really enqueue (v4.1 replaces the old
-    // toast-only behaviour); the toast reports how many landed.
-    const added = await enqueueBatch(urls.slice(1));
-    if (added) toast((T.multiAdded || '{n} links added').replace('{n}', added));
-    startFetch(urls[0], 'detail', 'home');
-    return;
-  }
+  if (urls.length > 1) { openBatch(urls); return; }
   let v = raw.trim();
   // A bare domain ("youtube.com/watch?v=...") fetches like a link.
   if (v && !/^https?:\/\//i.test(v) && looksLikeUrl(v)) v = 'https://' + v;
@@ -1640,6 +1672,18 @@ async function homeFetch() {
 }
 qs('#home-fetch').addEventListener('click', homeFetch);
 qs('#home-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') homeFetch(); });
+// Multi-link paste: the single-line input rewrites pasted text
+// before the app can read the value - line breaks vanish and
+// newline-separated links arrive glued into one string. So the
+// batch decision is made HERE, on the clipboard text: 2+ links
+// intercept the paste and run the batch path; a single link (or
+// plain text) keeps the normal flow untouched.
+qs('#home-url').addEventListener('paste', (e) => {
+  const route = FL.pasteAction(e.clipboardData && e.clipboardData.getData('text'));
+  if (!route || route.type !== 'batch') return;
+  e.preventDefault();
+  openBatch(route.urls);
+});
 
 function skeletonPreview(mount) {
   mount.innerHTML = `
@@ -1661,6 +1705,10 @@ function friendlyError(raw, url) {
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
   if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
+  // A raw internal error (a TypeError from our own code, say) is
+  // never the user's answer: collapse it to the plain message
+  // instead of leaking engine wording into the UI.
+  if (/Cannot read properties|is not a function|is not defined|undefined is not an object/.test(m)) return T.fetchFailed;
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
@@ -1711,6 +1759,17 @@ async function startFetch(raw, dest, from) {
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
       : (await tryInfo()) || (await tryPlaylist());
+    if (!info) {
+      // Both probes came back empty (their errors were swallowed
+      // by tryInfo/tryPlaylist): show the plain localized failure.
+      // Handing a null info to mountPreview would deref it and
+      // leak a raw "Cannot read properties of null" into the
+      // status line (v4.1 Instagram live-test bug).
+      mount.innerHTML = '';
+      status.hidden = false; status.className = 'status-line err';
+      status.textContent = T.fetchFailed;
+      return;
+    }
     status.hidden = true;
     mountPreview(mount, info, url);
   } catch (e) {

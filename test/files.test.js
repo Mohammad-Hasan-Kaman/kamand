@@ -69,3 +69,30 @@ test('extractUrls: no links -> empty list', () => {
   assert.deepEqual(F.extractUrls(''), []);
   assert.deepEqual(F.extractUrls(null), []);
 });
+
+test('pasteAction: newline-separated links route to the batch path, in order', () => {
+  // Clipboard text as copied from a notes app / chat: one link per
+  // line. The single-line input would glue these together; the
+  // paste-time decision must see them as two.
+  const route = F.pasteAction('https://www.youtube.com/watch?v=aaa\nhttps://example.com/files/pack.zip\n');
+  assert.equal(route.type, 'batch');
+  assert.deepEqual(route.urls, [
+    'https://www.youtube.com/watch?v=aaa',
+    'https://example.com/files/pack.zip',
+  ]);
+});
+
+test('pasteAction: links inside prose still batch; one link or none passes through', () => {
+  const prose = F.pasteAction('first https://a.example/1 then\nhttps://b.example/2 ok');
+  assert.equal(prose.type, 'batch');
+  assert.deepEqual(prose.urls, ['https://a.example/1', 'https://b.example/2']);
+  const single = F.pasteAction('https://www.youtube.com/watch?v=aaa');
+  assert.equal(single.type, 'pass');
+  assert.deepEqual(single.urls, ['https://www.youtube.com/watch?v=aaa']);
+  assert.equal(F.pasteAction('just words').type, 'pass');
+  assert.equal(F.pasteAction('').type, 'pass');
+  assert.equal(F.pasteAction(null).type, 'pass');
+  // Duplicates collapse before the decision: the same link twice
+  // is a single-link paste, not a batch.
+  assert.equal(F.pasteAction('https://a.example/1\nhttps://a.example/1').type, 'pass');
+});
