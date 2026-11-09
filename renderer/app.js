@@ -1068,12 +1068,42 @@ function siteDomain(name) {
  * ip3 service second (it answers some sites the direct file misses,
  * but for unknown domains it returns a fixed generic globe image,
  * byte-identical for every missing site - verified by download). If
- * both fail the img removes itself and the letter tile remains.
+ * both fail the img is removed and the letter tile remains.
+ * The img starts invisible (.fav-pending, opacity 0 in styles.css)
+ * and only fades in on load - while the chain is still resolving,
+ * the tile shows its letter mark, never a broken-image glyph.
+ *
+ * The chain and the reveal are wired in JS below, NOT via inline
+ * onload/onerror attributes: the page CSP (script-src 'self' in
+ * index.html) silently blocks inline event handlers, so the v4
+ * inline onerror never ran - a tile whose own favicon.ico failed
+ * kept the browser's broken-image glyph forever instead of falling
+ * back to DDG or removing itself (found in v4.0.1 by inspecting a
+ * loaded tile: complete with naturalWidth 128, still .fav-pending).
  */
 function faviconImg(name) {
   const d = esc(siteDomain(name));
-  return `<img class="site-favicon" loading="lazy" alt="" src="https://${d}/favicon.ico" onerror="if(!this.dataset.ddg){this.dataset.ddg='1';this.src='https://icons.duckduckgo.com/ip3/${d}.ico';}else{this.remove();}">`;
+  return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" src="https://${d}/favicon.ico">`;
 }
+// Load/error do not bubble, but both can be intercepted in the
+// capture phase on the way down to the img.
+document.addEventListener('load', (e) => {
+  const img = e.target;
+  if (img.classList && img.classList.contains('site-favicon')) {
+    img.classList.remove('fav-pending');
+    img.classList.add('fav-ok');
+  }
+}, true);
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img.classList || !img.classList.contains('site-favicon')) return;
+  if (!img.dataset.ddg) {
+    img.dataset.ddg = '1';
+    img.src = `https://icons.duckduckgo.com/ip3/${img.dataset.domain}.ico`;
+  } else {
+    img.remove();
+  }
+}, true);
 function renderHomeSites(filter) {
   const grid = qs('#home-sites-grid');
   if (!grid || !sitesCache) return;

@@ -150,7 +150,13 @@ async function main() {
   check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
   check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
   check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));
-  check('v4: favicon chain starts at the site itself', await ev(`(function(){const i=document.querySelector('#home-sites-grid .site-tile .site-favicon'); return !!i && /\\/favicon\\.ico$/.test(i.getAttribute('src')||'');})()`));
+  // With the chain actually running (v4.0.1), a tile's img may already
+  // have advanced to DDG or been removed by the time this runs - the
+  // invariant is that any surviving favicon img sits on a chain step.
+  // (That the chain STARTS at the site itself is pinned by the
+  // faviconImg markup unit test.)
+  check('v4: favicon imgs sit on a chain step (own favicon or DDG)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon'); if(!i) return true; const s=i.getAttribute('src')||''; return s.endsWith('/favicon.ico') || s.startsWith('https://icons.duckduckgo.com/ip3/');})`));
+  check('v4.0.1: pending favicons invisible (no broken glyph)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-favicon')].every(i=>i.classList.contains('fav-ok')||getComputedStyle(i).opacity==='0')`));
   check('v4: no Recent section on Home, history button instead', await ev('!document.querySelector("#home-recent-wrap") && !!document.querySelector("#home-history-btn")'));
   await ev(`document.querySelector('#home-history-btn').click()`);
   await sleep(300);

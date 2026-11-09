@@ -1,0 +1,59 @@
+'use strict';
+/**
+ * Regression guard for the v4.0.1 "broken glyph on site tiles" fix.
+ *
+ * faviconImg() lives in renderer/app.js, which needs a full DOM and
+ * is not loaded by the vm-based renderer tests. These are source-level
+ * assertions instead. They pin the behaviours the fix relies on:
+ * - the img starts pending/invisible and CSS reveals only .fav-ok;
+ * - the fallback chain (own favicon.ico -> DDG ip3 -> remove) exists;
+ * - the chain and the reveal are wired from JS listeners, NOT inline
+ *   onload/onerror attributes - the page CSP (script-src 'self')
+ *   silently blocks inline handlers, which is why the v4 inline
+ *   onerror never ran and failed tiles kept the broken glyph.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const appJs = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+
+function faviconFn() {
+  const start = appJs.indexOf('function faviconImg(');
+  assert.notEqual(start, -1, 'faviconImg() not found in renderer/app.js');
+  return appJs.slice(start, appJs.indexOf('\n}', start));
+}
+
+test('favicon img starts pending, points at the site itself, carries its domain', () => {
+  const fn = faviconFn();
+  assert.match(fn, /class="site-favicon fav-pending"/, 'img must carry fav-pending');
+  assert.match(fn, /src="https:\/\/\$\{d\}\/favicon\.ico"/, 'chain must start at the site itself');
+  assert.match(fn, /data-domain="\$\{d\}"/, 'img must carry data-domain for the DDG step');
+});
+
+test('favicon markup has no CSP-blocked inline handlers', () => {
+  const fn = faviconFn();
+  assert.doesNotMatch(fn, /onload=/, 'inline onload is blocked by CSP - reveal must be a JS listener');
+  assert.doesNotMatch(fn, /onerror=/, 'inline onerror is blocked by CSP - chain must be a JS listener');
+});
+
+test('favicon chain + reveal are wired as capture-phase document listeners', () => {
+  assert.match(appJs, /document\.addEventListener\('load',/, 'a load listener must exist');
+  assert.match(appJs, /document\.addEventListener\('error',/, 'an error listener must exist');
+  assert.match(appJs, /classList\.add\('fav-ok'\)/, 'load listener must reveal via fav-ok');
+  assert.match(appJs, /img\.dataset\.ddg/, 'error listener must track the DDG step');
+  assert.match(appJs, /icons\.duckduckgo\.com\/ip3\/\$\{img\.dataset\.domain\}\.ico/,
+    'error listener must fall back to DDG ip3 for the img domain');
+  assert.match(appJs, /img\.remove\(\)/, 'error listener must end by removing the img (letter tile remains)');
+});
+
+test('site-favicon CSS hides pending icons and fades in loaded ones', () => {
+  const base = css.match(/\.site-favicon\s*\{[^}]*\}/);
+  assert.ok(base, '.site-favicon rule missing');
+  assert.match(base[0], /opacity:\s*0/, 'pending favicon must start at opacity 0');
+  const ok = css.match(/\.site-favicon\.fav-ok\s*\{[^}]*\}/);
+  assert.ok(ok, '.site-favicon.fav-ok rule missing');
+  assert.match(ok[0], /opacity:\s*1/, 'loaded favicon must end at opacity 1');
+});

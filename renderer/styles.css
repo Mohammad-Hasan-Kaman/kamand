@@ -315,7 +315,12 @@ textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; tex
 .site-favicon {
   position: absolute; inset: 0; margin: auto; width: 22px; height: 22px;
   border-radius: 5px;
+  /* Invisible until the icon has actually loaded (onload adds .fav-ok):
+     a pending or failed favicon must never show the browser's
+     broken-image glyph over the tile's letter mark. */
+  opacity: 0; transition: opacity .25s ease;
 }
+.site-favicon.fav-ok { opacity: 1; }
 .site-ico-big { width: 56px; height: 56px; border-radius: 14px; font-size: 20px; }
 .site-ico-big .site-favicon { width: 30px; height: 30px; }
 .pf-listing { margin-top: 14px; }
