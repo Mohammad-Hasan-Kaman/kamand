@@ -23,7 +23,7 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   const ctx = { window: {}, console };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
-  for (const f of ['providers.js', 'queue.js']) {
+  for (const f of ['providers.js', 'queue.js', 'accounts.js', 'files.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     vm.runInContext(src, ctx, { filename: f });
   }
@@ -31,4 +31,10 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   assert.ok(ctx.window.KamanQueue, 'window.KamanQueue missing');
   assert.equal(typeof ctx.window.KamanQueue.takeNext, 'function');
   assert.equal(typeof ctx.window.KamanProviders.isBlocked, 'function');
+  // v4 additions share the same global scope - a name clash here would
+  // kill app.js exactly like the v3.0.0 `const api` bug did.
+  assert.ok(ctx.window.KamanAccounts, 'window.KamanAccounts missing');
+  assert.equal(typeof ctx.window.KamanAccounts.resolveForUrl, 'function');
+  assert.ok(ctx.window.KamanFiles, 'window.KamanFiles missing');
+  assert.equal(typeof ctx.window.KamanFiles.classifyFileUrl, 'function');
 });

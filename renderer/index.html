@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src https: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'" />
+        content="default-src 'self'; img-src https: data: file:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'" />
   <title>KamanTube</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -25,7 +25,8 @@
         <div class="nav-group" data-i18n="groupMain"></div>
         <button class="nav-btn" data-page="home"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
         <button class="nav-btn" data-page="search"><span class="nav-ico" data-ico="search"></span><span data-i18n="navSearch"></span></button>
-        <button class="nav-btn" data-page="platforms"><span class="nav-ico" data-ico="grid"></span><span data-i18n="navPlatforms"></span></button>
+        <div class="nav-group" data-i18n="navPlatforms"></div>
+        <div id="nav-platforms"></div>
         <div class="nav-group" data-i18n="groupLibrary"></div>
         <button class="nav-btn" data-page="queue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
         <button class="nav-btn" data-page="history"><span class="nav-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
@@ -53,9 +54,9 @@
             <span class="net-state" id="net-state"></span>
           </div>
           <div class="seg" id="theme-seg" role="group" aria-label="theme">
-            <button class="seg-btn" data-theme-pick="dark" data-i18n-title="themeDark">◐</button>
-            <button class="seg-btn" data-theme-pick="light" data-i18n-title="themeLight">○</button>
-            <button class="seg-btn" data-theme-pick="system" data-i18n-title="themeSystem">◑</button>
+            <button class="seg-btn" data-theme-pick="dark" data-i18n-title="themeDark"><span class="seg-ico" data-ico="moon"></span></button>
+            <button class="seg-btn" data-theme-pick="light" data-i18n-title="themeLight"><span class="seg-ico" data-ico="sun"></span></button>
+            <button class="seg-btn" data-theme-pick="system" data-i18n-title="themeSystem"><span class="seg-ico" data-ico="monitor"></span></button>
           </div>
           <select class="lang-select" id="lang-select" aria-label="language">
             <option value="fa">فارسی</option>
@@ -80,9 +81,8 @@
             <span class="platform-tag" id="home-platform" hidden></span>
             <button class="btn btn-primary" id="home-fetch" data-i18n="fetchBtn"></button>
           </div>
-          <div id="home-recent-wrap" hidden>
-            <h3 class="section-h" data-i18n="navHistory"></h3>
-            <div class="list" id="home-recent"></div>
+          <div class="home-actions">
+            <button class="btn btn-small" id="home-history-btn"><span class="btn-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
           </div>
           <div class="sites-head">
             <h3 class="section-h" data-i18n="supportedSites"></h3>
@@ -119,12 +119,6 @@
           <div id="detail-preview"></div>
         </section>
 
-        <!-- ======== PLATFORMS ======== -->
-        <section class="page" data-page-panel="platforms">
-          <p class="page-sub" data-i18n="platformsSub"></p>
-          <div class="platform-grid" id="platforms-grid"></div>
-        </section>
-
         <!-- ======== PLATFORM ======== -->
         <section class="page" data-page-panel="platform">
           <div class="detail-head">
@@ -140,6 +134,29 @@
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
+          <fieldset class="card pf-account">
+            <legend data-i18n="acctForPlatform"></legend>
+            <label class="field"><span data-i18n="accountMode"></span>
+              <select id="pf-account-mode">
+                <option value="inherit" data-i18n="acctInherit"></option>
+                <option value="off" data-i18n="accountOff"></option>
+                <option value="browser" data-i18n="accountBrowserOpt"></option>
+                <option value="file" data-i18n="accountFileOpt"></option>
+              </select>
+            </label>
+            <label class="field" id="pf-account-browser-row" hidden><span data-i18n="accountBrowserOpt"></span>
+              <select id="pf-account-browser">
+                <option value="chrome">Chrome</option>
+                <option value="edge">Edge</option>
+                <option value="firefox">Firefox</option>
+                <option value="brave">Brave</option>
+              </select>
+            </label>
+            <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileOpt"></span>
+              <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
+              <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
+            </div>
+          </fieldset>
           <div class="status-line" id="pf-status" hidden></div>
           <div class="kind-line" id="pf-kind" hidden></div>
           <div id="pf-listing" class="pf-listing"></div>
@@ -201,6 +218,7 @@
               <button class="seg-btn" data-lib-kind="video" data-i18n="typeVideo"></button>
               <button class="seg-btn" data-lib-kind="audio" data-i18n="typeAudio"></button>
               <button class="seg-btn" data-lib-kind="image" data-i18n="typeImage"></button>
+              <button class="seg-btn" data-lib-kind="file" data-i18n="typeFile"></button>
             </div>
             <button class="btn" id="lib-refresh" data-i18n="refresh"></button>
           </div>
@@ -235,6 +253,10 @@
                 <span class="dir-inline"><span class="dir-path" id="s-dir-path">…</span>
                 <button class="btn btn-small" id="s-dir-pick" data-i18n="change"></button></span>
               </label>
+              <label class="field check-field"><span data-i18n="clipWatch"></span>
+                <input type="checkbox" id="s-clipwatch" />
+              </label>
+              <p class="note" data-i18n="clipWatchHint"></p>
             </fieldset>
 
             <fieldset class="card">
@@ -362,6 +384,8 @@
   <div class="toasts" id="toasts"></div>
   <script src="../src/providers.js"></script>
   <script src="../src/queue.js"></script>
+  <script src="../src/accounts.js"></script>
+  <script src="../src/files.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

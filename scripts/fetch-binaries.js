@@ -5,6 +5,7 @@
  *   vendor/aether/aether.exe   (Aether core - censorship bypass)
  *   vendor/yt-dlp/yt-dlp.exe   (yt-dlp)
  *   vendor/ffmpeg/ffmpeg.exe, ffprobe.exe (merging)
+ *   vendor/aria2/aria2c.exe    (aria2 - multi-connection downloads)
  * Run: node scripts/fetch-binaries.js
  */
 const fs = require('fs');
@@ -93,6 +94,19 @@ async function main() {
     fs.copyFileSync(path.join(ffDir, inner, 'bin', exe), path.join(vendor, 'ffmpeg', exe));
   }
   console.log('ffmpeg ok');
+
+  // 4) aria2 1.37.0 (official win-64bit build) - accelerates direct-route
+  //    downloads as yt-dlp's external downloader and fetches direct
+  //    files. Pinned version: the app is tested against this one.
+  const ariaUrl = 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip';
+  const ariaZip = path.join(tmp, 'aria2.zip');
+  dl(ariaUrl, ariaZip);
+  const ariaDir = path.join(tmp, 'aria2-x');
+  unzip(ariaZip, ariaDir);
+  const ariaInner = fs.readdirSync(ariaDir).find((d) => fs.statSync(path.join(ariaDir, d)).isDirectory());
+  fs.mkdirSync(path.join(vendor, 'aria2'), { recursive: true });
+  fs.copyFileSync(path.join(ariaDir, ariaInner, 'aria2c.exe'), path.join(vendor, 'aria2', 'aria2c.exe'));
+  console.log('aria2 ok');
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log('ALL BINARIES READY');

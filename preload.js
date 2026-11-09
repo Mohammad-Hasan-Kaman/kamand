@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('kaman', {
   onTunnelLog: (cb) => ipcRenderer.on('tunnel:log', (_e, m) => cb(m)),
 
   // yt-dlp
-  search: (q, proxy) => ipcRenderer.invoke('yt:search', q, proxy),
+  search: (q, proxy, opts) => ipcRenderer.invoke('yt:search', q, proxy, opts),
   info: (url, proxy, opts) => ipcRenderer.invoke('yt:info', url, proxy, opts),
   playlist: (url, proxy, opts) => ipcRenderer.invoke('yt:playlist', url, proxy, opts),
   extractors: () => ipcRenderer.invoke('yt:extractors'),
@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('kaman', {
   libraryList: () => ipcRenderer.invoke('library:list'),
   libraryDelete: (p) => ipcRenderer.invoke('library:delete', p),
   showInFolder: (p) => ipcRenderer.invoke('shell:show', p),
+  thumbInDir: (dir) => ipcRenderer.invoke('paths:thumbInDir', dir),
+  toGif: (p) => ipcRenderer.invoke('media:toGif', p),
+  onClipboardLink: (cb) => ipcRenderer.on('clipboard:link', (_e, u) => cb(u)),
 
   // paths
   getDownloads: () => ipcRenderer.invoke('paths:downloads'),

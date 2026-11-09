@@ -1,8 +1,10 @@
 'use strict';
 /**
- * KamanTube v3 - renderer.
- * Pages: home, search, new, playlists, queue, history, library,
- * settings, diagnostics, about. All network work goes through the
+ * KamanTube v4 - renderer.
+ * Pages: home, search, platform, site, detail, queue, history,
+ * library, settings, diagnostics, about (platforms are sidebar
+ * entries; there is no Platforms overview page). All network work
+ * goes through the
  * main process (window.kaman); this file owns UI state only.
  * Queue updates are targeted DOM writes keyed by job id - the list
  * is never rebuilt on a progress event (no flicker).
@@ -13,6 +15,8 @@ const qsAll = (s, r) => [...(r || document).querySelectorAll(s)];
 const K = window.kaman;
 const P = window.KamanProviders;
 const Q = window.KamanQueue;
+const A = window.KamanAccounts;
+const FL = window.KamanFiles;
 
 /* ------------------------------------------------------------ icons --- */
 const IC = {
@@ -36,6 +40,10 @@ const IC = {
   dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4"/><path d="M4 20h16"/></svg>',
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m0 0 6-6m-6 6-6-6"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/></svg>',
+  monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6m-3-4v4"/></svg>',
+  gif: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7.5 5v14M16.5 5v14M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21"/></svg>',
 };
 function icon(name) { return IC[name] || ''; }
 qsAll('[data-ico]').forEach((el) => { el.innerHTML = icon(el.dataset.ico); });
@@ -51,10 +59,11 @@ const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
   subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
   accountMode: 'off', accountBrowser: 'chrome', cookiesFile: '',
+  platformAccounts: {}, clipboardWatch: false,
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platforms: 'navPlatforms', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -84,6 +93,22 @@ function toast(msg, isErr) {
   setTimeout(() => el.remove(), 4200);
 }
 
+/** Toast carrying one action button (e.g. Fetch for a copied link). */
+function toastAction(msg, btnLabel, fn) {
+  const box = qs('#toasts');
+  const el = document.createElement('div');
+  el.className = 'toast toast-action';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  const b = document.createElement('button');
+  b.className = 'btn btn-small btn-primary';
+  b.textContent = btnLabel;
+  b.addEventListener('click', () => { el.remove(); fn(); });
+  el.append(span, b);
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 12000);
+}
+
 /* -------------------------------------------------------- i18n -------- */
 function applyStrings() {
   document.documentElement.lang = LANG;
@@ -98,7 +123,8 @@ function applyStrings() {
   const sitesFilter = qs('#home-sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
   const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
-  renderPlatformGrid();
+  if (page === 'platform' && curPlatform) qs('#page-title').textContent = T[curPlatform.nameKey] || '';
+  renderNavPlatforms();
   renderExploreGrid();
   renderNetChip();
   renderQueue();
@@ -126,19 +152,19 @@ async function setTheme(v) {
 /* -------------------------------------------------------- router ------ */
 function go(p) {
   page = p;
-  // Detail belongs to Search; a platform and the sites list belong to
-  // Platforms: keep the parent nav entry highlighted on sub-pages.
+  // Detail belongs to Search; a site page belongs to Home: keep the
+  // parent nav entry highlighted on sub-pages. Platform pages are
+  // highlighted on their own sidebar entry (markNavPlatform).
   qsAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === p
     || (p === 'detail' && b.dataset.page === 'search')
-    || (p === 'platform' && b.dataset.page === 'platforms')
     || (p === 'site' && b.dataset.page === 'home')));
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
+  markNavPlatform();
   if (p === 'library') loadLibrary();
   if (p === 'diagnostics') refreshDiagnostics();
-  if (p === 'home') { renderHomeRecent(); loadHomeSites(); }
-  if (p === 'platforms') renderPlatformsPage();
+  if (p === 'home') loadHomeSites();
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -225,22 +251,23 @@ async function persistHistory() {
 }
 
 /**
- * Account access (Settings -> Account): the app never asks for or
- * stores a password. It either reads the signed-in session from the
- * user's own browser, or the user's own cookies.txt file - only with
- * the explicit mode they chose, never by default.
+ * Account access: the app never asks for or stores a password. It
+ * either reads the signed-in session from the user's own browser, or
+ * the user's own cookies.txt file - only with the explicit mode
+ * chosen, never by default. Since v4 the mode is PER PLATFORM: each
+ * platform page carries its own account card, and a platform set to
+ * 'inherit' uses the global Settings default. Resolution lives in
+ * src/accounts.js (shared with the unit tests).
  */
-function accountOpts() {
-  if (cfg.accountMode === 'browser' && cfg.accountBrowser) return { cookiesBrowser: cfg.accountBrowser };
-  if (cfg.accountMode === 'file' && cfg.cookiesFile) return { cookiesFile: cfg.cookiesFile };
-  return null;
+function accountOpts(url) {
+  return A.resolveForUrl(cfg.platformAccounts, cfg, url, P.detect);
 }
 function jobOptions(input) {
   const base = {
     subsMode: cfg.subsMode, thumbMode: cfg.thumbMode,
     rateLimitKb: cfg.rateLimitKb || 0,
   };
-  if (!input || input.useAccount !== false) Object.assign(base, accountOpts() || {});
+  if (!input || input.useAccount !== false) Object.assign(base, accountOpts(input && input.url) || {});
   return base;
 }
 /** Instant client-side mirror of the main-process site block. */
@@ -351,7 +378,6 @@ function pushHistory(j) {
   });
   persistHistory();
   renderHistory();
-  renderHomeRecent();
 }
 
 K.onYtEvent((e) => {
@@ -400,7 +426,7 @@ K.onYtEvent((e) => {
       ? (T.blockedMsg || em)
       : /Sign in to confirm|not a bot/i.test(em)
         ? (T.botCheckHint || em.slice(0, 240))
-        : /login required|sign in|cookies/i.test(em) && cfg.accountMode === 'off'
+        : /login required|sign in|cookies/i.test(em) && !j.cookiesBrowser && !j.cookiesFile
           ? (T.loginNeededHint || em.slice(0, 240))
           : em.slice(0, 240);
     paintJob(j); pushHistory(j); toast(T.downloadFailed, true);
@@ -423,7 +449,7 @@ function renderQueueItem(j) {
   el.className = 'row-item';
   el.dataset.jobId = j.id;
   el.innerHTML = `
-    ${j.thumb ? `<img class="row-thumb" src="${esc(j.thumb)}" alt="" loading="lazy">` : ''}
+    ${j.thumb ? `<img class="row-thumb" src="${esc(j.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
     <div class="row-main">
       <div class="row-title bidi" dir="auto" title="${esc(j.title)}">${esc(j.title)}</div>
       <div class="row-meta">
@@ -584,7 +610,7 @@ function historyRow(h) {
   const el = document.createElement('div');
   el.className = 'row-item';
   el.innerHTML = `
-    ${h.thumb ? `<img class="row-thumb" src="${esc(h.thumb)}" alt="" loading="lazy">` : ''}
+    ${h.thumb ? `<img class="row-thumb" src="${esc(h.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
     <div class="row-main">
       <div class="row-title bidi" dir="auto" title="${esc(h.title)}">${esc(h.title)}</div>
       <div class="row-meta">
@@ -599,6 +625,22 @@ function historyRow(h) {
   b.className = 'icon-btn'; b.innerHTML = icon('folder'); b.title = T.openFolder || '';
   b.addEventListener('click', () => K.openFolder(h.outDir || downloadsDir));
   act.appendChild(b);
+  // Prefer the thumbnail file inside the video's own folder: the
+  // stored remote URL expires (signed CDNs) or is unreachable when
+  // the tunnel is down, which is why history rows went blank.
+  if (h.outDir && K.thumbInDir) {
+    K.thumbInDir(h.outDir).then((u) => {
+      if (!u) return;
+      let img = qs('img.row-thumb', el);
+      if (!img) {
+        img = document.createElement('img');
+        img.className = 'row-thumb'; img.alt = ''; img.loading = 'lazy';
+        el.prepend(img);
+      }
+      img.removeAttribute('onerror');
+      img.src = u;
+    }).catch(() => { /* keep the remote thumb */ });
+  }
   return el;
 }
 function renderHistory() {
@@ -608,18 +650,11 @@ function renderHistory() {
   for (const h of history) list.appendChild(historyRow(h));
   qs('#history-empty').style.display = history.length ? 'none' : '';
 }
-function renderHomeRecent() {
-  const wrap = qs('#home-recent-wrap');
-  const list = qs('#home-recent');
-  if (!wrap || !list) return;
-  wrap.hidden = history.length === 0;
-  list.innerHTML = '';
-  for (const h of history.slice(0, 5)) list.appendChild(historyRow(h));
-}
 qs('#history-clear').addEventListener('click', () => {
   history.length = 0;
-  persistHistory(); renderHistory(); renderHomeRecent();
+  persistHistory(); renderHistory();
 });
+qs('#home-history-btn').addEventListener('click', () => go('history'));
 
 /* ------------------------------------------------------- preview ------ */
 /**
@@ -668,6 +703,7 @@ function mountPreview(mount, info, sourceUrl) {
         ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
       </div>
       ${platform === 'web' ? `<div class="status-line warn-line">${esc(T.genericWarn)}</div>` : ''}
+      ${info.streamMatch ? `<div class="status-line warn-line">${esc(T.streamMatchNote)}</div>` : ''}
       <div class="opt-label">${esc(T.quality)}</div>
       <div class="q-list" data-role="qualities"></div>
       <div class="opt-row">
@@ -683,7 +719,7 @@ function mountPreview(mount, info, sourceUrl) {
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
           </select></label>
-        ${accountOpts() ? `<label class="opt-field"><span>${esc(T.sessUse)}</span>
+        ${accountOpts(sourceUrl) ? `<label class="opt-field"><span>${esc(T.sessUse)}</span>
           <select data-role="sessuse">
             <option value="on">${esc(T.sessInherit)}</option>
             <option value="off">${esc(T.sessOff)}</option>
@@ -735,6 +771,7 @@ function mountPreview(mount, info, sourceUrl) {
   const base = () => ({
     url: info.url || sourceUrl, title: info.title, platform,
     thumb: info.thumb, subLang: subSel.value || '',
+    ...(info.directMap ? { directMap: info.directMap } : {}),
     subLangs: (info.subtitles || []).map((s) => s.lang),
     subAutoLangs: (info.autoSubtitles || []).map((s) => s.lang),
     subsMode: qs('[data-role="subsmode"]', wrap).value,
@@ -748,6 +785,33 @@ function mountPreview(mount, info, sourceUrl) {
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
     enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly });
+    toast(T.addedToQueue);
+    go('queue');
+  });
+}
+
+/**
+ * Direct file card: the URL names a non-media file (.zip, .pdf,
+ * .apk, .torrent, ...). No formats exist to pick - the file itself
+ * is the download, streamed by the direct-file path in the engine.
+ */
+function mountFile(mount, url) {
+  mount.innerHTML = '';
+  const name = FL.fileNameFromUrl(url);
+  const wrap = document.createElement('div');
+  wrap.className = 'preview card';
+  wrap.innerHTML = `
+    <div class="preview-main">
+      <h3 class="preview-title bidi" dir="auto">${esc(name)}</h3>
+      <div class="preview-meta"><span class="kind-badge">${esc(T.typeFile || '')}</span></div>
+      <p class="page-sub">${esc(T.fileDownloadNote || '')}</p>
+      <div class="preview-actions">
+        <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
+      </div>
+    </div>`;
+  mount.appendChild(wrap);
+  qs('[data-role="download"]', wrap).addEventListener('click', () => {
+    enqueue({ url, title: name, platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
     toast(T.addedToQueue);
     go('queue');
   });
@@ -857,14 +921,6 @@ function platformCard(p, onClick) {
   b.addEventListener('click', onClick);
   return b;
 }
-function renderPlatformGrid() {
-  const grid = qs('#platform-grid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  for (const p of [...P.PROVIDERS, P.FALLBACK]) {
-    grid.appendChild(platformCard(p, () => openPlatform(p)));
-  }
-}
 /** Explore block on the Search page: every card opens the platform's
  *  own section (v3.3 - there are no separate New Download or Playlists
  *  pages anymore; each platform page carries its own paste box, search
@@ -886,17 +942,34 @@ function renderExploreGrid() {
  * supported-sites list of its engine (the same 1,700+ sites the big
  * Telegram downloader bots advertise, read live from yt-dlp itself). */
 let curPlatform = null;
-function renderPlatformsPage() {
-  const grid = qs('#platforms-grid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  for (const p of [...P.PROVIDERS, P.FALLBACK]) {
-    grid.appendChild(platformCard(p, () => openPlatform(p)));
+/**
+ * The five platforms are direct sidebar entries (v4): the separate
+ * Platforms overview page only repeated them behind one more click.
+ * The generic 'web' fallback needs no entry - every other link in
+ * the app already lands on it.
+ */
+function renderNavPlatforms() {
+  const box = qs('#nav-platforms');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const p of P.PROVIDERS) {
+    const b = document.createElement('button');
+    b.className = 'nav-btn nav-platform';
+    b.dataset.platformId = p.id;
+    b.innerHTML = `<span class="platform-dot" style="background:${PLATFORM_COLORS[p.id] || '#888'}"></span><span>${esc(T[p.nameKey] || p.id)}</span>`;
+    b.addEventListener('click', () => openPlatform(p));
+    box.appendChild(b);
   }
+  markNavPlatform();
+}
+function markNavPlatform() {
+  qsAll('.nav-platform').forEach((b) => b.classList.toggle('active',
+    page === 'platform' && !!curPlatform && b.dataset.platformId === curPlatform.id));
 }
 function openPlatform(p) {
   curPlatform = p;
   go('platform');
+  renderPfAccount(p);
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
   qs('#pf-head').innerHTML = `
@@ -912,7 +985,45 @@ function openPlatform(p) {
   qs('#pf-listing').innerHTML = '';
   qs('#pf-url').focus();
 }
-qs('#pf-back').addEventListener('click', () => go('platforms'));
+qs('#pf-back').addEventListener('click', () => go('home'));
+function renderPfAccount(p) {
+  const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
+  qs('#pf-account-mode').value = entry.mode || 'inherit';
+  qs('#pf-account-browser').value = entry.browser || cfg.accountBrowser || 'chrome';
+  qs('#pf-cookies-path').textContent = entry.cookiesFile
+    ? entry.cookiesFile.split(/[\\/]/).pop()
+    : (T.accountFileNone || '');
+  qs('#pf-cookies-path').title = entry.cookiesFile || '';
+  renderPfAccountRows();
+}
+function renderPfAccountRows() {
+  const mode = qs('#pf-account-mode').value;
+  qs('#pf-account-browser-row').hidden = mode !== 'browser';
+  qs('#pf-account-file-row').hidden = mode !== 'file';
+}
+async function savePfAccount() {
+  if (!curPlatform) return;
+  const prev = (cfg.platformAccounts && cfg.platformAccounts[curPlatform.id]) || {};
+  cfg.platformAccounts[curPlatform.id] = {
+    mode: qs('#pf-account-mode').value,
+    browser: qs('#pf-account-browser').value,
+    cookiesFile: prev.cookiesFile || '',
+  };
+  await K.settingSet('platformAccounts', cfg.platformAccounts);
+}
+qs('#pf-account-mode').addEventListener('change', () => { renderPfAccountRows(); savePfAccount(); });
+qs('#pf-account-browser').addEventListener('change', savePfAccount);
+qs('#pf-cookies-pick').addEventListener('click', async () => {
+  const f = await K.pickCookiesFile();
+  if (f && curPlatform) {
+    cfg.platformAccounts[curPlatform.id] = {
+      ...(cfg.platformAccounts[curPlatform.id] || { mode: 'file', browser: cfg.accountBrowser }),
+      cookiesFile: f,
+    };
+    await K.settingSet('platformAccounts', cfg.platformAccounts);
+    renderPfAccount(curPlatform);
+  }
+});
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 qs('#pf-search').addEventListener('click', () => { go('search'); qs('#search-input').focus(); });
 qs('#pf-list').addEventListener('click', () => {
@@ -951,12 +1062,24 @@ function siteDomain(name) {
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(n)) return n;
   return n.replace(/[^a-z0-9]/g, '') + '.com';
 }
+/**
+ * Favicon for a site tile, with a fallback chain (v4): the site's OWN
+ * favicon.ico first - a real icon or a 404, never a placeholder. DDG's
+ * ip3 service second (it answers some sites the direct file misses,
+ * but for unknown domains it returns a fixed generic globe image,
+ * byte-identical for every missing site - verified by download). If
+ * both fail the img removes itself and the letter tile remains.
+ */
+function faviconImg(name) {
+  const d = esc(siteDomain(name));
+  return `<img class="site-favicon" loading="lazy" alt="" src="https://${d}/favicon.ico" onerror="if(!this.dataset.ddg){this.dataset.ddg='1';this.src='https://icons.duckduckgo.com/ip3/${d}.ico';}else{this.remove();}">`;
+}
 function renderHomeSites(filter) {
   const grid = qs('#home-sites-grid');
   if (!grid || !sitesCache) return;
   const f = String(filter || '').trim().toLowerCase();
   const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}<img class="site-favicon" loading="lazy" alt="" src="https://icons.duckduckgo.com/ip3/${esc(siteDomain(n))}.ico" onerror="this.remove()"></span><span class="site-name">${esc(n)}</span></button>`).join('');
+  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}${faviconImg(n)}</span><span class="site-name">${esc(n)}</span></button>`).join('');
 }
 let homeSitesFilterTimer = null;
 qs('#home-sites-filter').addEventListener('input', (e) => {
@@ -975,7 +1098,7 @@ function openSite(name) {
   qs('#page-title').textContent = name;
   qs('#site-name').textContent = name;
   const ico = qs('#site-ico');
-  ico.innerHTML = `${esc(siteLetters(name))}<img class="site-favicon" alt="" src="https://icons.duckduckgo.com/ip3/${esc(siteDomain(name))}.ico" onerror="this.remove()">`;
+  ico.innerHTML = `${esc(siteLetters(name))}${faviconImg(name)}`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
   const extra = qs('#site-extra');
@@ -1044,11 +1167,12 @@ function skeletonPreview(mount) {
       </div>
     </div>`;
 }
-function friendlyError(raw) {
+function friendlyError(raw, url) {
   const m = String(raw || '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
+  if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
-  if (/login required|sign in|cookies/i.test(m) && cfg.accountMode === 'off') return T.fetchFailed + ' ' + (T.loginNeededHint || '');
+  if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
@@ -1071,10 +1195,15 @@ async function startFetch(raw, dest, from) {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.blockedMsg;
     return;
   }
+  if (FL.classifyFileUrl(url)) {
+    status.hidden = true;
+    mountFile(mount, url);
+    return;
+  }
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
   try {
-    const opts = accountOpts();
+    const opts = accountOpts(url);
     // Ask the endpoint that matches the URL shape first: for a playlist
     // URL the info call only fails after its full timeout, and that dead
     // wait used to be paid before the playlist call even started.
@@ -1089,7 +1218,7 @@ async function startFetch(raw, dest, from) {
   } catch (e) {
     mount.innerHTML = '';
     status.hidden = false; status.className = 'status-line err';
-    status.textContent = friendlyError(e && e.message);
+    status.textContent = friendlyError(e && e.message, url);
   }
 }
 
@@ -1109,7 +1238,7 @@ async function runSearch() {
     grid.appendChild(sk);
   }
   try {
-    const items = await K.search(q, proxy);
+    const items = await K.search(q, proxy, accountOpts('https://www.youtube.com/'));
     grid.innerHTML = '';
     status.textContent = items.length ? `${items.length} ${T.results}` : (T.searchHint || '');
     for (const it of items) grid.appendChild(searchCard(it));
@@ -1166,16 +1295,16 @@ async function loadListing(rawUrl, mount, status, kindLine) {
   kindLine.textContent = (T.listDetected || '').replace('{kind}', T[kindKey] || '');
   status.hidden = false; status.className = 'status-line'; status.textContent = T.loadingPlaylist;
   try {
-    const info = await K.playlist(url, proxy, accountOpts());
+    const info = await K.playlist(url, proxy, accountOpts(url));
     status.hidden = true;
     mountPlaylist(mount, info, url);
   } catch (e) {
     try {
-      const info = await K.info(url, proxy, accountOpts());
+      const info = await K.info(url, proxy, accountOpts(url));
       status.hidden = true;
       mountPlaylist(mount, info, url);
     } catch (e2) {
-      status.hidden = false; status.className = 'status-line err'; status.textContent = friendlyError(e2 && e2.message);
+      status.hidden = false; status.className = 'status-line err'; status.textContent = friendlyError(e2 && e2.message, url);
     }
   }
 }
@@ -1202,10 +1331,11 @@ function renderLibrary() {
     const el = document.createElement('div');
     el.className = 'row-item';
     el.innerHTML = `
+      ${f.thumb ? `<img class="row-thumb" src="${esc(f.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
       <div class="row-main">
         <div class="row-title bidi" dir="auto" title="${esc(f.path)}">${esc(f.name)}</div>
         <div class="row-meta">
-          <span class="kind-badge">${esc(f.kind === 'video' ? T.typeVideo : f.kind === 'audio' ? T.typeAudio : T.typeImage)}</span>
+          <span class="kind-badge">${esc(f.kind === 'video' ? T.typeVideo : f.kind === 'audio' ? T.typeAudio : f.kind === 'file' ? T.typeFile : T.typeImage)}</span>
           <span>${esc(fmtBytes(f.size / 1024))}</span>
           <span>${esc(new Date(f.mtime).toLocaleDateString(LANG === 'fa' ? 'fa-IR' : LANG))}</span>
         </div>
@@ -1218,6 +1348,13 @@ function renderLibrary() {
       b.addEventListener('click', fn); act.appendChild(b);
     };
     mk('play', T.openFile, () => K.openFolder(f.path));
+    if (f.kind === 'video') {
+      mk('gif', T.toGif, async () => {
+        const r = await K.toGif(f.path).catch(() => null);
+        if (r && r.ok) { toast(T.gifDone); loadLibrary(); }
+        else toast(T.gifFailed, true);
+      });
+    }
     mk('folder', T.openContaining, () => K.showInFolder(f.path));
     mk('copy', T.copyPath, () => { navigator.clipboard.writeText(f.path).catch(() => {}); });
     mk('trash', T.deleteFile, async () => {
@@ -1254,6 +1391,7 @@ async function loadSettingsIntoForm() {
   qs('#s-account-mode').value = cfg.accountMode;
   qs('#s-account-browser').value = cfg.accountBrowser;
   renderAccountRows();
+  qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
   try { qs('#s-tunnelmode').value = await K.tunnelModeGet(); } catch (_) { /* default */ }
@@ -1275,6 +1413,10 @@ bindSetting('#s-thumbmode', 'thumbMode');
 bindSetting('#s-sublang', 'defaultSubLang');
 bindSetting('#s-account-mode', 'accountMode');
 qs('#s-account-mode').addEventListener('change', renderAccountRows);
+qs('#s-clipwatch').addEventListener('change', async (e) => {
+  cfg.clipboardWatch = e.target.checked;
+  await K.settingSet('clipboardWatch', cfg.clipboardWatch);
+});
 bindSetting('#s-account-browser', 'accountBrowser');
 qs('#s-cookies-pick').addEventListener('click', async () => {
   const f = await K.pickCookiesFile();
@@ -1313,6 +1455,11 @@ qs('#lang-select').addEventListener('change', async (e) => {
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); }
 });
 K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); });
+if (K.onClipboardLink) {
+  K.onClipboardLink((url) => {
+    toastAction(T.clipFound || '', T.fetchBtn || '', () => startFetch(url, 'detail', page));
+  });
+}
 
 /* ---------------------------------------------------------- versions -- */
 async function loadVersions() {
@@ -1333,10 +1480,12 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'accountMode', 'accountBrowser', 'cookiesFile']) {
+  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'accountMode', 'accountBrowser', 'cookiesFile', 'clipboardWatch']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
+  const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
+  if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   // v3.2: subtitle/thumbnail embedding was removed - a stored 'embedded'
   // mode now means 'separate' (files next to the video).
   if (cfg.subsMode === 'embedded') cfg.subsMode = 'separate';
@@ -1365,7 +1514,7 @@ async function loadVersions() {
     reorderQueueDom();
   }
   const savedH = await K.settingGet('historyV3').catch(() => null);
-  if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); renderHomeRecent(); }
+  if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); }
   updateQueueChrome();
   // Start whatever the restore brought back: without this, jobs persisted
   // as 'queued' sat in the queue forever after a restart - every other

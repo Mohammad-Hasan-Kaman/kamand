@@ -8,6 +8,9 @@ const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
 const { EventEmitter } = require('events');
+const https = require('https');
+const aparat = require('./aparat');
+const files = require('./files');
 
 class YtdlpService extends EventEmitter {
   constructor(vendorDir) {
@@ -15,6 +18,7 @@ class YtdlpService extends EventEmitter {
     this.vendorDir = vendorDir;
     this._bin = null;
     this._ffmpeg = null;
+    this._aria2 = undefined;
     this._jobs = new Map(); // id -> child process
   }
 
@@ -36,6 +40,22 @@ class YtdlpService extends EventEmitter {
     if (fs.existsSync(path.join(d, 'ffmpeg.exe'))) { this._ffmpeg = d; return d; }
     return null;
   }
+
+  /** Path of the bundled aria2c (multi-connection downloader), or null. */
+  aria2Path() {
+    if (this._aria2 !== undefined) return this._aria2;
+    const candidates = [
+      path.join(this.vendorDir, 'aria2', 'aria2c.exe'),
+      path.join(this.vendorDir, 'aria2c.exe'),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) { this._aria2 = c; return c; }
+    }
+    this._aria2 = null;
+    return null;
+  }
+
+  hasAria2() { return !!this.aria2Path(); }
 
   _exec(args, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -79,12 +99,28 @@ class YtdlpService extends EventEmitter {
 
   /* -------------------------------------------------------------- search */
 
-  async search(query, proxy) {
+  _searchShape(o) {
+    const isPlaylist = o.type === 'playlist';
+    return {
+      id: o.id,
+      url: (o.url && o.url.startsWith('http')) ? o.url : `https://www.youtube.com/watch?v=${o.id}`,
+      title: o.title || '',
+      uploader: o.uploader || o.channel || '',
+      duration: o.duration || 0,
+      thumb: o.thumbnail || o.thumbnails?.[o.thumbnails?.length - 1]?.url || '',
+      views: o.view_count || 0,
+      type: isPlaylist ? 'playlist' : 'video',
+      isPlaylist,
+      count: isPlaylist ? o.playlist_count || o.n_entries || 0 : 0,
+    };
+  }
+
+  async search(query, proxy, opts) {
     const args = this._commonArgs(proxy, [
       '--dump-json',
       '--flat-playlist',
       `ytsearch20:${query}`,
-    ]);
+    ], opts);
     const stdout = await this._exec(args, 60000);
     return stdout.split('\n')
       .filter((l) => l.trim().startsWith('{'))
@@ -92,26 +128,40 @@ class YtdlpService extends EventEmitter {
         try { return JSON.parse(l); } catch (_) { return null; }
       })
       .filter((o) => o && (o.type === 'video' || o.type === 'playlist' || !o.type))
-      .map((o) => {
-        const isPlaylist = o.type === 'playlist';
-        return {
-          id: o.id,
-          url: (o.url && o.url.startsWith('http')) ? o.url : `https://www.youtube.com/watch?v=${o.id}`,
-          title: o.title || '',
-          uploader: o.uploader || o.channel || '',
-          duration: o.duration || 0,
-          thumb: o.thumbnail || o.thumbnails?.[o.thumbnails?.length - 1]?.url || '',
-          views: o.view_count || 0,
-          type: isPlaylist ? 'playlist' : 'video',
-          isPlaylist,
-          count: isPlaylist ? o.playlist_count || o.n_entries || 0 : 0,
-        };
-      });
+      .map((o) => this._searchShape(o));
+  }
+
+  /** First video result for a query, or null (stream matching). */
+  async searchFirst(query, proxy, opts) {
+    const args = this._commonArgs(proxy, [
+      '--dump-json',
+      '--flat-playlist',
+      `ytsearch5:${query}`,
+    ], opts);
+    const stdout = await this._exec(args, 60000);
+    const hits = stdout.split('\n')
+      .filter((l) => l.trim().startsWith('{'))
+      .map((l) => {
+        try { return JSON.parse(l); } catch (_) { return null; }
+      })
+      .filter((o) => o && o.type !== 'playlist')
+      .map((o) => this._searchShape(o));
+    return hits[0] || null;
   }
 
   /* ------------------------------------------------------ video info ---- */
 
   async info(url, proxy, opts) {
+    // Aparat: the stock extractor is broken against Aparat's current
+    // pages (verified 2026-11-09) - resolve through Aparat's own JSON
+    // API instead. A resolver failure falls through to the stock path,
+    // which then errors exactly as it did before.
+    if (aparat.isAparatUrl(url)) {
+      try {
+        const resolved = await this._aparatInfo(url);
+        if (resolved) return resolved;
+      } catch (_) { /* fall through to the stock extractor */ }
+    }
     // Short-lived cache + in-flight dedupe: the preview, the quality
     // picker and the detail view all ask for the same URL within seconds
     // of each other, and a full extraction is the slowest call in the app.
@@ -302,38 +352,91 @@ class YtdlpService extends EventEmitter {
     };
   }
 
+  /** Resolve an Aparat watch URL via Aparat's JSON API (direct fetch:
+   *  Aparat is a domestic service, reachable without the tunnel). */
+  async _aparatInfo(url) {
+    const hash = aparat.aparatHash(url);
+    if (!hash) return null;
+    const json = await this._fetchJson(
+      `https://www.aparat.com/etc/api/video/videohash/${encodeURIComponent(hash)}`, 20000);
+    return aparat.parseAparatInfo(json, url);
+  }
+
+  /** Minimal JSON GET with redirect following (node https). */
+  _fetchJson(url, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const get = (u, hops) => {
+        if (hops > 3) { reject(new Error('too many redirects')); return; }
+        const req = https.get(u, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+        }, (res) => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            res.resume();
+            get(new URL(res.headers.location, u).toString(), hops + 1);
+            return;
+          }
+          if (res.statusCode !== 200) {
+            res.resume();
+            reject(new Error(`HTTP ${res.statusCode}`));
+            return;
+          }
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { body += c; });
+          res.on('end', () => {
+            try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+          });
+          res.on('error', reject);
+        });
+        req.on('error', reject);
+        req.setTimeout(timeoutMs || 20000, () => req.destroy(new Error('request timed out')));
+      };
+      get(url, 0);
+    });
+  }
+
   /* ------------------------------------------------------------ download */
 
-  async download(job, proxy) {
-    const outDir = job.outDir || process.env.USERPROFILE;
-    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+  /**
+   * The direct file URL for a resolved download (Aparat): the info
+   * step resolved the page into a { height: direct mp4 URL } map, and
+   * the job's formatId picks the height ('aparat-720'); 'best' takes
+   * the highest. Returns null for ordinary jobs.
+   */
+  _directUrlFor(job) {
+    const map = job && job.directMap;
+    if (!map || typeof map !== 'object') return null;
+    const heights = Object.keys(map).map(Number).filter((n) => Number.isFinite(n)).sort((a, b) => b - a);
+    if (!heights.length) return null;
+    const m = /^aparat-(\d+)$/.exec(String(job.formatId || ''));
+    if (m && map[m[1]]) return map[m[1]];
+    return map[heights[0]];
+  }
 
+  /**
+   * Build the yt-dlp argument list for a download job.
+   * useAria: run the transfer through the bundled aria2c (multi-
+   * connection) - only ever true on the direct route, because aria2c
+   * has no SOCKS support and the tunnel is SOCKS5. Native runs get
+   * --concurrent-fragments 12 instead, which speeds up DASH/HLS
+   * fragment downloads on both routes.
+   */
+  _downloadArgs(job, proxy, useAria, dlUrl) {
+    const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
-    // Subtitle / thumbnail placement: 'separate' | 'disabled'. Embedding
-    // was removed in v3.2 (owner's call: muxing subs or the thumbnail into
-    // the media file proved unreliable) - subs and the thumbnail are
-    // separate files next to the video. A legacy 'embedded' value, or the
-    // old embed flags, therefore mean 'separate'.
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
-    const subsMode = normMode(job.subsMode, !job.subsMode && job.embedSubs === false);
     const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     const args = [
       '--no-warnings',
       '--newline',
       '--no-playlist',
       '--continue',
-      // Bounded retries: a dead route must fail in bounded time so the
-      // job errors out (and frees its queue slot) instead of churning
-      // silently at 0% with no total deadline.
       '--socket-timeout', '20',
       '--retries', '3',
       '--fragment-retries', '3',
       '--extractor-retries', '3',
       '--merge-output-format', 'mp4',
       '--trim-filenames', '110',
-      // One folder per video inside the downloads dir (v3.2, owner's
-      // call): the video, its subtitle files and its thumbnail stay
-      // together instead of mixing with every other download.
       '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
@@ -342,37 +445,95 @@ class YtdlpService extends EventEmitter {
       ...(job.cookiesBrowser ? ['--cookies-from-browser', String(job.cookiesBrowser)] : []),
     ];
 
-    if (job.kind === 'image') {
+    if (useAria) {
+      args.push('--external-downloader', this.aria2Path(),
+        '--external-downloader-args', 'aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0');
+    } else {
+      args.push('--concurrent-fragments', '12');
+    }
+
+    if (dlUrl) {
+      // The generic extractor names a direct file from its CDN URL
+      // (hash + signed-token junk). Pin title/id to the resolved
+      // page's own values so the per-video folder and file carry the
+      // real title. '^.*$' (not '.*', which matches twice in re.sub).
+      const safeTitle = String(job.title || 'video').replace(/\\/g, '\\\\');
+      const vid = aparat.aparatHash(job.url) || 'aparat';
+      args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
+        '--replace-in-metadata', 'id', '^.*$', String(vid));
+    }
+
+    if (dlUrl) {
+      // Resolved direct file (Aparat): the URL IS the file; no format
+      // selection applies. Audio jobs still extract the audio track.
+      if (isAudio) {
+        args.push('-f', 'best',
+          '--extract-audio', '--audio-format', 'm4a',
+          '--audio-quality', '0', '-x');
+      } else {
+        args.push('-f', 'best');
+      }
+    } else if (job.kind === 'image') {
       args.push('-f', job.formatId && job.formatId !== 'best' ? String(job.formatId) : 'best');
     } else if (isAudio) {
       args.push('-f', 'bestaudio[ext=m4a]/bestaudio/best',
         '--extract-audio', '--audio-format', 'm4a',
         '--audio-quality', '0', '-x');
     } else if (job.formatId && job.formatId !== 'best') {
-      // download selected video+top audio and merge
       args.push('-f', `${job.formatId}+bestaudio[ext=m4a]/${job.formatId}+bestaudio/best`);
     } else if (job.maxHeight) {
-      // Batch downloads (playlists/profiles) carry no per-entry format
-      // ids - the picker there caps the height instead (v3.2).
       const h = parseInt(job.maxHeight, 10);
       args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else {
       args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
+    if (job.kind !== 'image' && thumbMode === 'separate') {
+      args.push('--write-thumbnail');
+    }
+    args.push(dlUrl || job.url);
+    return args;
+  }
+
+  /**
+   * Parse one aria2c console readout line (the format yt-dlp passes
+   * through verbatim when aria2c is the external downloader):
+   *   [#2089b6 5.2MiB/20MiB(26%) CN:16 DL:1.4MiB ETA:10s]
+   * Returns { downKb, totalKb, pct, speedKb, eta } or null.
+   */
+  _parseAriaLine(line) {
+    const m = /\[#\w+\s+([\d.]+)\s*(B|KiB|MiB|GiB)\/([\d.]+)\s*(B|KiB|MiB|GiB)\((\d+)%\)\s+CN:\d+\s+DL:([\d.]+)\s*(B|KiB|MiB|GiB)(?:\s+ETA:(\S+))?\]/.exec(String(line || ''));
+    if (!m) return null;
+    const units = { B: 1 / 1024, KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
+    return {
+      downKb: (parseFloat(m[1]) || 0) * units[m[2]],
+      totalKb: (parseFloat(m[3]) || 0) * units[m[4]],
+      pct: parseInt(m[5], 10) || 0,
+      speedKb: (parseFloat(m[6]) || 0) * units[m[7]],
+      eta: m[8] || '',
+    };
+  }
+
+  async download(job, proxy) {
+    const outDir = job.outDir || process.env.USERPROFILE;
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+
+    // Direct non-media files (.zip/.pdf/.apk/...) never reach yt-dlp.
+    if (job.kind === 'file') return this._downloadFile(job, proxy);
+
+    // Subtitle / thumbnail placement: 'separate' | 'disabled'. Embedding
+    // was removed in v3.2 (owner's call: muxing subs or the thumbnail into
+    // the media file proved unreliable) - subs and the thumbnail are
+    // separate files next to the video. A legacy 'embedded' value, or the
+    // old embed flags, therefore mean 'separate'.
+    const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
+    const subsMode = normMode(job.subsMode, !job.subsMode && job.embedSubs === false);
     // Subtitles are NOT part of the main run (v3.3): they are fetched as
     // their own step after the media lands (see the close handler). A
     // subtitle failure - classically YouTube's HTTP 429 on the captions
     // endpoint - used to fail the whole download with it.
     const subArgs = this._subArgs(job, subsMode);
-    // Thumbnail: a separate image file next to the video (embedding was
-    // removed in v3.2 - see the mode normalisation in download()).
-    if (job.kind === 'image') {
-      // the file IS the image - no thumbnail handling
-    } else if (thumbMode === 'separate') {
-      args.push('--write-thumbnail');
-    }
-    args.push(job.url);
+    const dlUrl = this._directUrlFor(job);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     // Never run the same job twice at once: the renderer's pump can be
@@ -380,24 +541,6 @@ class YtdlpService extends EventEmitter {
     // one output file interleave their progress lines (the bar jumped
     // back and forth) and corrupt each other's .part files.
     if (this._jobs.has(id)) return id;
-    const child = spawn(this.binPath(), args, { windowsHide: true });
-    this._jobs.set(id, child);
-    let settled = false;
-    // Stall watchdog measures PROGRESS, not output: yt-dlp retry warnings
-    // on stderr used to reset the old activity timer forever, so a job on
-    // a dead route sat at 0% indefinitely and held its queue slot.
-    let lastProgress = Date.now();
-    const hangWatch = setInterval(() => {
-      if (Date.now() - lastProgress > 180000) {
-        clearInterval(hangWatch);
-        this._jobs.delete(id);
-        settled = true;
-        const { spawn: sp } = require('child_process');
-        try { sp('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { child.kill('SIGTERM'); }
-        send({ type: 'error', message: 'download stalled (no progress for 3 min) - tunnel reconnecting' });
-      }
-    }, 30000);
-    child.once('exit', () => clearInterval(hangWatch));
 
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
 
@@ -430,110 +573,295 @@ class YtdlpService extends EventEmitter {
 
     send({ type: 'start' });
 
-    // Progress is aggregated across every file of the job (video, audio,
-    // thumbnail...): yt-dlp reports a per-file percentage, so the raw
-    // number restarts at 0 when the audio part begins and the bar visibly
-    // ran backwards (owner's report). Parts are weighted by their totals
-    // and the reported percentage never decreases within a run.
-    const parts = []; // { totalKb, downKb } per Destination file
-    let curPart = -1;
-    let shownPct = 0;
-    let lastSentBucket = -1;
-    let lastDest = '';
-    const ensurePart = () => {
-      if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
-      return parts[curPart];
-    };
-    const pushProgress = (speedKb, eta) => {
-      let tot = 0;
-      let down = 0;
-      for (const p of parts) { tot += p.totalKb || 0; down += p.downKb || 0; }
-      if (!tot) return;
-      shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
-      lastProgress = Date.now();
-      const bucket = Math.floor(shownPct * 10);
-      if (bucket === lastSentBucket) return;
-      lastSentBucket = bucket;
-      send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
-    };
-    child.stdout.on('data', (chunk) => {
-      for (const line of chunk.toString().split('\n')) {
-        const dest = /\[download\] Destination: (.+)$/.exec(line);
-        if (dest) {
-          curPart = parts.length;
-          parts.push({ totalKb: 0, downKb: 0 });
-          lastDest = dest[1].trim();
-          continue;
+    // aria2c acceleration applies on the direct route only (aria2c has
+    // no SOCKS support). If an aria2c run fails, the job retries once
+    // with the native downloader before it may error out.
+    let ariaRetried = false;
+    const run = (useAria) => {
+      const args = this._downloadArgs(job, proxy, useAria, dlUrl);
+      const child = spawn(this.binPath(), args, { windowsHide: true });
+      this._jobs.set(id, child);
+      let settled = false;
+      // Stall watchdog measures PROGRESS, not output: yt-dlp retry warnings
+      // on stderr used to reset the old activity timer forever, so a job on
+      // a dead route sat at 0% indefinitely and held its queue slot.
+      let lastProgress = Date.now();
+      const hangWatch = setInterval(() => {
+        if (Date.now() - lastProgress > 180000) {
+          clearInterval(hangWatch);
+          this._jobs.delete(id);
+          settled = true;
+          const { spawn: sp } = require('child_process');
+          try { sp('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { child.kill('SIGTERM'); }
+          send({ type: 'error', message: 'download stalled (no progress for 3 min) - tunnel reconnecting' });
         }
-        if (/\[download\] .+ has already been downloaded/.test(line)) {
-          const p = ensurePart();
-          if (!p.totalKb) { p.totalKb = 1; p.downKb = 1; }
-          continue;
-        }
-        const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s ETA (\d+):(\d+)/.exec(line)
-          || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s/.exec(line);
-        if (m) {
-          const units = { KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
-          const p = ensurePart();
-          const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
-          if (totalKb > p.totalKb) p.totalKb = totalKb;
-          p.downKb = Math.max(p.downKb, (p.totalKb || totalKb) * (parseFloat(m[1]) / 100));
-          pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
-        } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
-          lastProgress = Date.now();
-          send({ type: 'merging', message: 'merging' });
-        }
-      }
-    });
+      }, 30000);
+      child.once('exit', () => clearInterval(hangWatch));
 
-    let lastError = '';
-    child.stderr.on('data', (chunk) => {
-      const t = chunk.toString();
-      for (const line of t.split('\n')) {
-        if (/ERROR/i.test(line)) lastError = line.trim().slice(0, 240);
-      }
-      if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
-    });
+      // Progress is aggregated across every file of the job (video, audio,
+      // thumbnail...): yt-dlp reports a per-file percentage, so the raw
+      // number restarts at 0 when the audio part begins and the bar visibly
+      // ran backwards (owner's report). Parts are weighted by their totals
+      // and the reported percentage never decreases within a run.
+      const parts = []; // { totalKb, downKb } per Destination file
+      let curPart = -1;
+      let shownPct = 0;
+      let lastSentBucket = -1;
+      let lastDest = '';
+      const ensurePart = () => {
+        if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
+        return parts[curPart];
+      };
+      const pushProgress = (speedKb, eta) => {
+        let tot = 0;
+        let down = 0;
+        for (const p of parts) { tot += p.totalKb || 0; down += p.downKb || 0; }
+        if (!tot) return;
+        shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+        lastProgress = Date.now();
+        const bucket = Math.floor(shownPct * 10);
+        if (bucket === lastSentBucket) return;
+        lastSentBucket = bucket;
+        send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
+      };
+      child.stdout.on('data', (chunk) => {
+        for (const line of chunk.toString().split('\n')) {
+          const dest = /\[download\] Destination: (.+)$/.exec(line);
+          if (dest) {
+            curPart = parts.length;
+            parts.push({ totalKb: 0, downKb: 0 });
+            lastDest = dest[1].trim();
+            continue;
+          }
+          if (/\[download\] .+ has already been downloaded/.test(line)) {
+            const p = ensurePart();
+            if (!p.totalKb) { p.totalKb = 1; p.downKb = 1; }
+            continue;
+          }
+          // aria2c readout (external downloader): one file per line set,
+          // fed into the same parts aggregation as native progress.
+          const aria = this._parseAriaLine(line);
+          if (aria) {
+            const p = ensurePart();
+            if (aria.totalKb > p.totalKb) p.totalKb = aria.totalKb;
+            p.downKb = Math.max(p.downKb, Math.min(aria.downKb, p.totalKb || aria.downKb));
+            pushProgress(aria.speedKb, aria.eta);
+            continue;
+          }
+          const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s ETA (\d+):(\d+)/.exec(line)
+            || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s/.exec(line);
+          if (m) {
+            const units = { KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
+            const p = ensurePart();
+            const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
+            if (totalKb > p.totalKb) p.totalKb = totalKb;
+            p.downKb = Math.max(p.downKb, (p.totalKb || totalKb) * (parseFloat(m[1]) / 100));
+            pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
+          } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
+            lastProgress = Date.now();
+            send({ type: 'merging', message: 'merging' });
+          }
+        }
+      });
 
-    child.on('error', (err) => {
-      // Spawn itself failed (missing/corrupt binary): without this handler
-      // no terminal event ever reaches the renderer, the job stays
-      // 'downloading' forever and its queue slot leaks.
-      clearInterval(hangWatch);
-      this._jobs.delete(id);
-      if (!settled) {
+      let lastError = '';
+      child.stderr.on('data', (chunk) => {
+        const t = chunk.toString();
+        for (const line of t.split('\n')) {
+          if (/ERROR/i.test(line)) lastError = line.trim().slice(0, 240);
+        }
+        if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
+      });
+
+      child.on('error', (err) => {
+        // Spawn itself failed (missing/corrupt binary): without this handler
+        // no terminal event ever reaches the renderer, the job stays
+        // 'downloading' forever and its queue slot leaks.
+        clearInterval(hangWatch);
+        this._jobs.delete(id);
+        if (!settled) {
+          settled = true;
+          if (useAria && !ariaRetried) { ariaRetried = true; run(false); return; }
+          send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
+        }
+      });
+
+      child.on('close', (code) => {
+        this._jobs.delete(id);
+        if (settled) return;
         settled = true;
-        send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
-      }
-    });
-
-    child.on('close', (code) => {
-      this._jobs.delete(id);
-      if (settled) return;
-      settled = true;
-      if (code !== 0) {
-        send({ type: 'error', message: lastError || `exited with code ${code}` });
-        return;
-      }
-      const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
-      if (!subArgs.length) { send(doneEv); return; }
-      // The media is complete; subtitles follow as their own step. A
-      // rate-limited (429) pass is retried once after a pause; any other
-      // failure only warns - it never fails the finished download.
-      send({ type: 'merging', message: 'subtitles' });
-      (async () => {
-        let r = await fetchSubsOnce();
-        if (!r.ok && r.rateLimited) {
-          await new Promise((res) => setTimeout(res, 8000));
-          r = await fetchSubsOnce();
+        if (code !== 0) {
+          if (useAria && !ariaRetried) { ariaRetried = true; run(false); return; }
+          send({ type: 'error', message: lastError || `exited with code ${code}` });
+          return;
         }
-        if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
-        send(doneEv);
-      })();
-    });
+        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
+        if (!subArgs.length) { send(doneEv); return; }
+        // The media is complete; subtitles follow as their own step. A
+        // rate-limited (429) pass is retried once after a pause; any other
+        // failure only warns - it never fails the finished download.
+        send({ type: 'merging', message: 'subtitles' });
+        (async () => {
+          let r = await fetchSubsOnce();
+          if (!r.ok && r.rateLimited) {
+            await new Promise((res) => setTimeout(res, 8000));
+            r = await fetchSubsOnce();
+          }
+          if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
+          send(doneEv);
+        })();
+      });
+    };
 
+    run(!proxy && !!this.aria2Path());
     return id;
   }
+
+  /**
+   * Direct non-media file download (.zip/.pdf/.apk/.torrent/...):
+   * the file lands flat in the downloads dir under its real name.
+   * Uses the bundled aria2c when present (it also parses with the
+   * same readout parser; an http(s) proxy is forwarded, a SOCKS
+   * tunnel cannot be - aria2c has no SOCKS support, so the transfer
+   * then goes direct), else a plain node https stream.
+   */
+  _downloadFile(job, proxy) {
+    const outDir = job.outDir || process.env.USERPROFILE;
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+    const name = files.fileNameFromUrl(job.url);
+    const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    if (this._jobs.has(id)) return id;
+    const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
+    send({ type: 'start' });
+
+    const aria = this.aria2Path();
+    if (aria) {
+      const args = [
+        '--no-conf', '--console-log-level=warn', '--summary-interval=0',
+        '--download-result=hide', '--file-allocation=none',
+        '-x', '16', '-s', '16', '-k', '1M',
+        '--allow-overwrite=true', '--auto-file-renaming=false',
+        ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--max-overall-download-limit', `${job.rateLimitKb}K`] : []),
+        ...(proxy && /^https?:\/\//i.test(proxy) ? ['--all-proxy', proxy] : []),
+        '--dir', outDir, '--out', name, '--', job.url,
+      ];
+      const child = spawn(aria, args, { windowsHide: true });
+      this._jobs.set(id, child);
+      let lastError = '';
+      child.stdout.on('data', (chunk) => {
+        for (const line of chunk.toString().split('\n')) {
+          const a = this._parseAriaLine(line);
+          if (a && a.totalKb) {
+            send({ type: 'progress', pct: Math.min(99, a.pct), downloaded: a.downKb, total: a.totalKb, speed: a.speedKb, eta: a.eta });
+          }
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        const t = chunk.toString();
+        if (/error|failed/i.test(t)) lastError = t.trim().slice(0, 240);
+        if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
+      });
+      child.on('error', (err) => {
+        this._jobs.delete(id);
+        send({ type: 'error', message: `failed to start aria2c: ${(err && err.message) || err}` });
+      });
+      child.on('close', (code) => {
+        this._jobs.delete(id);
+        if (code === 0) send({ type: 'done', title: job.title, dir: outDir });
+        else send({ type: 'error', message: lastError || `aria2c exited with code ${code}` });
+      });
+      return id;
+    }
+
+    // Node https fallback: follow redirects, stream to a .part file,
+    // rename on completion. Direct route only (no proxy support).
+    const dest = path.join(outDir, name);
+    const part = dest + '.part';
+    let req = null;
+    let settled = false;
+    const fail = (msg) => {
+      if (settled) return;
+      settled = true;
+      this._jobs.delete(id);
+      try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+      send({ type: 'error', message: msg });
+    };
+    const handle = {
+      pid: 0,
+      kill: () => { try { if (req) req.destroy(); } catch (_) { /* ignore */ } },
+    };
+    this._jobs.set(id, handle);
+    const startedAt = Date.now();
+    let received = 0;
+    let total = 0;
+    const get = (u, hops) => {
+      if (hops > 5) { fail('too many redirects'); return; }
+      req = https.get(u, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }, (res) => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          get(new URL(res.headers.location, u).toString(), hops + 1);
+          return;
+        }
+        if (res.statusCode !== 200) { res.resume(); fail(`HTTP ${res.statusCode}`); return; }
+        total = parseInt(res.headers['content-length'] || '0', 10) / 1024;
+        const ws = fs.createWriteStream(part);
+        let lastSentAt = 0;
+        res.on('data', (c) => {
+          received += c.length / 1024;
+          const now = Date.now();
+          if (total > 0 && now - lastSentAt >= 250) {
+            lastSentAt = now;
+            const secs = Math.max(1, (now - startedAt) / 1000);
+            send({
+              type: 'progress',
+              pct: Math.min(99, (received / total) * 100),
+              downloaded: received, total,
+              speed: received / secs, eta: '',
+            });
+          }
+        });
+        res.pipe(ws);
+        ws.on('finish', () => {
+          ws.close(() => {
+            if (settled) return;
+            try { fs.renameSync(part, dest); } catch (e) { fail(String(e && e.message || e)); return; }
+            settled = true;
+            this._jobs.delete(id);
+            send({ type: 'done', title: job.title, dir: outDir });
+          });
+        });
+        ws.on('error', (e) => fail(String(e && e.message || e)));
+        res.on('error', (e) => fail(String(e && e.message || e)));
+      });
+      req.on('error', (e) => fail(String(e && e.message || e)));
+      req.setTimeout(30000, () => { req.destroy(new Error('request timed out')); });
+    };
+    get(job.url, 0);
+    return id;
+  }
+
+  /**
+   * Convert a downloaded video to an animated GIF with the bundled
+   * ffmpeg (first 15 s, 480 px wide, 12 fps, two-pass palette in one
+   * invocation). Resolves { ok, path } or { ok: false, error }.
+   */
+  toGif(filePath) {
+    return new Promise((resolve) => {
+      const dir = this.ffmpegDir();
+      if (!dir) { resolve({ ok: false, error: 'ffmpeg missing' }); return; }
+      const out = String(filePath).replace(/\.[^.\\]+$/, '') + '.gif';
+      const args = [
+        '-y', '-i', String(filePath), '-t', '15',
+        '-vf', 'fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
+        out,
+      ];
+      execFile(path.join(dir, 'ffmpeg.exe'), args, { windowsHide: true, timeout: 300000 },
+        (err) => resolve(err
+          ? { ok: false, error: String((err && err.message) || err).slice(0, 200) }
+          : { ok: true, path: out }));
+    });
+  }
+
 
   /** yt-dlp version string for Diagnostics / Settings, or null. */
   version() {
@@ -550,7 +878,11 @@ class YtdlpService extends EventEmitter {
     const c = this._jobs.get(id);
     if (c) {
       const { spawn: sp } = require('child_process');
-      try { sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { c.kill('SIGTERM'); }
+      if (c.pid) {
+        try { sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { c.kill('SIGTERM'); }
+      } else if (typeof c.kill === 'function') {
+        c.kill();
+      }
       this._jobs.delete(id);
       this.emit('event', { id, type: 'canceled' });
     }

@@ -4,6 +4,73 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] - 2026-11-09
+
+A restructure from the owner's hands-on test of v3.3.0, plus a
+download-speed pass and the feature layer the big Telegram downloader
+bots advertise: platforms move into the sidebar, account access
+becomes per-platform, downloads accelerate through aria2c, and
+Spotify, Apple Music, Aparat and direct file links all work.
+
+### Changed
+
+- **Platforms live in the sidebar now.** The Platforms overview page
+  is gone; YouTube, Pinterest, Instagram, TikTok and X are direct
+  sidebar entries, each opening its own page as before.
+- **Home is the directory, only the directory.** The Recent section
+  no longer sits on Home (a long history could bury the sites grid);
+  a small History button links to the History page instead.
+- **Account access is per platform.** Every platform page carries its
+  own account card (inherit the global default, off, browser session
+  or cookies.txt), because the right choice differs per site. The
+  Settings card remains as the global default.
+- **Theme buttons are icons now.** Sun, moon and monitor glyphs
+  replace the three look-alike circle characters, so the system
+  theme no longer looks identical to dark.
+- **Site icons come from the sites themselves.** Tiles try the
+  site's own favicon.ico first and DuckDuckGo's icon service second;
+  the old order showed DDG's generic placeholder disc for sites it
+  does not know, and its error page painted an ugly white box.
+
+### Added
+
+- **aria2c acceleration.** On the direct route, transfers run through
+  the bundled aria2c (16 connections per file) as yt-dlp's external
+  downloader, with an automatic one-time fallback to the native
+  downloader if an aria2c run fails. Proxied (tunnel) transfers stay
+  native, because aria2c has no SOCKS support, and gain
+  `--concurrent-fragments 12` for DASH/HLS streams.
+- **Spotify and Apple Music links.** Both services are DRM-locked
+  with no direct download; the app reads the track title and artist
+  from public metadata, finds the same track on YouTube, and offers
+  it for download (audio included).
+- **Aparat works again.** yt-dlp's Aparat extractor is broken against
+  Aparat's current pages, so Aparat watch links are resolved through
+  Aparat's own JSON API: real title, poster and quality ladder of
+  direct files.
+- **Direct file links.** A link that names a non-media file (.zip,
+  .pdf, .apk, .torrent, .exe, fonts, documents and more) downloads
+  as a plain file into the downloads folder and shows in the library,
+  instead of failing as an unsupported media page.
+- **Clipboard link catcher (opt-in, off by default).** When enabled
+  in Settings, copying a link shows a toast with a Fetch button.
+  Nothing is fetched or downloaded without the click.
+- **Convert to GIF.** A library action turns a downloaded video into
+  an animated GIF (first 15 seconds, 480 px wide) with the bundled
+  ffmpeg, next to the original.
+
+### Fixed
+
+- **Library thumbnails.** Library rows rendered no thumbnails at all;
+  they now show the same-stem image stored next to each file, and the
+  file kinds cover direct downloads too.
+- **History thumbnails went blank over time.** Rows now prefer the
+  thumbnail file inside the video's own folder and keep the stored
+  remote URL only as a fallback (signed CDN links expire).
+- **Local thumbnail URLs are built correctly.** File URLs are encoded
+  per path segment (download folders contain spaces and [id]
+  brackets), and the page CSP allows local thumbnails.
+
 ## [3.3.0] - 2026-11-07
 
 A third revision from the owner's hands-on test: the sites directory

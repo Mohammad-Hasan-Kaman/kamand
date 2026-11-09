@@ -4,7 +4,7 @@
  * Electron app: window + IPC wiring between renderer and the
  * tunnel (Aether) and yt-dlp services.
  */
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -12,6 +12,8 @@ const { SmartRoutingManager } = require('./src/routing');
 const { YtdlpService } = require('./src/yt');
 const { getI18n, isRtl } = require('./src/i18n');
 const providers = require('./src/providers');
+const media = require('./src/media');
+const streammatch = require('./src/streammatch');
 const state = require('./src/state');
 
 let win = null;
@@ -49,6 +51,7 @@ app.whenReady().then(() => {
   yt.on('event', (e) => win && win.webContents.send('yt:event', e));
 
   createWindow(isDev);
+  syncClipboardWatch();
   // Warm up connection in background once the UI is up
   setTimeout(() => { tunnel.ensure().catch(() => {}); }, 800);
 
@@ -102,6 +105,36 @@ function applySessionProxy() {
     proxyRules: rules,
     proxyBypassRules: '<local>',
   }).catch(() => {});
+}
+
+/* ------------------------------------------------------ clipboard ---
+ * Link catcher (v4, opt-in via the clipboardWatch setting, default
+ * off): poll the clipboard; when its whole text is a fresh http(s)
+ * URL, offer it to the renderer, which shows a toast with a Fetch
+ * action. Polling is used because Electron has no clipboard-change
+ * event; 1.5 s is the usual compromise. */
+let clipTimer = null;
+let lastClipText = '';
+
+function syncClipboardWatch() {
+  const on = !!state.get('clipboardWatch', false);
+  if (on && !clipTimer) {
+    try { lastClipText = (clipboard.readText() || '').trim(); } catch (_) { lastClipText = ''; }
+    clipTimer = setInterval(() => {
+      try {
+        const t = (clipboard.readText() || '').trim();
+        if (t && t !== lastClipText) {
+          lastClipText = t;
+          if (/^https?:\/\/\S+$/i.test(t) && win) {
+            win.webContents.send('clipboard:link', t);
+          }
+        }
+      } catch (_) { /* clipboard busy - next tick */ }
+    }, 1500);
+  } else if (!on && clipTimer) {
+    clearInterval(clipTimer);
+    clipTimer = null;
+  }
 }
 
 function createWindow(isDev) {
@@ -161,7 +194,11 @@ ipcMain.handle('lang:set', (_e, lang) => {
 
 // Settings
 ipcMain.handle('settings:get', (_e, key) => state.get(key, null));
-ipcMain.handle('settings:set', (_e, key, value) => { state.set(key, value); return true; });
+ipcMain.handle('settings:set', (_e, key, value) => {
+  state.set(key, value);
+  if (key === 'clipboardWatch') syncClipboardWatch();
+  return true;
+});
 ipcMain.handle('settings:reset', () => {
   state.reset();
   if (tunnel) tunnel.stop();
@@ -223,12 +260,55 @@ function assertNotBlocked(url) {
     throw new Error('blocked-by-user-list');
   }
 }
-ipcMain.handle('yt:search', async (_e, q, proxy) => {
-  if (proxy) return yt.search(q, withProxy(proxy));
-  return withRouteFallback((p) => yt.search(q, p));
+ipcMain.handle('yt:search', async (_e, q, proxy, opts) => {
+  if (proxy) return yt.search(q, withProxy(proxy), opts || null);
+  return withRouteFallback((p) => yt.search(q, p, opts || null));
 });
+
+/** Fetch through the app session (follows the tunnel proxy rules). */
+function sessionFetch(url, opts) {
+  const ses = session && session.defaultSession;
+  if (ses && typeof ses.fetch === 'function') return ses.fetch(url, opts);
+  return fetch(url, opts);
+}
+
+/**
+ * Spotify / Apple Music track links: DRM-locked, no direct download
+ * exists. Read the track title/artist from public metadata, search
+ * YouTube for the same track, and return the match's info flagged
+ * with streamMatch so the UI can say what happened.
+ */
+async function streamMatchInfo(url, proxy, opts) {
+  const source = streammatch.streamSource(url);
+  let query = '';
+  try {
+    if (source === 'spotify') {
+      const res = await sessionFetch(
+        `https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`);
+      if (res.ok) query = streammatch.spotifyQuery(await res.json());
+    } else if (source === 'apple') {
+      const res = await sessionFetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15' },
+      });
+      if (res.ok) query = streammatch.appleQuery(await res.text());
+    }
+  } catch (_) { query = ''; }
+  if (!query) return null;
+  const call = (fn) => (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn));
+  const hit = await call((p) => yt.searchFirst(`${query} audio`, p, opts || null));
+  if (!hit) return null;
+  const info = await call((p) => yt.info(hit.url, p, opts || null));
+  info.streamMatch = { source, query };
+  return info;
+}
+
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  if (streammatch.isStreamMatchUrl(url)) {
+    const matched = await streamMatchInfo(url, proxy, opts);
+    if (matched) return matched;
+    throw new Error('stream-match-failed');
+  }
   if (proxy) return yt.info(url, withProxy(proxy), opts || null);
   return withRouteFallback((p) => yt.info(url, p, opts || null));
 });
@@ -293,6 +373,7 @@ ipcMain.handle('app:versions', async () => {
     electron: process.versions.electron,
     ytDlp: yt ? await yt.version() : null,
     ffmpeg: yt ? yt.hasFfmpeg() : false,
+    aria2: yt ? yt.hasAria2() : false,
     aether: fs.existsSync(aetherExe),
   };
 });
@@ -302,6 +383,11 @@ const MEDIA_EXTS = {
   video: ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v'],
   audio: ['.mp3', '.m4a', '.opus', '.ogg', '.wav', '.flac'],
   image: ['.jpg', '.jpeg', '.png', '.webp', '.gif'],
+  // Direct-download files (v4): they land in the downloads dir like
+  // everything else, so they belong in the library too.
+  file: ['.zip', '.rar', '.7z', '.tar', '.gz', '.tgz', '.bz2', '.xz',
+    '.pdf', '.epub', '.mobi', '.apk', '.exe', '.msi', '.dmg', '.pkg',
+    '.iso', '.img', '.torrent'],
 };
 function mediaKind(ext) {
   for (const [k, list] of Object.entries(MEDIA_EXTS)) if (list.includes(ext)) return k;
@@ -314,6 +400,7 @@ ipcMain.handle('library:list', async () => {
   const walk = (d, depth) => {
     let entries = [];
     try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return; }
+    const names = entries.map((e) => e.name);
     for (const e of entries) {
       const full = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 1) walk(full, depth + 1); continue; }
@@ -322,7 +409,16 @@ ipcMain.handle('library:list', async () => {
       if (!kind) continue;
       try {
         const st = fs.statSync(full);
-        out.push({ name: e.name, path: full, kind, size: st.size, mtime: st.mtimeMs });
+        // Thumbnail: the same-stem image --write-thumbnail left next
+        // to the file (an image file thumbs itself). Before v4 the
+        // library rendered no thumbnails at all.
+        let thumb = '';
+        if (kind === 'image') thumb = media.fileUrl(full);
+        else {
+          const t = media.pickThumbName(names, e.name);
+          if (t) thumb = media.fileUrl(path.join(d, t));
+        }
+        out.push({ name: e.name, path: full, kind, size: st.size, mtime: st.mtimeMs, thumb });
       } catch (_) { /* ignore */ }
     }
   };
@@ -338,6 +434,26 @@ ipcMain.handle('library:delete', async (_e, p) => {
   if (!resolved.startsWith(path.resolve(dir))) return false;
   try { fs.rmSync(resolved, { force: true }); return true; } catch (_) { return false; }
 });
+// Local thumbnail inside a completed download's own folder (history
+// rows prefer it over the stored remote URL, whose signed CDN links
+// expire and whose hosts may be unreachable without the tunnel).
+ipcMain.handle('paths:thumbInDir', async (_e, dir) => {
+  if (!dir || typeof dir !== 'string') return '';
+  try {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return '';
+    const hit = media.pickFolderThumbName(fs.readdirSync(dir), path.basename(dir));
+    return hit ? media.fileUrl(path.join(dir, hit)) : '';
+  } catch (_) { return ''; }
+});
+
+// GIF conversion of a downloaded video (bundled ffmpeg).
+ipcMain.handle('media:toGif', async (_e, p) => {
+  if (!p || typeof p !== 'string' || !fs.existsSync(p)) {
+    return { ok: false, error: 'file not found' };
+  }
+  return yt.toGif(p);
+});
+
 ipcMain.handle('shell:show', async (_e, p) => {
   if (!p || typeof p !== 'string' || !fs.existsSync(p)) return false;
   shell.showItemInFolder(p);

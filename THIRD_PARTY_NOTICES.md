@@ -92,6 +92,16 @@ For more information, please refer to <https://unlicense.org>.
 
 ---
 
+## aria2 — aria2/aria2
+- **License:** GNU General Public License v2.0 (GPL-2.0)
+- **Repository:** https://github.com/aria2/aria2
+- **Used for:** multi-connection download acceleration on the direct route
+  (as yt-dlp's external downloader) and direct file downloads.
+- **Modifications:** none (official 1.37.0 win-64bit release binary is used
+  and executed as an external process).
+
+---
+
 ## Electron / Chromium / Node.js
 - **License:** MIT (Electron), BSD-3-Clause (Chromium/Node components)
 - **Repository:** https://github.com/electron/electron

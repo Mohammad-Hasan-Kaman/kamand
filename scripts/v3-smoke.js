@@ -3,9 +3,11 @@
  * KamanTube v3 - CDP smoke test.
  * Launch the app with --remote-debugging-port=9222 first, then:
  *   node scripts/v3-smoke.js [outDir]
- * Checks: preload bridge, pages + routing (12 panels since v3.3), theme switch (dark/light/
- * system), live language switch fa/en/de with dir flip, tunnel + version
- * IPC. Captures one screenshot per state into outDir.
+ * Checks: preload bridge, pages + routing (11 panels since v4.0: the
+ * Platforms overview page is gone, platforms are sidebar entries),
+ * theme switch (dark/light/system), live language switch fa/en/de
+ * with dir flip, tunnel + version IPC. Captures one screenshot per
+ * state into outDir.
  */
 const fs = require('fs');
 const path = require('path');
@@ -54,10 +56,13 @@ async function main() {
   check('preload bridge (window.kaman)', await ev('!!window.kaman'));
   check('providers registry', await ev('!!window.KamanProviders && window.KamanProviders.detect("https://www.tiktok.com/@x/video/1")==="tiktok"'));
   check('queue registry (v3.1 regression)', await ev('!!window.KamanQueue && typeof window.KamanQueue.takeNext==="function"'));
-  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===12'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===11'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
   check('v3.3: new/playlists pages are gone', await ev('!document.querySelector("[data-page-panel=new]") && !document.querySelector("[data-page-panel=playlists]") && !document.querySelector("[data-page=new]") && !document.querySelector("[data-page=playlists]")'));
+  check('v4: platforms overview page/nav gone', await ev('!document.querySelector("[data-page-panel=platforms]") && !document.querySelector("[data-page=platforms]")'));
+  check('v4: five platforms are sidebar entries', await ev('document.querySelectorAll("#nav-platforms .nav-platform").length===5'));
+  check('v4: theme buttons are SVG icons', await ev('document.querySelectorAll("#theme-seg .seg-btn svg").length===3'));
 
-  for (const p of ['search', 'platforms', 'queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
+  for (const p of ['search', 'queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
     const ok = await ev(`(function(){document.querySelector('[data-page="${p}"]').click();return document.querySelector('[data-page-panel="${p}"]').classList.contains('active');})()`);
     check('route -> ' + p, ok === true);
     await sleep(120);
@@ -105,11 +110,13 @@ async function main() {
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
 
-  // platform cards show feature chips (they live on the Platforms page
-  // since v3.2 made Home the sites directory); explore grid on Search
-  await ev(`document.querySelector('[data-page="platforms"]').click()`);
+  // feature chips live on each platform's own page head (v4) and on
+  // the explore cards of the Search page
+  await ev(`document.querySelector('#nav-platforms .nav-platform[data-platform-id="youtube"]').click()`);
   await sleep(500);
-  check('feature chips on platform cards', await ev('document.querySelectorAll("#platforms-grid .chip").length>5'));
+  check('platform page opens from the sidebar', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
+  check('feature chips on the platform page', await ev('document.querySelectorAll("#pf-head .chip").length>3'));
+  check('v4: per-platform account card', await ev('!!document.querySelector("#pf-account-mode") && !!document.querySelector("#pf-cookies-pick")'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
   await ev(`document.querySelector('[data-page="search"]').click()`);
@@ -125,14 +132,12 @@ async function main() {
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));
 
-  // v3.1: platforms page has a card per platform; sites page lists the
-  // engine's extractors live; a platform opens its own section
-  await ev(`document.querySelector('[data-page="platforms"]').click()`);
-  await sleep(600);
-  check('platforms grid populated', await ev('document.querySelectorAll("#platforms-grid .platform-card").length>=6'));
-  await ev(`document.querySelector('#platforms-grid .platform-card').click()`);
+  // v4: a sidebar platform entry opens that platform's own section
+  await ev(`document.querySelector('#nav-platforms .nav-platform[data-platform-id="tiktok"]').click()`);
   await sleep(400);
   check('platform section opens', await ev('!!document.querySelector("[data-page-panel=platform].active") && !!document.querySelector("#pf-url")'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
 
   // v3.2: the home page is the sites directory (searchable icon tiles);
   // a tile opens the site's own page; embedding options are gone; the
@@ -145,7 +150,13 @@ async function main() {
   check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
   check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
   check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));
-  check('recent sits above the sites grid', await ev(`(function(){const w=document.querySelector('#home-recent-wrap'); if(!w||w.hidden) return true; return w.getBoundingClientRect().top < document.querySelector('#home-sites-grid').getBoundingClientRect().top;})()`));
+  check('v4: favicon chain starts at the site itself', await ev(`(function(){const i=document.querySelector('#home-sites-grid .site-tile .site-favicon'); return !!i && /\/favicon\.ico$/.test(i.getAttribute('src')||'');})()`));
+  check('v4: no Recent section on Home, history button instead', await ev('!document.querySelector("#home-recent-wrap") && !!document.querySelector("#home-history-btn")'));
+  await ev(`document.querySelector('#home-history-btn').click()`);
+  await sleep(300);
+  check('v4: home history button opens History', await ev('!!document.querySelector("[data-page-panel=history].active")'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
   check('lang select present', await ev('!!document.querySelector("#lang-select")'));
   await ev(`document.querySelector('[data-site="youtube"]').click()`);
   await sleep(500);

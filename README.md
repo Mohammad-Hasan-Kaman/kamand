@@ -51,20 +51,37 @@ License     MIT (third-party components keep their own licenses)
 - **A detail page for every result** — clicking a search result opens that
   content's own page: preview, the real qualities the site offers (the
   "best" option names its actual resolution) and the download options.
-- **A section per platform, and every supported site** — the Platforms
-  page gives each platform its own space (its link box, its search
-  where the platform has one, and its listing loader), and the home
-  page is the directory of everything the engine can download from:
+- **Faster transfers** — on a direct connection, downloads run through
+  the bundled aria2c with 16 connections per file (as yt-dlp's external
+  downloader, with an automatic fallback to the native downloader);
+  tunnel transfers stay native and use 12 concurrent stream fragments.
+- **Spotify and Apple Music links** — neither service allows a direct
+  download, so the app reads the track from public metadata, finds the
+  same track on YouTube, and downloads that (the preview says so).
+- **Aparat** — yt-dlp's Aparat extractor is broken upstream, so Aparat
+  links are resolved through Aparat's own API, with its real quality
+  ladder.
+- **Direct file links** — a link that names a file (.zip, .pdf, .apk,
+  .torrent, installers, fonts, documents) downloads the file itself
+  into the downloads folder and the library, no quality picker.
+- **Clipboard link catcher** — optional and off by default: copy a link
+  anywhere and the app offers to fetch it, with a button in a toast.
+- **A section per platform, and every supported site** — each platform
+  has its own sidebar entry and page (its link box, its search where
+  the platform has one, its listing loader and its own account card),
+  and the home page is the directory of everything the engine can
+  download from:
   the main sites behind yt-dlp's 1,700+ extractors — variant entries
   folded into their main site, broken and adult entries excluded — as
   a searchable grid of tiles with the sites' real icons, read live
   from yt-dlp itself rather than copied from a marketing page. Each
   tile opens that site's own page.
 - **Media library** — browse, open and delete the files in your downloads
-  folder from inside the app.
+  folder from inside the app, with each file's thumbnail, and convert a
+  downloaded video to an animated GIF where it sits.
 - **Diagnostics** — your public IP and country, the active routing mode and
-  protocol, component versions (app, Electron, yt-dlp, ffmpeg, Aether) and
-  a live connection log.
+  protocol, component versions (app, Electron, yt-dlp, ffmpeg, aria2,
+  Aether) and a live connection log.
 
 ## Platforms
 
@@ -75,6 +92,8 @@ License     MIT (third-party components keep their own licenses)
 | Instagram | Public reels, posts and carousels; some content needs your own account session (see below) |
 | TikTok | Public videos and profiles, quality selection, audio extraction, images |
 | X | Video and image posts, profile media, quality selection, audio extraction |
+| Aparat | Watch links resolved through Aparat's own API (yt-dlp's extractor is broken upstream): title, poster, real quality ladder |
+| Spotify / Apple Music | Track links matched to the same track on YouTube via public metadata, then downloaded from there |
 | Other sites | Anything yt-dlp can extract, via the generic provider; the preview warns that results depend on the site |
 
 ## Smart routing (Aether)
@@ -108,8 +127,10 @@ configure anything:
 ## Account access (optional, off by default)
 
 Some sites — Instagram most often, YouTube under bot checks — refuse
-anonymous extraction. KamanTube's answer is deliberately narrow, in
-Settings → Account:
+anonymous extraction. KamanTube's answer is deliberately narrow. The
+global default lives in Settings → Account, and **each platform page
+carries its own account card** that can override it for that platform
+only (the default there is "inherit the global setting"):
 
 - **Off** (default): only public content, no session is ever read.
 - **Browser session:** yt-dlp reads the signed-in session from *your own*
