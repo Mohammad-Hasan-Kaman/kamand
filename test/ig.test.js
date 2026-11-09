@@ -197,3 +197,90 @@ test('igResponseVerdict: other statuses are plain errors', () => {
   assert.equal(IG.igResponseVerdict(0, ''), 'error');
   assert.equal(IG.igResponseVerdict(undefined, ''), 'error');
 });
+
+const API_URL = 'https://i.instagram.com/api/v1/media/3412345678901234567/info/';
+
+test('curlArgsFor: single-stream, no redirects, capped; proxy only when given', () => {
+  const direct = IG.curlArgsFor(API_URL, {});
+  assert.ok(direct.includes('-i'));
+  assert.ok(direct.includes('-sS'));
+  assert.equal(direct[direct.indexOf('--max-redirs') + 1], '0');
+  assert.equal(direct[direct.indexOf('--max-time') + 1], '30');
+  assert.ok(!direct.includes('--proxy'));
+  assert.equal(direct[direct.length - 1], API_URL);
+
+  const tunneled = IG.curlArgsFor(API_URL, { proxy: 'socks5h://127.0.0.1:18190' });
+  assert.equal(tunneled[tunneled.indexOf('--proxy') + 1], 'socks5h://127.0.0.1:18190');
+  const httpProxy = IG.curlArgsFor(API_URL, { proxy: 'http://127.0.0.1:8080' });
+  assert.equal(httpProxy[httpProxy.indexOf('--proxy') + 1], 'http://127.0.0.1:8080');
+});
+
+test('curlArgsFor: app id and UA always ride; cookie + csrf only with a session', () => {
+  const anon = IG.curlArgsFor(API_URL, {}).join('\n');
+  assert.ok(anon.includes(`X-IG-App-ID: ${IG.IG_APP_ID}`));
+  assert.ok(anon.includes(`User-Agent: ${IG.IG_UA}`));
+  assert.ok(!/Cookie:/.test(anon));
+  const authed = IG.curlArgsFor(API_URL, {
+    session: { header: 'sessionid=abc; csrftoken=xyz', csrf: 'xyz' },
+  }).join('\n');
+  assert.ok(authed.includes('Cookie: sessionid=abc; csrftoken=xyz'));
+  assert.ok(authed.includes('X-CSRFToken: xyz'));
+});
+
+test('parseCurlOutput: the anonymous 302 login redirect reaches the verdict', () => {
+  // Recorded shape of the live F2 evidence: api/v1 answers 302
+  // with the login Location - the response Chromium's fetch hid
+  // as an opaque redirect (status 0).
+  const raw = 'HTTP/2 302 \r\n'
+    + 'content-type: text/html; charset=utf-8\r\n'
+    + 'location: https://i.instagram.com/accounts/login/?next=/api/v1/media/3412345678901234567/info/\r\n'
+    + 'content-length: 0\r\n\r\n';
+  const got = IG.parseCurlOutput(raw);
+  assert.equal(got.status, 302);
+  assert.equal(got.location,
+    'https://i.instagram.com/accounts/login/?next=/api/v1/media/3412345678901234567/info/');
+  assert.equal(IG.igResponseVerdict(got.status, got.location, API_URL), 'account');
+});
+
+test('parseCurlOutput: a 200 JSON answer parses and verdicts ok', () => {
+  const body = JSON.stringify({ items: [{ id: '3412345678901234567_42', media_type: 1 }], status: 'ok' });
+  const raw = 'HTTP/2 200 \r\n'
+    + 'content-type: application/json; charset=utf-8\r\n'
+    + `content-length: ${Buffer.byteLength(body)}\r\n\r\n` + body;
+  const got = IG.parseCurlOutput(raw);
+  assert.equal(got.status, 200);
+  assert.equal(got.location, '');
+  assert.equal(got.json.status, 'ok');
+  assert.equal(got.json.items[0].id, '3412345678901234567_42');
+  assert.equal(IG.igResponseVerdict(got.status, got.location, API_URL), 'ok');
+});
+
+test('parseCurlOutput: 401 verdicts account; a proxy CONNECT block is skipped', () => {
+  const raw401 = 'HTTP/2 401 \r\ncontent-type: application/json\r\n\r\n'
+    + '{"message":"login_required","status":"fail"}';
+  const got401 = IG.parseCurlOutput(raw401);
+  assert.equal(got401.status, 401);
+  assert.equal(got401.json.message, 'login_required');
+  assert.equal(IG.igResponseVerdict(got401.status, got401.location, API_URL), 'account');
+
+  const viaProxy = 'HTTP/1.1 200 Connection established\r\n\r\n'
+    + 'HTTP/2 302 \r\nlocation: https://i.instagram.com/accounts/login/\r\n\r\n';
+  const gotProxy = IG.parseCurlOutput(viaProxy);
+  assert.equal(gotProxy.status, 302);
+  assert.equal(gotProxy.location, 'https://i.instagram.com/accounts/login/');
+});
+
+test('parseCurlOutput: a curl-level failure is status 0, a plain error', () => {
+  for (const raw of ['', '\n', 'curl: (7) Failed to connect']) {
+    const got = IG.parseCurlOutput(raw);
+    assert.equal(got.status, 0);
+    assert.equal(got.location, '');
+    assert.equal(got.json, null);
+    assert.equal(IG.igResponseVerdict(got.status, got.location, API_URL), 'error');
+  }
+  // A 200 whose body is not JSON: verdict ok, json null (the
+  // caller turns that into the plain invalid-json failure).
+  const html = IG.parseCurlOutput('HTTP/2 200 \r\ncontent-type: text/html\r\n\r\n<html></html>');
+  assert.equal(html.status, 200);
+  assert.equal(html.json, null);
+});

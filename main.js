@@ -7,6 +7,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
 
 const { SmartRoutingManager } = require('./src/routing');
 const { YtdlpService } = require('./src/yt');
@@ -372,15 +373,43 @@ async function igSession(opts) {
   return null;
 }
 
-async function igApiGet(path, session) {
+/**
+ * One api/v1 GET through the system curl. The transport had to
+ * leave the fetch stack: Electron's session fetch answers a
+ * redirect:'manual' call with an OPAQUE redirect (status 0, no
+ * Location header, empty URL), so the anonymous 302-to-login -
+ * the exact response igResponseVerdict maps to the account
+ * refusal - never reached the verdict and the caller collapsed
+ * to the generic fetch-failed message (packaged verification,
+ * release-v4.1.0 DEV-NOTES). curl -i exposes the raw status line
+ * and Location instead. Route mirrors the app session: the
+ * tunnel proxy while it is up, direct otherwise. Rejects ONLY
+ * when the spawn itself fails (curl missing - ENOENT); a curl
+ * run that got no HTTP answer resolves with status 0, which the
+ * verdict maps to a plain error like any other API failure.
+ */
+function igCurlGet(url, session) {
+  return new Promise((resolve, reject) => {
+    const proxy = tunnel && tunnel.usingTunnel ? tunnel.proxyUrl() : '';
+    const args = ig.curlArgsFor(url, { proxy, session });
+    execFile(process.platform === 'win32' ? 'curl.exe' : 'curl', args,
+      { windowsHide: true, timeout: 40000, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err && err.code === 'ENOENT') return reject(err);
+        resolve(ig.parseCurlOutput(String(stdout || '')));
+      });
+  });
+}
+
+/**
+ * The pre-curl fetch transport, kept only as the fallback for a
+ * machine with no curl at all (the spawn failed with ENOENT).
+ * Same verdict mapping; on this stack a manual-redirect answer
+ * degrades to the opaque status 0, i.e. a plain API error.
+ */
+async function igApiGetViaFetch(path, session) {
   const res = await sessionFetch(`https://i.instagram.com/api/v1/${path}`, {
     headers: ig.igHeaders(session),
-    // Never follow redirects for this call: anonymously Instagram
-    // answers api/v1 with a 302 to the login page, and a followed
-    // redirect would surface as an HTML 200 that only explodes at
-    // JSON time. The verdict maps the raw status/Location instead
-    // (and still recognises a login landing via the final URL, if
-    // the fetch stack followed the redirect despite 'manual').
     redirect: 'manual',
   });
   const verdict = ig.igResponseVerdict(
@@ -390,6 +419,22 @@ async function igApiGet(path, session) {
   if (verdict === 'account') throw new Error('ig-account-needed');
   if (verdict !== 'ok') throw new Error(`instagram api HTTP ${res.status}`);
   return res.json();
+}
+
+async function igApiGet(path, session) {
+  const url = `https://i.instagram.com/api/v1/${path}`;
+  let got;
+  try {
+    got = await igCurlGet(url, session);
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return igApiGetViaFetch(path, session);
+    throw e;
+  }
+  const verdict = ig.igResponseVerdict(got.status, got.location, url);
+  if (verdict === 'account') throw new Error('ig-account-needed');
+  if (verdict !== 'ok') throw new Error(`instagram api HTTP ${got.status}`);
+  if (!got.json) throw new Error('instagram api invalid json');
+  return got.json;
 }
 
 /**

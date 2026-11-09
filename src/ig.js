@@ -23,8 +23,13 @@
  * not a media item, and the bot does not resolve those either.
  *
  * This module is pure (classification, shortcode math, cookie and
- * response shaping); the fetch itself lives in the main process,
- * where the app session follows the tunnel.
+ * response shaping); the request itself lives in the main process
+ * and runs through the system curl - Chromium's fetch stack
+ * answers a manual-redirect call with an opaque redirect (status
+ * 0, no Location), which would hide exactly the login redirect
+ * igResponseVerdict exists to see. curl exposes the raw status
+ * and Location; curlArgsFor / parseCurlOutput below are its pure
+ * halves.
  */
 
 const IG_APP_ID = '936619743392459';
@@ -165,6 +170,65 @@ function igHeaders(session) {
   return h;
 }
 
+/**
+ * curl argv for one api/v1 call: headers and body in a single
+ * stream (-i), redirects never followed (the raw 302 IS the
+ * signal), a 30 s cap. `proxy` is a curl proxy URL
+ * (socks5h://127.0.0.1:<port> for the app tunnel, http://... for
+ * an HTTP proxy) or empty for a direct connection. Headers come
+ * from igHeaders, so the app id, UA and session cookie ride
+ * along exactly as they did on the fetch path.
+ */
+function curlArgsFor(url, opts) {
+  const o = opts || {};
+  const args = ['-sS', '-i', '--max-redirs', '0', '--max-time', '30'];
+  if (o.proxy) args.push('--proxy', String(o.proxy));
+  const headers = igHeaders(o.session || null);
+  for (const name of Object.keys(headers)) args.push('-H', `${name}: ${headers[name]}`);
+  args.push(String(url));
+  return args;
+}
+
+/**
+ * Parse the stdout of a `curl -i` call (see curlArgsFor) into
+ * { status, location, body, json }. Redirects are off, so there
+ * is exactly one real header block - but interim 1xx blocks and
+ * an HTTP proxy's CONNECT block ("HTTP/1.1 200 Connection
+ * established") can precede it and are skipped. Empty or
+ * unparseable output (a curl-level failure: DNS, connect,
+ * timeout) yields status 0, which igResponseVerdict maps to a
+ * plain error and the caller to the stock fallback.
+ */
+function parseCurlOutput(raw) {
+  const out = { status: 0, location: '', body: '', json: null };
+  let rest = String(raw || '');
+  while (rest.startsWith('HTTP/')) {
+    const end = /\r\n\r\n|\n\n/.exec(rest);
+    if (!end) break;
+    const head = rest.slice(0, end.index);
+    const m = /^HTTP\/[\d.]+ (\d{3})\b([^\r\n]*)/.exec(head);
+    if (!m) break;
+    const status = Number(m[1]);
+    const interim = (status >= 100 && status < 200)
+      || /connection established/i.test(m[2] || '');
+    rest = rest.slice(end.index + end[0].length);
+    if (interim) continue;
+    out.status = status;
+    for (const line of head.split(/\r?\n/).slice(1)) {
+      const hm = /^([^:]+):\s*(.*)$/.exec(line);
+      if (hm && hm[1].trim().toLowerCase() === 'location' && !out.location) {
+        out.location = hm[2].trim();
+      }
+    }
+    out.body = rest;
+    break;
+  }
+  if (out.body) {
+    try { out.json = JSON.parse(out.body); } catch (_) { out.json = null; }
+  }
+  return out;
+}
+
 /** Largest image candidate of an api/v1 item (image_versions2). */
 function bestImage(item) {
   const cands = (item && item.image_versions2 && item.image_versions2.candidates) || [];
@@ -237,6 +301,7 @@ const igApi = {
   IG_APP_ID, IG_UA,
   shortcodeToMediaId, classifyIgUrl, isIgUrl,
   cookieHeaderFromText, igHeaders, igResponseVerdict, parseMediaInfo, parseProfilePic,
+  curlArgsFor, parseCurlOutput,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = igApi;
 if (typeof window !== 'undefined') window.KamanIg = igApi;
