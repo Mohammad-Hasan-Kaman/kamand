@@ -449,7 +449,7 @@ function renderQueueItem(j) {
   el.className = 'row-item';
   el.dataset.jobId = j.id;
   el.innerHTML = `
-    ${j.thumb ? `<img class="row-thumb" src="${esc(j.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+    ${j.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(j.thumb)}" alt="" loading="lazy">` : ''}
     <div class="row-main">
       <div class="row-title bidi" dir="auto" title="${esc(j.title)}">${esc(j.title)}</div>
       <div class="row-meta">
@@ -610,7 +610,7 @@ function historyRow(h) {
   const el = document.createElement('div');
   el.className = 'row-item';
   el.innerHTML = `
-    ${h.thumb ? `<img class="row-thumb" src="${esc(h.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+    ${h.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(h.thumb)}" alt="" loading="lazy">` : ''}
     <div class="row-main">
       <div class="row-title bidi" dir="auto" title="${esc(h.title)}">${esc(h.title)}</div>
       <div class="row-meta">
@@ -634,10 +634,9 @@ function historyRow(h) {
       let img = qs('img.row-thumb', el);
       if (!img) {
         img = document.createElement('img');
-        img.className = 'row-thumb'; img.alt = ''; img.loading = 'lazy';
+        img.className = 'row-thumb thumb-img thumb-pending'; img.alt = ''; img.loading = 'lazy';
         el.prepend(img);
       }
-      img.removeAttribute('onerror');
       img.src = u;
     }).catch(() => { /* keep the remote thumb */ });
   }
@@ -882,7 +881,7 @@ function mountPlaylist(mount, info, sourceUrl) {
     row.className = 'row-item check-line';
     row.innerHTML = `
       <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(e.title)}" data-thumb="${esc(e.thumb || '')}">
-      ${e.thumb ? `<img class="row-thumb" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
+      ${e.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
         <span class="row-title bidi" dir="auto">${esc(e.title)}</span>
         <span class="row-meta">${e.uploader ? `<span>${esc(e.uploader)}</span>` : ''}${e.duration ? `<span>${fmtDur(e.duration)}</span>` : ''}</span>
@@ -1089,6 +1088,10 @@ function faviconImg(name) {
 // capture phase on the way down to the img.
 document.addEventListener('load', (e) => {
   const img = e.target;
+  if (img.classList && img.classList.contains('thumb-img')) {
+    img.classList.remove('thumb-pending');
+    img.classList.add('thumb-ok');
+  }
   if (img.classList && img.classList.contains('site-favicon')) {
     img.classList.remove('fav-pending');
     img.classList.add('fav-ok');
@@ -1096,6 +1099,12 @@ document.addEventListener('load', (e) => {
 }, true);
 document.addEventListener('error', (e) => {
   const img = e.target;
+  // Row thumbnails (.thumb-img: queue / history / library / listing
+  // rows) share these listeners for the same CSP reason: their old
+  // inline onerror never ran, so a dead thumb (expired signed URL,
+  // tunnel down) sat as a broken glyph. No fallback chain here - the
+  // img is simply removed and the row keeps its text.
+  if (img.classList && img.classList.contains('thumb-img')) { img.remove(); return; }
   if (!img.classList || !img.classList.contains('site-favicon')) return;
   if (!img.dataset.ddg) {
     img.dataset.ddg = '1';
@@ -1361,7 +1370,7 @@ function renderLibrary() {
     const el = document.createElement('div');
     el.className = 'row-item';
     el.innerHTML = `
-      ${f.thumb ? `<img class="row-thumb" src="${esc(f.thumb)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+      ${f.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(f.thumb)}" alt="" loading="lazy">` : ''}
       <div class="row-main">
         <div class="row-title bidi" dir="auto" title="${esc(f.path)}">${esc(f.name)}</div>
         <div class="row-meta">

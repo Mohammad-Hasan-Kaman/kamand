@@ -49,6 +49,33 @@ test('favicon chain + reveal are wired as capture-phase document listeners', () 
   assert.match(appJs, /img\.remove\(\)/, 'error listener must end by removing the img (letter tile remains)');
 });
 
+test('row thumbs carry no inline onerror and start pending (v4.0.1 sibling fix)', () => {
+  assert.doesNotMatch(appJs, /onerror="/, 'inline onerror is blocked by CSP - removal must be a JS listener');
+  const templates = appJs.match(/class="row-thumb thumb-img thumb-pending"/g) || [];
+  assert.equal(templates.length, 4,
+    'queue, history, listing and library row thumbs must all start pending');
+  assert.match(appJs, /img\.className = 'row-thumb thumb-img thumb-pending'/,
+    'the history row local-file thumb (created in JS) must start pending too');
+  assert.doesNotMatch(appJs, /removeAttribute\('onerror'\)/, 'dead attribute cleanup must be gone');
+});
+
+test('capture listeners reveal loaded row thumbs and remove failed ones', () => {
+  assert.match(appJs, /classList\.contains\('thumb-img'\)[\s\S]{0,120}classList\.add\('thumb-ok'\)/,
+    'load listener must reveal a loaded row thumb via thumb-ok');
+  assert.match(appJs, /classList\.remove\('thumb-pending'\)/, 'load listener must clear thumb-pending');
+  assert.match(appJs, /if \(img\.classList && img\.classList\.contains\('thumb-img'\)\) \{ img\.remove\(\); return; \}/,
+    'error listener must remove a failed row thumb (no fallback chain)');
+});
+
+test('row-thumb CSS hides pending thumbs and fades in loaded ones', () => {
+  const pending = css.match(/\.row-thumb\.thumb-pending\s*\{[^}]*\}/);
+  assert.ok(pending, '.row-thumb.thumb-pending rule missing');
+  assert.match(pending[0], /opacity:\s*0/, 'pending row thumb must start at opacity 0');
+  const ok = css.match(/\.row-thumb\.thumb-ok\s*\{[^}]*\}/);
+  assert.ok(ok, '.row-thumb.thumb-ok rule missing');
+  assert.match(ok[0], /opacity:\s*1/, 'loaded row thumb must end at opacity 1');
+});
+
 test('site-favicon CSS hides pending icons and fades in loaded ones', () => {
   const base = css.match(/\.site-favicon\s*\{[^}]*\}/);
   assert.ok(base, '.site-favicon rule missing');

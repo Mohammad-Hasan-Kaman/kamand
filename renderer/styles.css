@@ -242,7 +242,13 @@ textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; tex
   padding: 10px 12px;
 }
 .row-item:hover { border-color: var(--border-strong); }
-.row-thumb { width: 92px; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--bg-inset); flex: 0 0 92px; }
+.row-thumb { width: 92px; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--bg-inset); flex: 0 0 92px; transition: opacity .25s ease; }
+/* Same reveal contract as .site-favicon: invisible while pending (the
+   inset box underneath is the placeholder), faded in only once the
+   capture-phase load listener adds .thumb-ok; a failed thumb is
+   removed by the error listener instead of showing a broken glyph. */
+.row-thumb.thumb-pending { opacity: 0; }
+.row-thumb.thumb-ok { opacity: 1; }
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-meta { font-size: 12px; color: var(--text-dim); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
