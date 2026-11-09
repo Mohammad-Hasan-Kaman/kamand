@@ -77,6 +77,7 @@ class TunnelManager extends EventEmitter {
     this.protocolLabel = null;
     this.recipeKey = null;
     this.ensureRunning = false;
+    this._ensurePromise = null;
     this._rejecting = false;
     this._lastconnNames = null;
   }
@@ -338,9 +339,21 @@ class TunnelManager extends EventEmitter {
 
   /* --------------------------------------------------------------- ensure */
 
-  async ensure() {
-    if (this.ensureRunning) return;
+  /**
+   * Start a routing attempt if none is running, and return its
+   * promise. While a run is in flight this hands back that same
+   * run's promise instead of returning at once, so a caller that
+   * awaits ensure() (route resolution in main) only continues
+   * once the attempt has settled and usingTunnel is final.
+   */
+  ensure() {
+    if (this.ensureRunning) return this._ensurePromise || Promise.resolve();
     this.ensureRunning = true;
+    this._ensurePromise = this._ensureRun();
+    return this._ensurePromise;
+  }
+
+  async _ensureRun() {
     try {
       this.emitStatus({ state: 'checking' });
 

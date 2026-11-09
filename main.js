@@ -275,6 +275,24 @@ function withProxy(proxy) {
   if (proxy) return proxy;
   return (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
 }
+/**
+ * The info-family handlers below resolve their route from the
+ * tunnel's live state at call time (withProxy / routeOrder, and
+ * igCurlGet for the Instagram API call). Exactly like yt:download,
+ * they first wait for the tunnel attempt to settle when the
+ * renderer did not pin a route: a fetch fired in the first
+ * moments after launch otherwise reads usingTunnel=false, goes
+ * out direct and fails once (cold-start race - see the v4.1.0
+ * DEV-NOTES). tunnel.ensure() hands back the in-flight run, so
+ * this waits for the settle itself, not just for a run to start.
+ * A pinned route ('direct' or an explicit proxy) skips the wait,
+ * and once the tunnel is up this is a no-op.
+ */
+async function settleRoute(proxy) {
+  if (!proxy && tunnel) {
+    try { await tunnel.ensure(); } catch (_) { /* proceed on current route */ }
+  }
+}
 function routeOrder() {
   const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
   return t ? [t, ''] : [''];
@@ -295,6 +313,7 @@ function assertNotBlocked(url) {
   }
 }
 ipcMain.handle('yt:search', async (_e, q, proxy, opts) => {
+  await settleRoute(proxy);
   if (proxy) return yt.search(q, withProxy(proxy), opts || null);
   return withRouteFallback((p) => yt.search(q, p, opts || null));
 });
@@ -481,6 +500,7 @@ async function githubInfo(url) {
 
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  await settleRoute(proxy);
   if (gplay.isPlayUrl(url)) return playInfo(url);
   if (github.isReleaseUrl(url)) {
     const info = await githubInfo(url);
@@ -505,6 +525,7 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
 });
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  await settleRoute(proxy);
   if (proxy) return yt.playlist(url, withProxy(proxy), opts || null);
   return withRouteFallback((p) => yt.playlist(url, p, opts || null));
 });
@@ -522,6 +543,7 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
   assertNotBlocked(url);
+  await settleRoute(proxy);
   if (proxy) return yt.directUrl(url, withProxy(proxy), opts || null, formatId);
   return withRouteFallback((p) => yt.directUrl(url, p, opts || null, formatId));
 });
