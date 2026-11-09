@@ -52,8 +52,8 @@ test('favicon chain + reveal are wired as capture-phase document listeners', () 
 test('row thumbs carry no inline onerror and start pending (v4.0.1 sibling fix)', () => {
   assert.doesNotMatch(appJs, /onerror="/, 'inline onerror is blocked by CSP - removal must be a JS listener');
   const templates = appJs.match(/class="row-thumb thumb-img thumb-pending"/g) || [];
-  assert.equal(templates.length, 4,
-    'queue, history, listing and library row thumbs must all start pending');
+  assert.equal(templates.length, 5,
+    'queue, history, listing, library and Instagram-item row thumbs must all start pending');
   assert.match(appJs, /img\.className = 'row-thumb thumb-img thumb-pending'/,
     'the history row local-file thumb (created in JS) must start pending too');
   assert.doesNotMatch(appJs, /removeAttribute\('onerror'\)/, 'dead attribute cleanup must be gone');

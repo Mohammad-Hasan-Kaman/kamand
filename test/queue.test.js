@@ -79,3 +79,17 @@ test('movePriority never touches a job that is already downloading', () => {
   assert.equal(jobs[0].priority, 3);
   assert.equal(Q.movePriority(jobs, 'missing', 1), 0);
 });
+
+test('retryPlan: counts attempts up to the user cap, with growing backoff', () => {
+  assert.deepEqual(Q.retryPlan(job('x'), 3), { retry: true, attempt: 1, delayMs: 10000 });
+  assert.deepEqual(Q.retryPlan(job('x', { retryCount: 1 }), 3), { retry: true, attempt: 2, delayMs: 20000 });
+  assert.deepEqual(Q.retryPlan(job('x', { retryCount: 2 }), 3), { retry: true, attempt: 3, delayMs: 30000 });
+  assert.deepEqual(Q.retryPlan(job('x', { retryCount: 3 }), 3), { retry: false, attempt: 3, delayMs: 0 });
+});
+
+test('retryPlan: zero cap and user-cancelled jobs never retry', () => {
+  assert.equal(Q.retryPlan(job('x'), 0).retry, false);
+  assert.equal(Q.retryPlan(job('x', { userCanceled: true }), 3).retry, false);
+  assert.equal(Q.retryPlan(null, 3).retry, false);
+  assert.equal(Q.retryPlan(job('x'), undefined).retry, false);
+});

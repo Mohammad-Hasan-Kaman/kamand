@@ -1,0 +1,112 @@
+'use strict';
+/**
+ * Unit tests for the v4.1 additions in src/yt.js: YouTube bot-wall
+ * signature matching, the player-client rotation gate and attempt
+ * sequencing (fake runner - no binary is spawned), format-size
+ * estimation, and the rotation args in download arg building.
+ */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  YtdlpService, PLAYER_CLIENTS, isBotWall, rotationClients, estimateFormatSize,
+} = require('../src/yt');
+
+const svc = new YtdlpService('/nonexistent-vendor-dir');
+const YT = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+
+test('isBotWall: the signatures yt-dlp emits for the bot wall', () => {
+  assert.equal(isBotWall('ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot'), true);
+  assert.equal(isBotWall('ERROR: Sign in to confirm your age'), true); // the spec's first signature is the phrase itself
+  assert.equal(isBotWall('Please sign in to confirm that you are not a bot'), true);
+  assert.equal(isBotWall('HTTP Error 403: Forbidden - this looks like bot traffic, sign in'), true);
+  assert.equal(isBotWall('HTTP Error 403: Forbidden'), false); // bare 403 is not enough
+  assert.equal(isBotWall('ERROR: Video unavailable'), false);
+  assert.equal(isBotWall(''), false);
+  assert.equal(isBotWall(null), false);
+});
+
+test('rotationClients: youtube only, never with cookies or a pinned client', () => {
+  assert.deepEqual(rotationClients(YT, null), PLAYER_CLIENTS);
+  assert.deepEqual(rotationClients('https://youtu.be/dQw4w9WgXcQ', {}), PLAYER_CLIENTS);
+  assert.deepEqual(rotationClients(YT, { cookiesFile: 'C:/cookies.txt' }), []);
+  assert.deepEqual(rotationClients(YT, { cookiesBrowser: 'chrome' }), []);
+  assert.deepEqual(rotationClients(YT, { playerClient: 'android' }), []);
+  assert.deepEqual(rotationClients('https://www.tiktok.com/@x/video/1', null), []);
+  assert.deepEqual(rotationClients('https://vimeo.com/123', null), []);
+});
+
+test('rotation sequencing: bot-wall failures cycle tv -> ios -> web_safari, then give up', async () => {
+  const seen = [];
+  const attempt = async (client) => {
+    seen.push(client);
+    throw new Error('Sign in to confirm you\u2019re not a bot');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt), /not a bot/);
+  assert.deepEqual(seen, [null, 'tv', 'ios', 'web_safari']);
+});
+
+test('rotation sequencing: a later client can succeed; the result is returned', async () => {
+  const seen = [];
+  const attempt = async (client) => {
+    seen.push(client);
+    if (client === 'ios') return { ok: true };
+    throw new Error('ERROR: not a bot check failed');
+  };
+  const out = await svc._runWithRotation(PLAYER_CLIENTS, attempt);
+  assert.deepEqual(out, { ok: true });
+  assert.deepEqual(seen, [null, 'tv', 'ios']);
+});
+
+test('rotation sequencing: a non-bot error aborts immediately', async () => {
+  const seen = [];
+  const attempt = async (client) => {
+    seen.push(client);
+    throw new Error('ERROR: Video unavailable');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt), /unavailable/);
+  assert.deepEqual(seen, [null]);
+});
+
+test('rotation sequencing: no clients -> a single default attempt', async () => {
+  const seen = [];
+  const attempt = async (client) => { seen.push(client); return 42; };
+  assert.equal(await svc._runWithRotation([], attempt), 42);
+  assert.deepEqual(seen, [null]);
+});
+
+test('estimateFormatSize: filesize, then approx, then tbr x duration estimate', () => {
+  assert.deepEqual(estimateFormatSize({ filesize: 5000, filesize_approx: 6000, tbr: 100 }, 60),
+    { size: 5000, estimated: false });
+  assert.deepEqual(estimateFormatSize({ filesize_approx: 6000, tbr: 100 }, 60),
+    { size: 6000, estimated: false });
+  // 800 kbit/s over 60 s = 800*1000/8*60 = 6,000,000 bytes, estimated
+  assert.deepEqual(estimateFormatSize({ tbr: 800 }, 60), { size: 6000000, estimated: true });
+  assert.deepEqual(estimateFormatSize({ tbr: 800 }, 0), { size: 0, estimated: false });
+  assert.deepEqual(estimateFormatSize({}, 60), { size: 0, estimated: false });
+  assert.deepEqual(estimateFormatSize(null, 60), { size: 0, estimated: false });
+});
+
+test('video shape: a tbr-only format now carries an estimated size', () => {
+  const shape = svc._videoShape({
+    id: 'x', duration: 100,
+    formats: [
+      { format_id: 'v720', vcodec: 'avc1', acodec: 'none', height: 720, tbr: 1600, video_ext: 'mp4' },
+      { format_id: 'a', vcodec: 'none', acodec: 'mp4a', abr: 128 },
+    ],
+    subtitles: {},
+  }, YT);
+  assert.equal(shape.qualities.length, 1);
+  assert.equal(shape.qualities[0].size, Math.round(1600 * 1000 / 8 * 100));
+  assert.equal(shape.qualities[0].sizeEstimated, true);
+});
+
+test('download args: a rotation client lands as extractor args', () => {
+  const job = { kind: 'video', url: YT, formatId: 'best', subsMode: 'separate', thumbMode: 'separate', outDir: '/tmp/dl' };
+  const plain = svc._downloadArgs(job, '', false, null);
+  assert.ok(!plain.includes('--extractor-args'));
+  const rotated = svc._downloadArgs(job, '', false, null, 'ios');
+  const i = rotated.indexOf('--extractor-args');
+  assert.ok(i > 0);
+  assert.equal(rotated[i + 1], 'youtube:player_client=ios');
+});

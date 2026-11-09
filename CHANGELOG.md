@@ -17,7 +17,7 @@ connection route become per-platform settings with no global layer.
   box are merged: URL-looking text fetches as before (a bare domain
   works too), anything else live-filters the sites grid, and URL text
   never re-renders the grid. Pasting several links opens the first
-  and points at the queue for batch fetching.
+  and enqueues the rest (see Added).
 - **The sidebar is shorter.** The Search & Explore entry is gone -
   YouTube search (and the explore cards) now live inside the YouTube
   platform page. The Platforms group is gone too: the five platforms
@@ -48,6 +48,49 @@ connection route become per-platform settings with no global layer.
   the main process), the platform page shows a quiet inline notice
   that turning it off gives a faster, cleaner connection. It is
   never a modal and dismisses for the session.
+- **Google Play links download the APK.** Pasting a
+  play.google.com app link opens an app card (name and icon from the
+  store page) with a Download APK action. The APK is served by
+  APKPure's mirror - the card says so, plainly: latest version only,
+  one merged APK, not a file from Google.
+- **Instagram through its private API.** Posts, reels, stories and
+  profile pictures are read through Instagram's api/v1 (the method
+  the reference Telegram bot uses), so photo posts and FULL
+  carousels - every slide, images and videos - download, into the
+  post's own folder. The session comes from the Instagram platform's
+  account (cookies file); without one, Instagram's refusal is shown
+  as an account-needed message, not a generic failure. Highlights
+  are not covered - the reference bot does not resolve them either.
+- **GitHub release picker.** A github.com release link (a tagged
+  release or the latest) lists its assets with names and sizes via
+  the public API; each asset downloads as a file. Private
+  repositories answer anonymously with "not found", and the app
+  says exactly that.
+- **Multi-link paste.** Pasting several links into the Home input
+  opens the first and enqueues the rest with the default format
+  settings - playlists expand, direct files download as files, and
+  a link that fails becomes a failed queue row with its error
+  instead of vanishing.
+- **A size on every quality.** Format rows now always show a size:
+  the real filesize when the extractor reports one, its
+  approximation when it doesn't, else a bitrate x duration estimate
+  prefixed with '~'.
+- **YouTube bot-wall rotation.** When YouTube answers with its
+  "sign in to confirm you're not a bot" wall, the fetch or download
+  retries through the tv, ios and web_safari player clients before
+  giving up. Account cookies disable rotation - they take
+  precedence over client tricks.
+- **Copy direct link.** The detail page can copy the signed stream
+  URL of the selected format to the clipboard; the confirmation
+  notes the link is signed and expires.
+- **Download scheduler.** Settings > Downloads can hold the queue
+  until a chosen time ("Start downloads at"); jobs stay queued, the
+  Queue header counts down, and downloads start on their own when
+  the time comes. A time that already passed today means tomorrow.
+- **Auto-retry.** Settings > Downloads sets how many times (0-3) a
+  failed download re-queues itself, with a short growing pause and
+  the attempt number on the queue row. Cancelled downloads never
+  retry.
 
 ### Fixed
 

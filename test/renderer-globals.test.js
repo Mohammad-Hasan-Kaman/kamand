@@ -23,7 +23,8 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   const ctx = { window: {}, console };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
-  for (const f of ['providers.js', 'queue.js', 'accounts.js', 'files.js', 'routes.js']) {
+  for (const f of ['providers.js', 'queue.js', 'accounts.js', 'files.js', 'routes.js',
+    'schedule.js', 'gplay.js', 'ig.js', 'github.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     vm.runInContext(src, ctx, { filename: f });
   }
@@ -41,4 +42,16 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   assert.ok(ctx.window.KamanRoutes, 'window.KamanRoutes missing');
   assert.equal(typeof ctx.window.KamanRoutes.policyOf, 'function');
   assert.equal(typeof ctx.window.KamanRoutes.routeArg, 'function');
+  // v4.1 parity package: scheduler gate + the URL routing modules
+  // the detail page's new cards are built on.
+  assert.ok(ctx.window.KamanSchedule, 'window.KamanSchedule missing');
+  assert.equal(typeof ctx.window.KamanSchedule.nextStart, 'function');
+  assert.equal(typeof ctx.window.KamanSchedule.gate, 'function');
+  assert.equal(typeof ctx.window.KamanQueue.retryPlan, 'function');
+  assert.ok(ctx.window.KamanGplay, 'window.KamanGplay missing');
+  assert.equal(typeof ctx.window.KamanGplay.playPackageId, 'function');
+  assert.ok(ctx.window.KamanIg, 'window.KamanIg missing');
+  assert.equal(typeof ctx.window.KamanIg.classifyIgUrl, 'function');
+  assert.ok(ctx.window.KamanGithub, 'window.KamanGithub missing');
+  assert.equal(typeof ctx.window.KamanGithub.parseReleaseUrl, 'function');
 });

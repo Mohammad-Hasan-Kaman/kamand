@@ -81,6 +81,23 @@ function movePriority(jobs, id, dir) {
   return job.priority;
 }
 
+/**
+ * Auto-retry plan for a failed job (IDM parity): when the user set
+ * a retry count (0-3), a job that errors is re-queued up to that
+ * many times with a growing pause (10 s x attempt). A job the user
+ * cancelled never retries. Pure: the caller applies the plan
+ * (status flip, timer, row badge showing the attempt number).
+ */
+function retryPlan(job, maxRetries) {
+  const max = Number.isFinite(maxRetries) ? Math.max(0, Math.floor(maxRetries)) : 0;
+  const used = job && Number.isFinite(job.retryCount) ? job.retryCount : 0;
+  if (!job || job.userCanceled || max === 0 || used >= max) {
+    return { retry: false, attempt: used, delayMs: 0 };
+  }
+  const attempt = used + 1;
+  return { retry: true, attempt, delayMs: 10000 * attempt };
+}
+
 // NOTE: this file is loaded as a classic <script> in the renderer,
 // where top-level const/let share ONE global lexical scope across all
 // scripts. providers.js already declares `const api` there - naming
@@ -88,6 +105,6 @@ function movePriority(jobs, id, dir) {
 // has already been declared", window.KamanQueue stayed undefined, and
 // every pump() in the renderer died on Q.takeNext: jobs queued forever
 // and never downloaded (the v3.0.0 queue bug). Keep this name unique.
-const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority };
+const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan };
 if (typeof module !== 'undefined' && module.exports) module.exports = queueApi;
 if (typeof window !== 'undefined') window.KamanQueue = queueApi;

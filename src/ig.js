@@ -1,0 +1,200 @@
+'use strict';
+/**
+ * KamanTube - Instagram via the mobile api/v1 (shared, pure parts).
+ *
+ * Stock yt-dlp returns at most the first slide of a carousel and
+ * nothing usable for photo posts. The reference bot's answer - and
+ * this module's - is Instagram's own mobile API, no library:
+ *
+ *   GET https://i.instagram.com/api/v1/media/<media_id>/info/
+ *   headers: X-IG-App-ID: 936619743392459 (the public web app id),
+ *            an iPhone Safari UA, and the user's own session cookies
+ *
+ * The session comes from the Instagram platform's account card
+ * (src/accounts.js): cookies FILE mode is parsed here into a Cookie
+ * header. Browser mode cannot be materialised - the codebase never
+ * turns a browser session into cookie values outside yt-dlp - so it
+ * is treated as no-session (the API is still tried; public posts
+ * sometimes answer logged-out, and a 401/429 surfaces as the
+ * account-needed error rather than a silent fallback).
+ *
+ * Highlights are NOT covered: a /highlights/<id> link names a tray,
+ * not a media item, and the bot does not resolve those either.
+ *
+ * This module is pure (classification, shortcode math, cookie and
+ * response shaping); the fetch itself lives in the main process,
+ * where the app session follows the tunnel.
+ */
+
+const IG_APP_ID = '936619743392459';
+const IG_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+const SHORTCODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** Post shortcode -> numeric media id (base-64 alphabet decode). */
+function shortcodeToMediaId(code) {
+  const s = String(code || '');
+  if (!s || /[^A-Za-z0-9\-_]/.test(s)) return null;
+  let id = 0n;
+  for (const ch of s) id = id * 64n + BigInt(SHORTCODE_ALPHABET.indexOf(ch));
+  return id.toString();
+}
+
+function hostOf(url) {
+  try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
+  catch (_) { return ''; }
+}
+
+// First path segments that are site sections, never a username.
+const RESERVED_SEGMENTS = new Set([
+  'p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'direct',
+  'tv', 'web', 'about', 'legal', 'privacy', 'developer', 'graphql',
+  'api', 'help', 'press', 'jobs', 'blog', 'meta', 'challenge',
+  'emails', 'locations', 'directory', 'lite', 'nametag', 'highlights',
+]);
+
+/**
+ * Classify an Instagram URL:
+ *   { kind: 'media', code, mediaId }  - /p/, /reel/, /reels/, /tv/
+ *   { kind: 'story', mediaId }        - /stories/<user>/<digits>
+ *   { kind: 'profile', username }     - /<username>/
+ *   null                              - anything else (incl. other hosts)
+ */
+function classifyIgUrl(url) {
+  if (!/(^|\.)instagram\.com$/.test(hostOf(url))) return null;
+  let seg = [];
+  try { seg = new URL(String(url)).pathname.split('/').filter(Boolean); } catch (_) { return null; }
+  if (!seg.length) return null;
+  if (['p', 'reel', 'reels', 'tv'].includes(seg[0]) && seg[1]) {
+    const mediaId = shortcodeToMediaId(seg[1]);
+    return mediaId ? { kind: 'media', code: seg[1], mediaId } : null;
+  }
+  if (seg[0] === 'stories' && seg[1] && !RESERVED_SEGMENTS.has(seg[1]) && /^\d+$/.test(seg[2] || '')) {
+    // /stories/highlights/<tray-id>/ also matches this shape, but a
+    // highlight names a tray, not a media item - it stays null.
+    return { kind: 'story', mediaId: seg[2], username: seg[1] };
+  }
+  if (seg.length === 1 && !RESERVED_SEGMENTS.has(seg[0])) {
+    return { kind: 'profile', username: seg[0] };
+  }
+  return null;
+}
+
+function isIgUrl(url) {
+  return !!classifyIgUrl(url);
+}
+
+/**
+ * Build the session cookie header from a Netscape cookies.txt:
+ * only instagram.com cookies count, and without a sessionid there
+ * is no session. Returns { header, csrf } or null.
+ */
+function cookieHeaderFromText(text) {
+  const pairs = [];
+  let sessionid = '';
+  let csrf = '';
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split('\t');
+    if (parts.length < 7) continue;
+    const [domain, , , , , name, ...rest] = parts;
+    if (!/(^|\.)instagram\.com$/.test(domain.replace(/^\./, ''))) continue;
+    const value = rest.join('\t').trim();
+    if (!name || !value) continue;
+    pairs.push(`${name}=${value}`);
+    if (name === 'sessionid') sessionid = value;
+    if (name === 'csrftoken') csrf = value;
+  }
+  if (!sessionid) return null;
+  return { header: pairs.join('; '), csrf };
+}
+
+/** The header set for one api/v1 call (session optional). */
+function igHeaders(session) {
+  const h = {
+    'X-IG-App-ID': IG_APP_ID,
+    'User-Agent': IG_UA,
+    Accept: 'application/json',
+  };
+  if (session && session.header) {
+    h.Cookie = session.header;
+    if (session.csrf) h['X-CSRFToken'] = session.csrf;
+  }
+  return h;
+}
+
+/** Largest image candidate of an api/v1 item (image_versions2). */
+function bestImage(item) {
+  const cands = (item && item.image_versions2 && item.image_versions2.candidates) || [];
+  let best = null;
+  for (const c of cands) {
+    if (!c || !c.url) continue;
+    if (!best || (c.width || 0) * (c.height || 0) > (best.width || 0) * (best.height || 0)) best = c;
+  }
+  return best ? { url: best.url, width: best.width || 0, height: best.height || 0 } : null;
+}
+
+/** Largest video version of an api/v1 item (video_versions). */
+function bestVideo(item) {
+  const vers = (item && item.video_versions) || [];
+  let best = null;
+  for (const v of vers) {
+    if (!v || !v.url) continue;
+    if (!best || (v.width || 0) * (v.height || 0) > (best.width || 0) * (best.height || 0)) best = v;
+  }
+  return best ? { url: best.url, width: best.width || 0, height: best.height || 0 } : null;
+}
+
+function shapeItem(item) {
+  if (!item) return null;
+  const img = bestImage(item);
+  if (item.media_type === 2) {
+    const vid = bestVideo(item);
+    if (!vid) return null;
+    return { kind: 'video', url: vid.url, thumb: img ? img.url : '', width: vid.width, height: vid.height };
+  }
+  if (!img) return null;
+  return { kind: 'image', url: img.url, thumb: img.url, width: img.width, height: img.height };
+}
+
+/**
+ * Shape a media/<id>/info/ response into the detail-page info
+ * object: every item of a photo, video or carousel post (all
+ * slides), each with its direct CDN URL. Null when the response
+ * carries nothing downloadable.
+ */
+function parseMediaInfo(json, pageUrl) {
+  const root = json && Array.isArray(json.items) ? json.items[0] : null;
+  if (!root) return null;
+  const slides = root.media_type === 8 && Array.isArray(root.carousel_media)
+    ? root.carousel_media : [root];
+  const items = slides.map(shapeItem).filter(Boolean);
+  if (!items.length) return null;
+  const caption = root.caption && typeof root.caption.text === 'string' ? root.caption.text : '';
+  const first = bestImage(root);
+  return {
+    type: 'ig',
+    id: String(root.id || '').split('_')[0] || String(root.code || ''),
+    code: String(root.code || ''),
+    url: pageUrl,
+    title: (caption.split('\n')[0] || '').slice(0, 140),
+    uploader: (root.user && root.user.username) || '',
+    thumb: first ? first.url : (items[0] && items[0].thumb) || '',
+    items,
+  };
+}
+
+/** HD profile-picture URL from a web_profile_info response. */
+function parseProfilePic(json) {
+  const user = json && json.data && json.data.user;
+  if (!user) return '';
+  return String(user.profile_pic_url_hd || user.profile_pic_url || '');
+}
+
+const igApi = {
+  IG_APP_ID, IG_UA,
+  shortcodeToMediaId, classifyIgUrl, isIgUrl,
+  cookieHeaderFromText, igHeaders, parseMediaInfo, parseProfilePic,
+};
+if (typeof module !== 'undefined' && module.exports) module.exports = igApi;
+if (typeof window !== 'undefined') window.KamanIg = igApi;

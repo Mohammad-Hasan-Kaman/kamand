@@ -35,6 +35,11 @@ function classifyFileUrl(url) {
   return FILE_EXTS.includes(urlExtension(url)) ? 'file' : null;
 }
 
+/** Strip characters Windows forbids in file names; keep the rest. */
+function sanitizeFileName(name) {
+  return String(name || '').replace(/[<>:"/\\|?*]/g, '_').trim();
+}
+
 /** The file name a direct download should land under. */
 function fileNameFromUrl(url) {
   let name = '';
@@ -42,11 +47,29 @@ function fileNameFromUrl(url) {
     const parts = new URL(String(url || '')).pathname.split('/').filter(Boolean);
     name = decodeURIComponent(parts[parts.length - 1] || '');
   } catch (_) { name = ''; }
-  // Strip characters Windows forbids in file names; keep the rest.
-  name = name.replace(/[<>:"/\\|?*]/g, '_').trim();
+  name = sanitizeFileName(name);
   return name || 'download';
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl };
+/**
+ * Every http(s) URL inside pasted text, in order, de-duplicated.
+ * Mirrors the reference bot's extractor: URLs end at whitespace or
+ * a bracket/quote character, and sentence punctuation stuck to the
+ * end ("check this out: https://x.y/v.") is not part of the link.
+ */
+function extractUrls(text) {
+  const found = String(text || '').match(/https?:\/\/[^\s<>()\[\]{}"']+/g) || [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of found) {
+    const url = raw.replace(/[.,;:!?]+$/, '');
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

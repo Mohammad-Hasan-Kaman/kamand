@@ -12,6 +12,56 @@ const https = require('https');
 const aparat = require('./aparat');
 const files = require('./files');
 
+/* ------------------------------------------- YouTube bot-wall rotation
+ * When YouTube answers an extraction with its bot wall ("Sign in to
+ * confirm you're not a bot" and friends), the same request through
+ * another player client often goes through - the reference bot's
+ * cheap trick, pure argument plumbing. Clients are tried in this
+ * order after the default attempt. Rotation never applies when the
+ * user configured account cookies (they take precedence and change
+ * what YouTube sees entirely), nor when a caller pinned a client.
+ */
+const PLAYER_CLIENTS = ['tv', 'ios', 'web_safari'];
+
+function isBotWall(msg) {
+  const m = String(msg || '');
+  if (/sign in to confirm/i.test(m)) return true;
+  if (/not a bot/i.test(m)) return true;
+  if (/\b403\b/.test(m) && /(bot|sign in|confirm)/i.test(m)) return true;
+  return false;
+}
+
+function isYouTubeHost(url) {
+  let h = '';
+  try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
+  catch (_) { return false; }
+  return ['youtube.com', 'youtu.be', 'music.youtube.com', 'youtube-nocookie.com']
+    .some((x) => h === x || h.endsWith('.' + x));
+}
+
+/** The rotation sequence for one operation, or [] when rotation is off. */
+function rotationClients(url, src) {
+  if (!isYouTubeHost(url)) return [];
+  if (src && (src.cookiesFile || src.cookiesBrowser || src.playerClient)) return [];
+  return [...PLAYER_CLIENTS];
+}
+
+/**
+ * The size of one format in bytes: the real filesize when yt-dlp
+ * knows it, its approximation when it only estimates, else the
+ * bitrate x duration product - flagged `estimated` so the UI can
+ * prefix '~'. Zero when nothing can be said.
+ */
+function estimateFormatSize(f, durationSec) {
+  if (!f) return { size: 0, estimated: false };
+  if (f.filesize) return { size: f.filesize, estimated: false };
+  if (f.filesize_approx) return { size: f.filesize_approx, estimated: false };
+  const tbr = Number(f.tbr) || 0;
+  const dur = Number(durationSec) || 0;
+  if (tbr > 0 && dur > 0) return { size: Math.round((tbr * 1000 / 8) * dur), estimated: true };
+  return { size: 0, estimated: false };
+}
+
 class YtdlpService extends EventEmitter {
   constructor(vendorDir) {
     super();
@@ -73,6 +123,51 @@ class YtdlpService extends EventEmitter {
         resolve(out);
       });
     });
+  }
+
+  /**
+   * Run attemptFn(null) first (default player client); while it
+   * fails with a bot-wall error and rotation clients remain, retry
+   * with the next client. Any other error aborts immediately - a
+   * dead route or a removed video is not a bot wall.
+   */
+  async _runWithRotation(clients, attemptFn) {
+    const sequence = [null, ...(Array.isArray(clients) ? clients : [])];
+    let lastErr = null;
+    for (let i = 0; i < sequence.length; i++) {
+      try {
+        return await attemptFn(sequence[i]);
+      } catch (e) {
+        lastErr = e;
+        if (i === sequence.length - 1 || !isBotWall(e && e.message)) throw e;
+      }
+    }
+    throw lastErr || new Error('request failed');
+  }
+
+  /**
+   * The signed direct stream URL of one format (the yt-dlp -g
+   * equivalent), for "copy direct link". Signed URLs expire; the UI
+   * says so. Returns the first URL line.
+   */
+  async directUrl(url, proxy, opts, formatId) {
+    const sel = !formatId || formatId === 'best' ? 'best'
+      : formatId === 'audio' ? 'bestaudio/best' : String(formatId);
+    // Built by hand, not via _commonArgs: that helper's
+    // --skip-download flag must not sit next to -g.
+    const args = [
+      '--no-warnings', '--no-playlist',
+      '--socket-timeout', '15', '--retries', '2',
+      '-g', '-f', sel,
+      ...(proxy ? ['--proxy', proxy] : []),
+      ...(opts && opts.cookiesFile ? ['--cookies', String(opts.cookiesFile)] : []),
+      ...(opts && opts.cookiesBrowser ? ['--cookies-from-browser', String(opts.cookiesBrowser)] : []),
+      url,
+    ];
+    const stdout = await this._exec(args, 90000);
+    const line = stdout.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//.test(s));
+    if (!line) throw new Error('no direct URL in yt-dlp output');
+    return line;
   }
 
   _commonArgs(proxy, extra, opts) {
@@ -169,15 +264,16 @@ class YtdlpService extends EventEmitter {
     const key = `${url}|${proxy || ''}|${(opts && opts.cookiesFile) || ''}|${(opts && opts.cookiesBrowser) || ''}`;
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
-    const p = (async () => {
-      const args = this._commonArgs(proxy, ['--dump-single-json', url], opts);
-      const stdout = await this._exec(args, 90000);
+    const p = this._runWithRotation(rotationClients(url, opts), async (client) => {
+      const extra = ['--dump-single-json', url];
+      if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
+      const stdout = await this._exec(this._commonArgs(proxy, extra, opts), 90000);
       const o = JSON.parse(stdout);
       if (o._type === 'playlist' && o.entries) {
         return this._playlistShape(o);
       }
       return this._videoShape(o, url);
-    })();
+    });
     this._infoCache.set(key, { t: Date.now(), p });
     p.catch(() => {
       const c = this._infoCache.get(key);
@@ -303,12 +399,16 @@ class YtdlpService extends EventEmitter {
     const heights = Object.keys(byHeight).map(Number).sort((a, b) => b - a);
     const qualities = heights.slice(0, 8).map((h) => {
       const f = byHeight[h];
+      // A size for every row: real filesize, yt-dlp's approximation,
+      // or a bitrate x duration estimate shown with a '~' prefix.
+      const sz = estimateFormatSize(f, o.duration);
       return {
         formatId: f.format_id,
         height: h,
         fps: f.fps || 30,
         ext: f.video_ext || 'mp4',
-        size: f.filesize || f.filesize_approx || 0,
+        size: sz.size,
+        sizeEstimated: sz.estimated,
         hdr: (f.dynamic_range || 'SDR') !== 'SDR',
       };
     });
@@ -421,7 +521,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
@@ -450,6 +550,12 @@ class YtdlpService extends EventEmitter {
         '--external-downloader-args', 'aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0');
     } else {
       args.push('--concurrent-fragments', '12');
+    }
+
+    // Bot-wall rotation (info/download): a non-default player client
+    // for this attempt. Null/absent means yt-dlp's default client.
+    if (client) {
+      args.push('--extractor-args', `youtube:player_client=${client}`);
     }
 
     if (dlUrl) {
@@ -544,6 +650,15 @@ class YtdlpService extends EventEmitter {
 
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
 
+    // Bot-wall rotation state for this download: the clients left
+    // to try after the default attempt (empty when the job carries
+    // account cookies or is not YouTube), and the client the current
+    // run is using (also handed to the subtitle pass, which would
+    // otherwise hit the same wall the rotation just bypassed).
+    const rotClients = rotationClients(job.url, job);
+    let clientIdx = -1;
+    let activeClient = null;
+
     // One subtitle-only pass: same output template, same route and
     // account options as the main run, media skipped.
     const fetchSubsOnce = () => new Promise((resolve) => {
@@ -554,6 +669,7 @@ class YtdlpService extends EventEmitter {
         ...(proxy ? ['--proxy', proxy] : []),
         ...(job.cookiesFile ? ['--cookies', String(job.cookiesFile)] : []),
         ...(job.cookiesBrowser ? ['--cookies-from-browser', String(job.cookiesBrowser)] : []),
+        ...(activeClient ? ['--extractor-args', `youtube:player_client=${activeClient}`] : []),
         ...subArgs,
         job.url,
       ];
@@ -577,8 +693,9 @@ class YtdlpService extends EventEmitter {
     // no SOCKS support). If an aria2c run fails, the job retries once
     // with the native downloader before it may error out.
     let ariaRetried = false;
-    const run = (useAria) => {
-      const args = this._downloadArgs(job, proxy, useAria, dlUrl);
+    const run = (useAria, client) => {
+      activeClient = client || null;
+      const args = this._downloadArgs(job, proxy, useAria, dlUrl, activeClient);
       const child = spawn(this.binPath(), args, { windowsHide: true });
       this._jobs.set(id, child);
       let settled = false;
@@ -681,7 +798,7 @@ class YtdlpService extends EventEmitter {
         this._jobs.delete(id);
         if (!settled) {
           settled = true;
-          if (useAria && !ariaRetried) { ariaRetried = true; run(false); return; }
+          if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
           send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
         }
       });
@@ -691,7 +808,15 @@ class YtdlpService extends EventEmitter {
         if (settled) return;
         settled = true;
         if (code !== 0) {
-          if (useAria && !ariaRetried) { ariaRetried = true; run(false); return; }
+          // Bot wall: extraction died before any byte moved, so the
+          // downloader choice is irrelevant - rotate the player
+          // client first (tv -> ios -> web_safari, three attempts).
+          if (isBotWall(lastError) && clientIdx + 1 < rotClients.length) {
+            clientIdx += 1;
+            run(useAria, rotClients[clientIdx]);
+            return;
+          }
+          if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
           send({ type: 'error', message: lastError || `exited with code ${code}` });
           return;
         }
@@ -713,7 +838,7 @@ class YtdlpService extends EventEmitter {
       });
     };
 
-    run(!proxy && !!this.aria2Path());
+    run(!proxy && !!this.aria2Path(), null);
     return id;
   }
 
@@ -728,7 +853,12 @@ class YtdlpService extends EventEmitter {
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-    const name = files.fileNameFromUrl(job.url);
+    // An explicit landing name wins over the URL's last segment:
+    // mirror routes (APKPure) and CDN URLs (Instagram, GitHub
+    // assets) name nothing useful - the card that created the job
+    // knows the real file name.
+    const name = job.fileName ? files.sanitizeFileName(job.fileName) || files.fileNameFromUrl(job.url)
+      : files.fileNameFromUrl(job.url);
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     if (this._jobs.has(id)) return id;
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
@@ -889,4 +1019,4 @@ class YtdlpService extends EventEmitter {
   }
 }
 
-module.exports = { YtdlpService };
+module.exports = { YtdlpService, PLAYER_CLIENTS, isBotWall, isYouTubeHost, rotationClients, estimateFormatSize };

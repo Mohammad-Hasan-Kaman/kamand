@@ -45,3 +45,27 @@ test('fileNameFromUrl: decoded last segment, windows-safe', () => {
   assert.equal(F.fileNameFromUrl('https://example.com/'), 'download');
   assert.equal(F.fileNameFromUrl('https://example.com/weird%3Fname.zip'), 'weird_name.zip');
 });
+
+test('sanitizeFileName: strips windows-forbidden characters only', () => {
+  assert.equal(F.sanitizeFileName('a<b>c:d"e/f\\g|h?i*j.apk'), 'a_b_c_d_e_f_g_h_i_j.apk');
+  assert.equal(F.sanitizeFileName('  spaced name.mp4  '), 'spaced name.mp4');
+  assert.equal(F.sanitizeFileName(''), '');
+});
+
+test('extractUrls: every link in pasted text, in order, no duplicates', () => {
+  const text = 'watch https://www.youtube.com/watch?v=aaa and\n'
+    + 'https://www.tiktok.com/@x/video/123 plus (https://example.com/a.mp4)\n'
+    + 'again https://www.youtube.com/watch?v=aaa — and this one: https://aparat.com/v/zz9.';
+  assert.deepEqual(F.extractUrls(text), [
+    'https://www.youtube.com/watch?v=aaa',
+    'https://www.tiktok.com/@x/video/123',
+    'https://example.com/a.mp4',
+    'https://aparat.com/v/zz9',
+  ]);
+});
+
+test('extractUrls: no links -> empty list', () => {
+  assert.deepEqual(F.extractUrls('just words, no links'), []);
+  assert.deepEqual(F.extractUrls(''), []);
+  assert.deepEqual(F.extractUrls(null), []);
+});

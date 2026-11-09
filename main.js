@@ -14,6 +14,9 @@ const { getI18n, isRtl } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
 const streammatch = require('./src/streammatch');
+const gplay = require('./src/gplay');
+const ig = require('./src/ig');
+const github = require('./src/github');
 const state = require('./src/state');
 
 let win = null;
@@ -332,8 +335,109 @@ async function streamMatchInfo(url, proxy, opts) {
   return info;
 }
 
+/**
+ * Google Play app links: the card carries the app's name and icon
+ * from the store page's public meta (when the page answers) and the
+ * APKPure mirror route for the APK itself. The mirror's limits are
+ * stated on the card (latest version only, one merged APK, not a
+ * Google file) - see src/gplay.js.
+ */
+async function playInfo(url) {
+  const pkg = gplay.playPackageId(url);
+  let meta = { title: '', icon: '' };
+  try {
+    const res = await sessionFetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+    });
+    if (res.ok) meta = gplay.parseStoreMeta(await res.text());
+  } catch (_) { /* the card still works with the bare package name */ }
+  return {
+    type: 'play', pkg,
+    title: meta.title || pkg, icon: meta.icon || '',
+    url, apkUrl: gplay.apkUrlFor(pkg), apkName: gplay.apkFileName(pkg),
+  };
+}
+
+/**
+ * Instagram session for api/v1: the cookies FILE of the Instagram
+ * platform's account, parsed into a header. Browser mode resolves
+ * to no session - nothing in the app ever materialises a browser's
+ * cookies outside yt-dlp (see src/ig.js).
+ */
+async function igSession(opts) {
+  if (opts && opts.cookiesFile) {
+    try { return ig.cookieHeaderFromText(fs.readFileSync(String(opts.cookiesFile), 'utf8')); }
+    catch (_) { return null; }
+  }
+  return null;
+}
+
+async function igApiGet(path, session) {
+  const res = await sessionFetch(`https://i.instagram.com/api/v1/${path}`, {
+    headers: ig.igHeaders(session),
+  });
+  if (res.status === 401 || res.status === 429) throw new Error('ig-account-needed');
+  if (!res.ok) throw new Error(`instagram api HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Instagram posts / reels / stories / profile pictures via api/v1
+ * (src/ig.js): full carousels and photo posts, which stock yt-dlp
+ * cannot deliver. A 401/429 becomes the account-needed error and is
+ * shown as-is; any other failure returns null so the caller falls
+ * back to the stock extractor.
+ */
+async function igInfo(url, opts) {
+  const cls = ig.classifyIgUrl(url);
+  if (!cls) return null;
+  const session = await igSession(opts);
+  if (cls.kind === 'profile') {
+    const json = await igApiGet(
+      `users/web_profile_info/?username=${encodeURIComponent(cls.username)}`, session);
+    const pic = ig.parseProfilePic(json);
+    if (!pic) return null;
+    const user = (json && json.data && json.data.user) || {};
+    return {
+      type: 'ig', id: cls.username, code: '', url,
+      title: String(user.full_name || cls.username),
+      uploader: cls.username, thumb: pic,
+      items: [{ kind: 'image', url: pic, thumb: pic, width: 0, height: 0, profilePic: true }],
+    };
+  }
+  const json = await igApiGet(`media/${cls.mediaId}/info/`, session);
+  return ig.parseMediaInfo(json, url);
+}
+
+/** GitHub release links: public REST API, assets as file downloads. */
+async function githubInfo(url) {
+  const parsed = github.parseReleaseUrl(url);
+  if (!parsed) return null;
+  const res = await sessionFetch(github.apiUrlFor(parsed), {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KamanTube' },
+  });
+  // A private repo answers 404 to anonymous calls, exactly like a
+  // missing release - the UI states that plainly (ghNotFound).
+  if (!res.ok) throw new Error('github-not-found');
+  return github.parseRelease(await res.json(), url, parsed);
+}
+
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  if (gplay.isPlayUrl(url)) return playInfo(url);
+  if (github.isReleaseUrl(url)) {
+    const info = await githubInfo(url);
+    if (info) return info;
+  }
+  if (ig.isIgUrl(url)) {
+    try {
+      const info = await igInfo(url, opts || null);
+      if (info) return info;
+    } catch (e) {
+      if (e && e.message === 'ig-account-needed') throw e;
+      // any other api failure falls through to the stock extractor
+    }
+  }
   if (streammatch.isStreamMatchUrl(url)) {
     const matched = await streamMatchInfo(url, proxy, opts);
     if (matched) return matched;
@@ -358,6 +462,11 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
     try { await tunnel.ensure(); } catch (_) { /* proceed on current route */ }
   }
   return yt.download(job, withProxy(proxy));
+});
+ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
+  assertNotBlocked(url);
+  if (proxy) return yt.directUrl(url, withProxy(proxy), opts || null, formatId);
+  return withRouteFallback((p) => yt.directUrl(url, p, opts || null, formatId));
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));

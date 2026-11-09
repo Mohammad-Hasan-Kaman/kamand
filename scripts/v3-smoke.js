@@ -134,6 +134,12 @@ async function main() {
   await sleep(400);
   check('v4.1: settings has no account card', await ev('!document.querySelector("#s-account-mode") && !document.querySelector("#s-cookies-pick")'));
   check('v4.1: settings rows use the aligned grid', await ev('getComputedStyle(document.querySelector("fieldset.card .field")).display==="grid"'));
+  // v4.1 parity: scheduler + auto-retry controls exist; the URL
+  // routing helpers of the Play / Instagram / GitHub cards and the
+  // queue's retry planner are reachable through the window globals.
+  check('v4.1 parity: scheduler controls present', await ev('!!document.querySelector("#s-sched-enabled") && !!document.querySelector("#s-sched-time")'));
+  check('v4.1 parity: retry control present', await ev('!!document.querySelector("#s-retryfailed")'));
+  check('v4.1 parity: routing + retry helpers reachable', await ev('!!(window.KamanSchedule && KamanSchedule.nextStart && window.KamanQueue.retryPlan && window.KamanGplay.playPackageId("https://play.google.com/store/apps/details?id=com.whatsapp")==="com.whatsapp" && window.KamanIg.classifyIgUrl("https://www.instagram.com/p/C9bFlDJv0uH/") && window.KamanGithub.parseReleaseUrl("https://github.com/a/b/releases/tag/v1"))'));
   check('adult block settings removed', await ev('!document.querySelector("#s-blockadult") && !document.querySelector("#s-blocked")'));
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));

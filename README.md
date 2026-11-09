@@ -28,9 +28,27 @@ License     MIT (third-party components keep their own licenses)
   partial `.part` file), cancel, retry, a configurable concurrency limit
   (1–5 simultaneous downloads, default 2) and an optional global speed
   limit. The queue and the history survive restarts, and adding the same
-  link and quality twice is refused instead of duplicated.
+  link and quality twice is refused instead of duplicated. Two
+  download-manager staples are in Settings: a **scheduler** ("Start
+  downloads at" holds the queue until the chosen time, then starts on
+  its own) and **auto-retry** (a failed download re-queues itself up to
+  3 times, with the attempt shown on its row; cancelled downloads never
+  retry). Pasting several links at once enqueues all of them — the
+  first opens, the rest queue with the default settings, and a link
+  that fails becomes a failed queue row instead of vanishing.
 - **Real quality lists** — the qualities shown for a video are the formats
-  the site actually offers for that video, with file sizes where known.
+  the site actually offers for that video, every one with a size: the
+  real filesize, the extractor's approximation, or a bitrate-based
+  estimate marked with `~`. The detail page can also copy the selected
+  format's direct stream link (signed, and it expires).
+- **Google Play links** — a Play Store app link opens an app card with
+  a Download APK action. The file comes from APKPure's mirror — the
+  card says so: latest version only, one merged APK, not served by
+  Google.
+- **GitHub release links** — a link to a GitHub release lists its
+  assets (names and sizes) from the public API, each downloadable as
+  a file. Private repositories read as "not found" to anonymous
+  calls, and the app says that.
 - **Subtitles and thumbnails, next to the video** — subtitles in the
   languages the video itself provides, saved next to the video as a
   separate `.srt`; the thumbnail likewise as an image file, or both
@@ -93,7 +111,7 @@ License     MIT (third-party components keep their own licenses)
 |---|---|
 | YouTube | In-app search, videos, playlists, channels, subtitles, all real qualities, audio extraction (M4A) |
 | Pinterest | Video pins with real qualities, image pins, boards, profiles |
-| Instagram | Public reels, posts and carousels; some content needs your own account session (see below) |
+| Instagram | Posts, reels, stories and profile pictures via Instagram's own API: photo posts and full carousels (every slide), not just the first video; most content needs your own account session (see below) |
 | TikTok | Public videos and profiles, quality selection, audio extraction, images |
 | X | Video and image posts, profile media, quality selection, audio extraction |
 | Aparat | Watch links resolved through Aparat's own API (yt-dlp's extractor is broken upstream): title, poster, real quality ladder |
@@ -154,6 +172,14 @@ the right choice differs per site:
 Sites outside the five platforms (the directory) get no account access
 at all.
 
+One consumer of the cookies file is Instagram itself: posts, reels,
+stories and profile pictures are read through Instagram's private
+api/v1 using the session from the Instagram account's cookies file
+(browser-session mode cannot feed that API — nothing in the app ever
+materialises a browser's cookies outside yt-dlp — so for Instagram
+the file is the working option). Highlights are not supported; the
+reference implementation this mirrors does not resolve them either.
+
 The app **never asks for, stores, or logs a password or cookie values**,
 and every download preview lets you drop the account for that one download.
 If extraction fails with a login/bot-check error while account access is
@@ -200,9 +226,15 @@ installer.
 
 ## Known limitations
 
-- **Instagram without a session is limited.** Profiles and some posts fail
-  with "Unable to extract data" when logged out — that is Instagram, not
-  the app. The account option above is the fix, using your own session.
+- **Instagram without a session is limited.** Instagram's API refuses
+  most anonymous reads (HTTP 401/429); the app then shows an
+  account-needed message pointing at the Instagram page's account
+  card. The cookies-file option above is the fix, using your own
+  session. Story highlights are not supported.
+- **YouTube bot walls happen.** When YouTube demands a bot check, the
+  app retries through other player clients (tv, ios, web_safari)
+  automatically; a signed-in session (account access above) remains
+  the stronger answer, and disables the rotation.
 - **Pinterest image pins** are recognised and downloaded as images; the
   engine path is implemented and covered by unit tests, but the live
   sample pins checked during development all exposed video formats, so a

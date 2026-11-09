@@ -19,6 +19,7 @@ const Q = window.KamanQueue;
 const A = window.KamanAccounts;
 const R = window.KamanRoutes;
 const FL = window.KamanFiles;
+const SCH = window.KamanSchedule;
 
 /* ------------------------------------------------------------ icons --- */
 const IC = {
@@ -61,6 +62,7 @@ const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
   subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
   platformAccounts: {}, platformRoutes: {}, clipboardWatch: false,
+  retryFailed: 0, scheduleEnabled: false, scheduleTime: '', scheduleArmedFor: 0,
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
@@ -307,7 +309,9 @@ function enqueue(input) {
     subAutoLangs: Array.isArray(input.subAutoLangs) ? input.subAutoLangs : [],
     priority: Number.isFinite(input.priority) ? input.priority : 0,
     seq: ++insertSeq,
-    outDir: downloadsDir,
+    outDir: input.outDir || downloadsDir,
+    fileName: input.fileName || '',
+    retryCount: 0, retryAt: 0, userCanceled: false,
     playlistId: input.playlistId || null,
     status: 'queued', pct: 0, downloadedKb: 0, totalKb: 0, speedKb: 0, eta: '', error: '',
     ...jobOptions(input),
@@ -329,8 +333,51 @@ function activeCount() {
   return n;
 }
 
+/* ------------------------------------------- start scheduler ------
+ * IDM parity (v4.1): while the one-shot scheduler is armed and its
+ * target is ahead, the queue holds - jobs stay queued and the Queue
+ * header shows when they will start. The time math lives in
+ * src/schedule.js; this is only the wiring (arm/fire bookkeeping on
+ * a slow tick, the hold check inside pump, the countdown line). */
+function scheduleState() {
+  return { enabled: !!cfg.scheduleEnabled, time: cfg.scheduleTime || '', armedFor: cfg.scheduleArmedFor || 0 };
+}
+function isScheduleHolding() {
+  return SCH && SCH.isHolding(scheduleState(), Date.now());
+}
+function updateScheduleLine() {
+  const line = qs('#queue-schedule-line');
+  if (!line) return;
+  const target = cfg.scheduleArmedFor || 0;
+  if (!isScheduleHolding() || !target || jobs.size === 0) { line.hidden = true; return; }
+  const d = new Date(target);
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const remain = fmtDur(Math.max(0, Math.round((target - Date.now()) / 1000)));
+  line.hidden = false;
+  line.textContent = (T.scheduleStartsIn || '').replace('{time}', remain ? `${hhmm} · ${remain}` : hhmm);
+}
+async function tickSchedule() {
+  if (!SCH) return;
+  const g = SCH.gate(scheduleState(), Date.now());
+  if (g.action === 'arm') {
+    cfg.scheduleArmedFor = g.target;
+    try { await K.settingSet('scheduleArmedFor', g.target); } catch (_) { /* non-fatal */ }
+  } else if (g.action === 'fire') {
+    cfg.scheduleArmedFor = 0;
+    try { await K.settingSet('scheduleArmedFor', 0); } catch (_) { /* non-fatal */ }
+    updateScheduleLine();
+    pump();
+    return;
+  }
+  updateScheduleLine();
+}
+setInterval(tickSchedule, 15000);
+
 let pumping = false;
 async function pump() {
+  // Scheduler hold: nothing starts until the armed time; the tick
+  // fires pump() again when it is reached.
+  if (isScheduleHolding()) { updateScheduleLine(); return; }
   // Re-entrancy guard + batch marking: pump() is called from enqueue,
   // tunnel-up and every terminal download event, and it awaits IPC.
   // Before v3.2 a second call could run while the first was suspended,
@@ -343,10 +390,15 @@ async function pump() {
   try {
     for (;;) {
       const free = Math.max(1, cfg.concurrency || 2) - activeCount();
-      const batch = Q.takeNext(jobs.values(), free);
+      // Auto-retry backoff: a re-queued job waits out its pause in
+      // the queue (visible, with its attempt badge) and is only
+      // eligible once retryAt has passed.
+      const eligible = [...jobs.values()].filter((j) => !j.retryAt || j.retryAt <= Date.now());
+      const batch = Q.takeNext(eligible, free);
       if (!batch.length) break;
       for (const j of batch) {
         j.status = 'downloading';
+        j.retryAt = 0;
         // Route per job (v4.1): an explicit route flip (geo-block
         // retry) pins direct; otherwise the URL's platform policy
         // decides. routePolicy is remembered so the geo-flip below
@@ -370,6 +422,7 @@ async function pump() {
             cookiesBrowser: j.cookiesBrowser || undefined,
             cookiesFile: j.cookiesFile || undefined,
             outDir: j.outDir || downloadsDir,
+            fileName: j.fileName || undefined,
           }, j.route);
         } catch (e) {
           j.status = 'failed';
@@ -435,6 +488,20 @@ K.onYtEvent((e) => {
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
+    // Auto-retry (IDM parity, v4.1): a failed job re-queues itself
+    // up to the user's retry count, after a growing pause. The row
+    // shows the attempt number while it waits and runs. A job the
+    // user cancelled never reaches here as 'downloading', and
+    // retryPlan refuses cancelled jobs outright.
+    const plan = Q.retryPlan(j, cfg.retryFailed);
+    if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
+      j.retryCount = plan.attempt;
+      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = '';
+      j.retryAt = Date.now() + plan.delayMs;
+      paintJob(j); persistQueue(); updateOverall();
+      setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, plan.delayMs + 250);
+      return;
+    }
     j.status = 'failed';
     const em = String(e.message || '');
     j.error = /blocked-by-user-list/.test(em)
@@ -495,6 +562,9 @@ function paintJob(j) {
       .sort((a, b) => (Q.priorityOf(b) - Q.priorityOf(a)) || ((a.seq || 0) - (b.seq || 0)));
     const pos = line.indexOf(j);
     if (pos >= 0) stText += ` · #${pos + 1}`;
+  }
+  if (j.retryCount > 0 && ['queued', 'downloading', 'merging'].includes(j.status)) {
+    stText += ` · ${(T.retryBadge || 'retry {n}').replace('{n}', j.retryCount)}`;
   }
   st.textContent = stText;
   st.className = 'status ' + j.status;
@@ -557,11 +627,13 @@ async function pauseJob(j) {
 }
 async function resumeJob(j) {
   j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0;
+  j.retryCount = 0; j.retryAt = 0; j.userCanceled = false;
   paintJob(j); persistQueue(); pump();
 }
 async function cancelJob(j) {
   const was = j.status;
   j.status = 'canceled';
+  j.userCanceled = true;
   paintJob(j);
   if (was === 'downloading' || was === 'merging') await K.cancel(j.id);
   persistQueue(); pump(); updateOverall();
@@ -587,6 +659,7 @@ function updateQueueChrome() {
   badge.hidden = open === 0;
   badge.textContent = String(open);
   qs('#queue-empty').style.display = jobs.size === 0 ? '' : 'none';
+  updateScheduleLine();
   updateOverall();
 }
 function updateOverall() {
@@ -680,6 +753,9 @@ function mountPreview(mount, info, sourceUrl) {
   mount.innerHTML = '';
   if (info.type === 'playlist') { mountPlaylist(mount, info, sourceUrl); return; }
   if (info.type === 'image') { mountImage(mount, info, sourceUrl); return; }
+  if (info.type === 'play') { mountPlay(mount, info, sourceUrl); return; }
+  if (info.type === 'ig') { mountIg(mount, info, sourceUrl); return; }
+  if (info.type === 'github') { mountGithub(mount, info, sourceUrl); return; }
   const platform = P.detect(sourceUrl) || 'web';
   const wrap = document.createElement('div');
   wrap.className = 'preview card';
@@ -742,6 +818,7 @@ function mountPreview(mount, info, sourceUrl) {
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
+        ${info.directMap ? '' : `<button class="btn" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button>`}
       </div>
     </div>`;
   mount.appendChild(wrap);
@@ -754,10 +831,12 @@ function mountPreview(mount, info, sourceUrl) {
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
   let chosen = { formatId: 'best', label: bestLabel };
-  const mkQ = (formatId, label, size) => {
+  const mkQ = (formatId, label, size, estimated) => {
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
-    b.innerHTML = `${esc(label)}${size ? `<small>${esc(fmtBytes(size / 1024))}</small>` : ''}`;
+    // Sizes the extractor only estimated (bitrate x duration, no
+    // real filesize reported) carry a '~', like other download tools.
+    b.innerHTML = `${esc(label)}${size ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(size / 1024))}</small>` : ''}`;
     b.addEventListener('click', () => {
       chosen = { formatId, label };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
@@ -771,7 +850,7 @@ function mountPreview(mount, info, sourceUrl) {
     const near = quals.filter((q) => q.height <= want).sort((a, b) => b.height - a.height)[0] || quals[0];
     if (near) chosen = { formatId: near.formatId, label: near.height + 'p' };
   }
-  for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size);
+  for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated);
   qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
 
   qs('[data-role="subsmode"]', wrap).value = cfg.subsMode;
@@ -801,6 +880,24 @@ function mountPreview(mount, info, sourceUrl) {
     enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly });
     toast(T.addedToQueue);
     go('queue');
+  });
+  // Copy direct link (v4.1): resolves the signed stream URL of the
+  // currently chosen format through the engine (-g equivalent). The
+  // URL is signed and expires - the toast says so. Not offered for
+  // resolver-mapped media (Aparat), whose stream URL the engine
+  // already holds and yt-dlp cannot re-probe.
+  const copyBtn = qs('[data-role="copyurl"]', wrap);
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    copyBtn.disabled = true;
+    try {
+      const link = await K.getStreamUrl(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl), chosen.formatId);
+      await navigator.clipboard.writeText(link);
+      toast(T.streamUrlCopied || '');
+    } catch (_) {
+      toast(T.streamUrlFailed || '');
+    } finally {
+      copyBtn.disabled = false;
+    }
   });
 }
 
@@ -920,6 +1017,157 @@ function mountPlaylist(mount, info, sourceUrl) {
     }
     if (n) { toast(T.addedToQueue); go('queue'); }
   });
+}
+
+/**
+ * Google Play app card (v4.1): name + icon from the store page's
+ * public meta, and one honest action - the APK comes from APKPure's
+ * mirror, latest version only, as a single merged APK. The note on
+ * the card says exactly that (playApkNote), so nobody mistakes the
+ * file for a Google-served one.
+ */
+function mountPlay(mount, info, sourceUrl) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'preview card';
+  wrap.innerHTML = `
+    <div class="preview-main">
+      <h3 class="preview-title bidi" dir="auto">${esc(info.title || info.pkg)}</h3>
+      <div class="preview-meta">
+        <span class="kind-badge">${esc(T.playBadge || '')}</span>
+        <span class="mono" dir="ltr">${esc(info.pkg)}</span>
+      </div>
+      ${info.icon ? `<img class="play-icon" src="${esc(info.icon)}" alt="">` : ''}
+      <p class="page-sub">${esc(T.playApkNote || '')}</p>
+      <div class="preview-actions">
+        <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.downloadApk || '')}</span></button>
+      </div>
+    </div>`;
+  mount.appendChild(wrap);
+  qs('[data-role="download"]', wrap).addEventListener('click', () => {
+    enqueue({
+      url: info.apkUrl, title: info.title || info.pkg, platform: 'web',
+      kind: 'file', formatId: 'file', formatLabel: 'APK',
+      fileName: info.apkName, thumb: info.icon || '',
+    });
+    toast(T.addedToQueue);
+    go('queue');
+  });
+}
+
+function igItemExt(item) {
+  const m = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(String(item.url || '').split('?')[0] + '?');
+  if (m) return m[1].toLowerCase();
+  return item.kind === 'video' ? 'mp4' : 'jpg';
+}
+
+/**
+ * Instagram api/v1 card (v4.1): every item of the post - all
+ * carousel slides, photos and videos alike - as a pick-list. Picks
+ * land in the post's own folder next to the other media folders.
+ * Profile pictures arrive as a one-item list (items[0].profilePic).
+ */
+function mountIg(mount, info, sourceUrl) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+    <div class="pl-head card">
+      ${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}
+      <div>
+        <div class="pl-head-title bidi" dir="auto">${esc(info.title || info.uploader || 'Instagram')}</div>
+        <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
+        <span>${(info.items || []).length} ${esc(T.items)}</span></div>
+      </div>
+    </div>
+    <div class="pl-toolbar">
+      <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
+      <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
+      <span class="grow"></span>
+      <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
+    </div>
+    <div class="list" data-role="entries"></div>`;
+  mount.appendChild(wrap);
+  const list = qs('[data-role="entries"]', wrap);
+  (info.items || []).forEach((item, i) => {
+    const row = document.createElement('label');
+    row.className = 'row-item check-line';
+    const dims = item.width ? `${item.width}×${item.height}` : '';
+    const kindLabel = item.kind === 'video' ? T.typeVideo : T.typeImage;
+    row.innerHTML = `
+      <input type="checkbox" checked data-i="${i}">
+      ${item.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(item.thumb)}" alt="" loading="lazy">` : ''}
+      <span class="row-main">
+        <span class="row-title bidi" dir="auto">${esc(info.uploader || 'instagram')} · ${i + 1}</span>
+        <span class="row-meta"><span>${esc(kindLabel || '')}</span>${dims ? `<span class="mono">${dims}</span>` : ''}</span>
+      </span>`;
+    list.appendChild(row);
+  });
+  const boxes = () => qsAll('input[type="checkbox"]', list);
+  qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
+  qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  qs('[data-role="go"]', wrap).addEventListener('click', () => {
+    const folder = FL.sanitizeFileName(`${info.uploader || 'instagram'} [${info.code || info.id || 'ig'}]`) || 'instagram';
+    const dir = downloadsDir.replace(/[\\/]+$/, '') + '\\' + folder;
+    let n = 0;
+    for (const b of boxes()) {
+      if (!b.checked) continue;
+      const item = info.items[Number(b.dataset.i)];
+      if (!item) continue;
+      const baseName = item.profilePic
+        ? `${info.uploader || 'instagram'}_profile.${igItemExt(item)}`
+        : `${info.uploader || 'instagram'}_${info.code || info.id}_${Number(b.dataset.i) + 1}.${igItemExt(item)}`;
+      enqueue({
+        url: item.url, title: info.title || baseName, platform: 'instagram',
+        thumb: item.thumb || info.thumb, kind: 'file', formatId: 'file',
+        formatLabel: item.kind === 'video' ? (T.typeVideo || '') : (T.typeImage || ''),
+        outDir: dir, fileName: baseName,
+      });
+      n++;
+    }
+    if (n) { toast(T.addedToQueue); go('queue'); }
+  });
+}
+
+/**
+ * GitHub release card (v4.1): the release's assets as plain file
+ * downloads with their real names and sizes, through the public
+ * REST API. Private repos never reach this card - the fetch fails
+ * with ghNotFound before it.
+ */
+function mountGithub(mount, info, sourceUrl) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+    <div class="pl-head card">
+      <div>
+        <div class="pl-head-title bidi" dir="auto">${esc(info.name || info.title)}</div>
+        <div class="preview-meta"><span class="kind-badge">${esc(T.ghFiles || '')}</span>
+        <span class="mono" dir="ltr">${esc(info.title)}</span>${info.tag ? `<span class="mono" dir="ltr">${esc(info.tag)}</span>` : ''}</div>
+      </div>
+    </div>
+    <div class="list" data-role="assets"></div>`;
+  mount.appendChild(wrap);
+  const list = qs('[data-role="assets"]', wrap);
+  for (const asset of info.assets || []) {
+    const row = document.createElement('div');
+    row.className = 'row-item';
+    row.innerHTML = `
+      <span class="row-main">
+        <span class="row-title mono" dir="ltr">${esc(asset.name)}</span>
+        <span class="row-meta"><span>${esc(fmtBytes((asset.size || 0) / 1024))}</span></span>
+      </span>
+      <button class="btn btn-small btn-primary" data-role="dl">${esc(T.download)}</button>`;
+    list.appendChild(row);
+    qs('[data-role="dl"]', row).addEventListener('click', () => {
+      enqueue({
+        url: asset.url, title: asset.name, platform: 'web',
+        kind: 'file', formatId: 'file', formatLabel: T.typeFile || '',
+        fileName: asset.name,
+      });
+      toast(T.addedToQueue);
+      go('queue');
+    });
+  }
 }
 
 /* ---------------------------------------------------------- home ------ */
@@ -1282,7 +1530,7 @@ function looksLikeUrl(text) {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#]\S*)?$/i.test(v);
 }
 function extractUrls(text) {
-  return String(text || '').match(/https?:\/\/[^\s<>"']+/g) || [];
+  return FL.extractUrls(text);
 }
 function homeFilterText() {
   const v = qs('#home-url').value;
@@ -1305,13 +1553,83 @@ qs('#home-url').addEventListener('input', () => {
   clearTimeout(homeFilterTimer);
   homeFilterTimer = setTimeout(() => renderHomeSites(input.value), 120);
 });
-function homeFetch() {
+/** A queue row for a batch-pasted link that failed before starting. */
+function enqueueFailedRow(url, message) {
+  const id = `q${++jobSeq}${Date.now().toString(36)}`;
+  const j = {
+    id, url, title: url, platform: P.detect(url) || 'web', kind: 'video',
+    formatId: 'best', formatLabel: T.qualityBest, status: 'failed', pct: 0,
+    queuePaused: false, error: message || '', seq: ++insertSeq, retryCount: 0,
+  };
+  jobs.set(id, j);
+  renderQueueItem(j);
+  pushHistory(j);
+}
+
+/**
+ * Batch paste (v4.1): every link past the first is enqueued with
+ * the default format settings, through the same info pipeline the
+ * detail page uses. A link whose info fails becomes a failed queue
+ * row carrying its error - never a silent drop. Card types
+ * (Play/Instagram/GitHub) need a human pick, so they surface as a
+ * row pointing at the detail page instead of a wrong guess.
+ * Returns how many jobs were added.
+ */
+async function enqueueBatch(urls) {
+  let added = 0;
+  for (const url of urls) {
+    try {
+      if (urlBlocked(url)) { enqueueFailedRow(url, T.blockedMsg || ''); continue; }
+      if (FL.classifyFileUrl(url)) {
+        enqueue({ url, title: FL.fileNameFromUrl(url), platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
+        added++;
+        continue;
+      }
+      const info = await K.info(url, routeArgFor(url), accountOpts(url));
+      const platform = P.detect(url) || 'web';
+      if (info && info.type === 'video') {
+        enqueue({
+          url, title: info.title, platform, thumb: info.thumb, kind: 'video',
+          formatId: 'best', formatLabel: T.qualityBest,
+          maxHeight: /^\d+$/.test(String(cfg.defaultQuality)) ? Number(cfg.defaultQuality) : 0,
+          ...(info.directMap ? { directMap: info.directMap } : {}),
+        });
+        added++;
+      } else if (info && info.type === 'image') {
+        enqueue({
+          url, title: info.title, platform, thumb: info.thumb, kind: 'image',
+          formatId: info.image ? info.image.formatId : 'best', formatLabel: T.typeImage,
+        });
+        added++;
+      } else if (info && info.type === 'playlist') {
+        for (const e of info.entries || []) {
+          enqueue({
+            url: e.url, title: e.title, thumb: e.thumb, platform, kind: 'video',
+            formatId: 'best', formatLabel: T.qualityBest, playlistId: info.id || '',
+          });
+          added++;
+        }
+      } else if (info && (info.type === 'play' || info.type === 'ig' || info.type === 'github')) {
+        enqueueFailedRow(url, T.multiLinkHint || '');
+      } else {
+        enqueueFailedRow(url, T.fetchFailed || '');
+      }
+    } catch (e) {
+      enqueueFailedRow(url, friendlyError(e && e.message, url));
+    }
+  }
+  return added;
+}
+
+async function homeFetch() {
   const raw = qs('#home-url').value;
   const urls = extractUrls(raw);
   if (urls.length > 1) {
-    // Several links pasted at once: open the first and say where
-    // batch fetching lives (the queue paste) instead of guessing.
-    toast(T.multiLinkHint);
+    // Several links pasted at once: the first opens in the detail
+    // page and the rest now really enqueue (v4.1 replaces the old
+    // toast-only behaviour); the toast reports how many landed.
+    const added = await enqueueBatch(urls.slice(1));
+    if (added) toast((T.multiAdded || '{n} links added').replace('{n}', added));
     startFetch(urls[0], 'detail', 'home');
     return;
   }
@@ -1338,6 +1656,8 @@ function skeletonPreview(mount) {
 function friendlyError(raw, url) {
   const m = String(raw || '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
+  if (/ig-account-needed/.test(m)) return T.igAccountNeeded || m;
+  if (/github-not-found/.test(m)) return T.ghNotFound || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
   if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
@@ -1376,7 +1696,16 @@ async function startFetch(raw, dest, from) {
     // Ask the endpoint that matches the URL shape first: for a playlist
     // URL the info call only fails after its full timeout, and that dead
     // wait used to be paid before the playlist call even started.
-    const tryInfo = async () => { try { return await K.info(url, route, opts); } catch (_) { return null; } };
+    // Card-flow errors are terminal answers, not "try the other
+    // endpoint" cases: an Instagram account refusal and a GitHub
+    // not-found must reach the user as themselves (v4.1 parity).
+    const tryInfo = async () => {
+      try { return await K.info(url, route, opts); }
+      catch (e) {
+        if (e && /ig-account-needed|github-not-found/.test(String(e.message || e))) throw e;
+        return null;
+      }
+    };
     const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (_) { return null; } };
     const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url);
     let info = looksPlaylist
@@ -1551,6 +1880,9 @@ async function loadSettingsIntoForm() {
   qs('#s-thumbmode').value = cfg.thumbMode;
   qs('#s-sublang').value = cfg.defaultSubLang;
   qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
+  qs('#s-retryfailed').value = String(cfg.retryFailed || 0);
+  qs('#s-sched-enabled').checked = !!cfg.scheduleEnabled;
+  qs('#s-sched-time').value = cfg.scheduleTime || '';
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
   try { qs('#s-tunnelmode').value = await K.tunnelModeGet(); } catch (_) { /* default */ }
@@ -1574,6 +1906,21 @@ qs('#s-clipwatch').addEventListener('change', async (e) => {
   cfg.clipboardWatch = e.target.checked;
   await K.settingSet('clipboardWatch', cfg.clipboardWatch);
 });
+bindSetting('#s-retryfailed', 'retryFailed', (v) => Math.min(3, Math.max(0, parseInt(v, 10) || 0)));
+// Scheduler: changing the switch or the time re-derives the armed
+// target on the next tick (and right away, so the Queue line and
+// the hold react without waiting 15 s).
+async function onScheduleSetting() {
+  cfg.scheduleEnabled = qs('#s-sched-enabled').checked;
+  cfg.scheduleTime = qs('#s-sched-time').value || '';
+  cfg.scheduleArmedFor = 0;
+  await K.settingSet('scheduleEnabled', cfg.scheduleEnabled);
+  await K.settingSet('scheduleTime', cfg.scheduleTime);
+  await K.settingSet('scheduleArmedFor', 0);
+  tickSchedule();
+}
+qs('#s-sched-enabled').addEventListener('change', onScheduleSetting);
+qs('#s-sched-time').addEventListener('change', onScheduleSetting);
 qs('#s-lang').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); }
@@ -1628,7 +1975,8 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'clipboardWatch']) {
+  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'clipboardWatch',
+    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
@@ -1665,6 +2013,9 @@ async function loadVersions() {
   const savedH = await K.settingGet('historyV3').catch(() => null);
   if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); }
   updateQueueChrome();
+  // Scheduler: arm (or re-arm) against the restored settings before
+  // the first pump, so a scheduled start survives a restart.
+  await tickSchedule();
   // Start whatever the restore brought back: without this, jobs persisted
   // as 'queued' sat in the queue forever after a restart - every other
   // pump() call site is an enqueue or a download event that never comes

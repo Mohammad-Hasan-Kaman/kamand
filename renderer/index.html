@@ -205,6 +205,7 @@
             <button class="btn btn-small" id="queue-resume-all" data-i18n="resumeAll"></button>
             <button class="btn btn-small" id="queue-clear" data-i18n="clearCompleted"></button>
           </div>
+          <div class="status-line" id="queue-schedule-line" hidden></div>
           <div class="list" id="queue-list"></div>
           <div class="empty" id="queue-empty" data-i18n="queueEmpty"></div>
         </section>
@@ -287,6 +288,17 @@
               <label class="field"><span data-i18n="speedLimit"></span>
                 <input type="number" id="s-ratelimit" min="0" step="50" />
               </label>
+              <label class="field"><span data-i18n="retryFailedLabel"></span>
+                <select id="s-retryfailed">
+                  <option value="0">0</option><option value="1">1</option>
+                  <option value="2">2</option><option value="3">3</option>
+                </select>
+              </label>
+              <div class="field">
+                <span data-i18n="scheduleEnable"></span>
+                <input type="checkbox" id="s-sched-enabled" />
+                <input type="time" id="s-sched-time" />
+              </div>
             </fieldset>
 
             <fieldset class="card">
@@ -373,6 +385,10 @@
   <script src="../src/accounts.js"></script>
   <script src="../src/routes.js"></script>
   <script src="../src/files.js"></script>
+  <script src="../src/schedule.js"></script>
+  <script src="../src/gplay.js"></script>
+  <script src="../src/ig.js"></script>
+  <script src="../src/github.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
