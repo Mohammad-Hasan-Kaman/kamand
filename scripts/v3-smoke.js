@@ -150,7 +150,7 @@ async function main() {
   check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
   check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
   check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));
-  check('v4: favicon chain starts at the site itself', await ev(`(function(){const i=document.querySelector('#home-sites-grid .site-tile .site-favicon'); return !!i && /\/favicon\.ico$/.test(i.getAttribute('src')||'');})()`));
+  check('v4: favicon chain starts at the site itself', await ev(`(function(){const i=document.querySelector('#home-sites-grid .site-tile .site-favicon'); return !!i && /\\/favicon\\.ico$/.test(i.getAttribute('src')||'');})()`));
   check('v4: no Recent section on Home, history button instead', await ev('!document.querySelector("#home-recent-wrap") && !!document.querySelector("#home-history-btn")'));
   await ev(`document.querySelector('#home-history-btn').click()`);
   await sleep(300);
