@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('kaman', {
   // tunnel / network
   tunnelGet: () => ipcRenderer.invoke('tunnel:get'),
   tunnelRecheck: () => ipcRenderer.invoke('tunnel:recheck'),
+  systemProxyFor: (url) => ipcRenderer.invoke('net:systemProxy', url),
   onTunnelStatus: (cb) => ipcRenderer.on('tunnel:status', (_e, s) => cb(s)),
   onTunnelLog: (cb) => ipcRenderer.on('tunnel:log', (_e, m) => cb(m)),
 

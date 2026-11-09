@@ -76,6 +76,21 @@ test('row-thumb CSS hides pending thumbs and fades in loaded ones', () => {
   assert.match(ok[0], /opacity:\s*1/, 'loaded row thumb must end at opacity 1');
 });
 
+test('v4.1: a loaded favicon hides the tile letters (no double image)', () => {
+  // Letters are wrapped in a .site-letters span everywhere the
+  // favicon+letter pair appears, so they can be hidden as a unit.
+  assert.match(appJs, /class="site-letters"/, 'site tiles must wrap letters in .site-letters');
+  assert.match(appJs, /<span class="site-letters">\$\{esc\(siteLetters\(name\)\)\}<\/span>/,
+    'the site page header must wrap letters in .site-letters too');
+  // The load listener marks the tile .fav-shown once its icon lands.
+  assert.match(appJs, /closest\('\.site-ico'\)/, 'load listener must find the tile icon box');
+  assert.match(appJs, /classList\.add\('fav-shown'\)/, 'load listener must add fav-shown');
+  // ... and CSS hides the letters of a tile whose favicon is shown.
+  const rule = css.match(/\.site-ico\.fav-shown \.site-letters\s*\{[^}]*\}/);
+  assert.ok(rule, '.site-ico.fav-shown .site-letters rule missing');
+  assert.match(rule[0], /visibility:\s*hidden/, 'shown favicon must hide the letters');
+});
+
 test('site-favicon CSS hides pending icons and fades in loaded ones', () => {
   const base = css.match(/\.site-favicon\s*\{[^}]*\}/);
   assert.ok(base, '.site-favicon rule missing');

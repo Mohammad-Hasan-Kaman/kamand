@@ -1,10 +1,11 @@
 'use strict';
 /**
  * KamanTube v4 - renderer.
- * Pages: home, search, platform, site, detail, queue, history,
- * library, settings, diagnostics, about (platforms are sidebar
- * entries; there is no Platforms overview page). All network work
- * goes through the
+ * Pages: home, platform, site, detail, queue, history, library,
+ * settings, diagnostics, about (v4.1: no sidebar Search page and no
+ * sidebar Platforms group - YouTube search lives inside the YouTube
+ * platform page, and the five platforms are large tiles on Home).
+ * All network work goes through the
  * main process (window.kaman); this file owns UI state only.
  * Queue updates are targeted DOM writes keyed by job id - the list
  * is never rebuilt on a progress event (no flicker).
@@ -16,6 +17,7 @@ const K = window.kaman;
 const P = window.KamanProviders;
 const Q = window.KamanQueue;
 const A = window.KamanAccounts;
+const R = window.KamanRoutes;
 const FL = window.KamanFiles;
 
 /* ------------------------------------------------------------ icons --- */
@@ -58,12 +60,11 @@ let downloadsDir = '';
 const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
   subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
-  accountMode: 'off', accountBrowser: 'chrome', cookiesFile: '',
-  platformAccounts: {}, clipboardWatch: false,
+  platformAccounts: {}, platformRoutes: {}, clipboardWatch: false,
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', search: 'navSearch', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -116,15 +117,14 @@ function applyStrings() {
   qsAll('[data-i18n]').forEach((el) => { const v = T[el.dataset.i18n]; if (v) el.textContent = v; });
   qsAll('[data-i18n-title]').forEach((el) => { const v = T[el.dataset.i18nTitle]; if (v) el.title = v; });
   qs('#page-title').textContent = T[NAV_KEYS[page]] || '';
-  qs('#home-url').placeholder = T.pastePlaceholder || '';
+  qs('#home-url').placeholder = T.homeInputPh || '';
   qs('#search-input').placeholder = T.searchPlaceholder || '';
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
-  const sitesFilter = qs('#home-sites-filter'); if (sitesFilter) sitesFilter.placeholder = T.sitesSearchPh || '';
   const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   if (page === 'platform' && curPlatform) qs('#page-title').textContent = T[curPlatform.nameKey] || '';
-  renderNavPlatforms();
+  renderPopularPlatforms();
   renderExploreGrid();
   renderNetChip();
   renderQueue();
@@ -152,16 +152,13 @@ async function setTheme(v) {
 /* -------------------------------------------------------- router ------ */
 function go(p) {
   page = p;
-  // Detail belongs to Search; a site page belongs to Home: keep the
-  // parent nav entry highlighted on sub-pages. Platform pages are
-  // highlighted on their own sidebar entry (markNavPlatform).
+  // A site page belongs to Home: keep the parent nav entry highlighted
+  // on sub-pages. (Platform pages have no sidebar entry since v4.1.)
   qsAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === p
-    || (p === 'detail' && b.dataset.page === 'search')
     || (p === 'site' && b.dataset.page === 'home')));
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
-  markNavPlatform();
   if (p === 'library') loadLibrary();
   if (p === 'diagnostics') refreshDiagnostics();
   if (p === 'home') loadHomeSites();
@@ -254,13 +251,24 @@ async function persistHistory() {
  * Account access: the app never asks for or stores a password. It
  * either reads the signed-in session from the user's own browser, or
  * the user's own cookies.txt file - only with the explicit mode
- * chosen, never by default. Since v4 the mode is PER PLATFORM: each
- * platform page carries its own account card, and a platform set to
- * 'inherit' uses the global Settings default. Resolution lives in
- * src/accounts.js (shared with the unit tests).
+ * chosen, never by default. Since v4.1 the mode lives ENTIRELY on
+ * each platform's own page (there is no global Settings card and no
+ * 'inherit'); every platform defaults to 'off', and directory sites
+ * get no account options at all. Resolution lives in src/accounts.js
+ * (shared with the unit tests).
  */
 function accountOpts(url) {
-  return A.resolveForUrl(cfg.platformAccounts, cfg, url, P.detect);
+  return A.resolveForUrl(cfg.platformAccounts, url, P.detect);
+}
+/**
+ * Connection route for one URL (v4.1): the per-platform policy in
+ * cfg.platformRoutes (src/routes.js) decides between the tunnel
+ * snapshot and the explicit 'direct' route. Aparat defaults to
+ * 'direct' (an Iranian service - the tunnel is a detour for it).
+ */
+function routeArgFor(url) {
+  const id = R.routeIdForUrl(url, P.detect);
+  return R.routeArg(R.policyOf(cfg.platformRoutes, id), proxy);
 }
 function jobOptions(input) {
   const base = {
@@ -339,7 +347,13 @@ async function pump() {
       if (!batch.length) break;
       for (const j of batch) {
         j.status = 'downloading';
-        j.usedProxy = j.forceDirect ? '' : proxy;
+        // Route per job (v4.1): an explicit route flip (geo-block
+        // retry) pins direct; otherwise the URL's platform policy
+        // decides. routePolicy is remembered so the geo-flip below
+        // never overrides a platform pinned to the tunnel.
+        j.routePolicy = R.policyOf(cfg.platformRoutes, R.routeIdForUrl(j.url, P.detect));
+        j.route = j.forceDirect ? 'direct' : routeArgFor(j.url);
+        j.usedProxy = j.route && j.route !== 'direct' ? j.route : '';
         paintJob(j);
       }
       for (const j of batch) {
@@ -356,7 +370,7 @@ async function pump() {
             cookiesBrowser: j.cookiesBrowser || undefined,
             cookiesFile: j.cookiesFile || undefined,
             outDir: j.outDir || downloadsDir,
-          }, j.forceDirect ? 'direct' : proxy);
+          }, j.route);
         } catch (e) {
           j.status = 'failed';
           j.error = String(e && e.message || e).slice(0, 240);
@@ -413,7 +427,8 @@ K.onYtEvent((e) => {
     if (j.status === 'paused') return;
     // Per-site route flip: the tunnel exit is geo-blocked by some sites
     // (TikTok answers HTTP 451). Retry the job once on the direct route.
-    if (!j.routeFlipped && j.usedProxy && /451|Unavailable For Legal|not available in your (country|region)|geo/i.test(String(e.message || ''))) {
+    // A platform the user pinned to the tunnel never flips (v4.1).
+    if (!j.routeFlipped && j.usedProxy && j.routePolicy !== 'tunnel' && /451|Unavailable For Legal|not available in your (country|region)|geo/i.test(String(e.message || ''))) {
       j.routeFlipped = true;
       j.forceDirect = true;
       j.status = 'queued'; j.pct = 0; j.error = '';
@@ -920,10 +935,11 @@ function platformCard(p, onClick) {
   b.addEventListener('click', onClick);
   return b;
 }
-/** Explore block on the Search page: every card opens the platform's
- *  own section (v3.3 - there are no separate New Download or Playlists
- *  pages anymore; each platform page carries its own paste box, search
- *  and listing loader). */
+/** Explore block inside the YouTube page's search section (v4.1 -
+ *  the search section moved there from its own page): every card
+ *  opens the platform's own section (v3.3 - there are no separate New
+ *  Download or Playlists pages anymore; each platform page carries
+ *  its own paste box, search and listing loader). */
 function renderExploreGrid() {
   const grid = qs('#explore-grid');
   if (!grid) return;
@@ -942,33 +958,36 @@ function renderExploreGrid() {
  * Telegram downloader bots advertise, read live from yt-dlp itself). */
 let curPlatform = null;
 /**
- * The five platforms are direct sidebar entries (v4): the separate
- * Platforms overview page only repeated them behind one more click.
- * The generic 'web' fallback needs no entry - every other link in
- * the app already lands on it.
+ * The five platforms are large tiles on Home (v4.1), in a
+ * 'Popular platforms' strip above the sites directory - the sidebar
+ * Platforms group only repeated them behind a narrower target. Each
+ * tile carries the platform's REAL logo through the same favicon
+ * machinery as the directory tiles (own favicon.ico -> DDG -> letter
+ * mark), and a loaded logo hides the letters behind it. Clicking a
+ * tile opens the platform's own page, exactly as the sidebar entries
+ * did. The generic 'web' fallback needs no tile - every other link
+ * in the app already lands on it.
  */
-function renderNavPlatforms() {
-  const box = qs('#nav-platforms');
+function renderPopularPlatforms() {
+  const box = qs('#home-platforms');
   if (!box) return;
   box.innerHTML = '';
   for (const p of P.PROVIDERS) {
     const b = document.createElement('button');
-    b.className = 'nav-btn nav-platform';
+    b.className = 'pop-tile';
     b.dataset.platformId = p.id;
-    b.innerHTML = `<span class="platform-dot" style="background:${PLATFORM_COLORS[p.id] || '#888'}"></span><span>${esc(T[p.nameKey] || p.id)}</span>`;
+    b.innerHTML = `<span class="site-ico site-ico-big" style="background:${PLATFORM_COLORS[p.id] || '#888'}"><span class="site-letters">${esc(siteLetters(p.id))}</span>${faviconImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || p.id)}</span>`;
     b.addEventListener('click', () => openPlatform(p));
     box.appendChild(b);
   }
-  markNavPlatform();
-}
-function markNavPlatform() {
-  qsAll('.nav-platform').forEach((b) => b.classList.toggle('active',
-    page === 'platform' && !!curPlatform && b.dataset.platformId === curPlatform.id));
 }
 function openPlatform(p) {
   curPlatform = p;
   go('platform');
   renderPfAccount(p);
+  renderPfRoute(p);
+  maybeShowVpnNotice(p);
+  qs('#pf-search-section').hidden = p.id !== 'youtube';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
   qs('#pf-head').innerHTML = `
@@ -987,8 +1006,9 @@ function openPlatform(p) {
 qs('#pf-back').addEventListener('click', () => go('home'));
 function renderPfAccount(p) {
   const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
-  qs('#pf-account-mode').value = entry.mode || 'inherit';
-  qs('#pf-account-browser').value = entry.browser || cfg.accountBrowser || 'chrome';
+  // modeOf normalises a stored v4.0 'inherit' to the new default 'off'.
+  qs('#pf-account-mode').value = A.modeOf(cfg.platformAccounts, p.id);
+  qs('#pf-account-browser').value = entry.browser || 'chrome';
   qs('#pf-cookies-path').textContent = entry.cookiesFile
     ? entry.cookiesFile.split(/[\\/]/).pop()
     : (T.accountFileNone || '');
@@ -1016,15 +1036,71 @@ qs('#pf-cookies-pick').addEventListener('click', async () => {
   const f = await K.pickCookiesFile();
   if (f && curPlatform) {
     cfg.platformAccounts[curPlatform.id] = {
-      ...(cfg.platformAccounts[curPlatform.id] || { mode: 'file', browser: cfg.accountBrowser }),
+      ...(cfg.platformAccounts[curPlatform.id] || { mode: 'file', browser: 'chrome' }),
       cookiesFile: f,
     };
     await K.settingSet('platformAccounts', cfg.platformAccounts);
     renderPfAccount(curPlatform);
   }
 });
+/* ------------------------------------------- platform connection ----
+ * Per-platform route policy (v4.1): the select on each platform page
+ * writes cfg.platformRoutes; resolution lives in src/routes.js. */
+function renderPfRoute(p) {
+  qs('#pf-route-mode').value = R.policyOf(cfg.platformRoutes, p.id);
+}
+async function savePfRoute() {
+  if (!curPlatform) return;
+  cfg.platformRoutes[curPlatform.id] = qs('#pf-route-mode').value;
+  await K.settingSet('platformRoutes', cfg.platformRoutes);
+  maybeShowVpnNotice(curPlatform);
+}
+qs('#pf-route-mode').addEventListener('change', savePfRoute);
+
+/* ------------------------------------------- VPN-on notice ----------
+ * Quiet inline heads-up (v4.1): when a platform's effective route is
+ * DIRECT but a system proxy/VPN is on, the user's own proxy - not the
+ * app - is what would carry (and slow) the traffic. Detection runs in
+ * the main process (Electron session.resolveProxy on a probe session
+ * the app never reconfigures), once per platform per app session.
+ * Inline only, dismissible, remembered for the session; if detection
+ * is unavailable nothing is shown. */
+const PLATFORM_HOME_URLS = {
+  youtube: 'https://www.youtube.com/',
+  pinterest: 'https://www.pinterest.com/',
+  instagram: 'https://www.instagram.com/',
+  tiktok: 'https://www.tiktok.com/',
+  x: 'https://x.com/',
+};
+const vpnProbeCache = new Map();
+const vpnDismissed = new Set();
+async function maybeShowVpnNotice(p) {
+  const box = qs('#pf-vpn-notice');
+  if (!box) return;
+  box.hidden = true;
+  if (!p || vpnDismissed.has(p.id)) return;
+  if (R.policyOf(cfg.platformRoutes, p.id) !== 'direct') return;
+  const url = PLATFORM_HOME_URLS[p.id];
+  if (!url || !K.systemProxyFor) return;
+  if (!vpnProbeCache.has(p.id)) {
+    try { vpnProbeCache.set(p.id, String(await K.systemProxyFor(url) || '')); }
+    catch (_) { vpnProbeCache.set(p.id, ''); }
+  }
+  if (curPlatform !== p || page !== 'platform') return; // user moved on
+  if (/\bPROXY\b|\bSOCKS/.test(vpnProbeCache.get(p.id))) box.hidden = false;
+}
+qs('#pf-vpn-close').addEventListener('click', () => {
+  if (curPlatform) vpnDismissed.add(curPlatform.id);
+  qs('#pf-vpn-notice').hidden = true;
+});
+
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
-qs('#pf-search').addEventListener('click', () => { go('search'); qs('#search-input').focus(); });
+qs('#pf-search').addEventListener('click', () => {
+  // Search lives inside the YouTube page itself now (v4.1): the
+  // button just takes the user down to that section.
+  qs('#pf-search-section').scrollIntoView({ block: 'start' });
+  qs('#search-input').focus();
+});
 qs('#pf-list').addEventListener('click', () => {
   loadListing(qs('#pf-url').value, qs('#pf-listing'), qs('#pf-status'), qs('#pf-kind'));
 });
@@ -1051,7 +1127,7 @@ async function loadHomeSites() {
   try { sitesCache = P.cleanSiteList(await K.extractors()); } catch (_) { sitesCache = []; }
   const count = qs('#home-sites-count');
   if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
-  renderHomeSites(qs('#home-sites-filter') ? qs('#home-sites-filter').value : '');
+  renderHomeSites(homeFilterText());
 }
 /** Best-guess domain for a site's favicon: dotted names are domains
  *  already; bare names get .com. A wrong guess 404s and the tile keeps
@@ -1095,6 +1171,11 @@ document.addEventListener('load', (e) => {
   if (img.classList && img.classList.contains('site-favicon')) {
     img.classList.remove('fav-pending');
     img.classList.add('fav-ok');
+    // The loaded favicon REPLACES the letter mark (v4.1): mark the
+    // tile so CSS hides its letters - a transparent favicon over the
+    // big letters read as a doubled, messy image.
+    const ico = img.closest('.site-ico');
+    if (ico) ico.classList.add('fav-shown');
   }
 }, true);
 document.addEventListener('error', (e) => {
@@ -1118,13 +1199,8 @@ function renderHomeSites(filter) {
   if (!grid || !sitesCache) return;
   const f = String(filter || '').trim().toLowerCase();
   const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)">${esc(siteLetters(n))}${faviconImg(n)}</span><span class="site-name">${esc(n)}</span></button>`).join('');
+  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)"><span class="site-letters">${esc(siteLetters(n))}</span>${faviconImg(n)}</span><span class="site-name">${esc(n)}</span></button>`).join('');
 }
-let homeSitesFilterTimer = null;
-qs('#home-sites-filter').addEventListener('input', (e) => {
-  clearTimeout(homeSitesFilterTimer);
-  homeSitesFilterTimer = setTimeout(() => renderHomeSites(e.target.value), 120);
-});
 qs('#home-sites-grid').addEventListener('click', (e) => {
   const b = e.target.closest('[data-site]');
   if (b) openSite(b.dataset.site);
@@ -1137,7 +1213,8 @@ function openSite(name) {
   qs('#page-title').textContent = name;
   qs('#site-name').textContent = name;
   const ico = qs('#site-ico');
-  ico.innerHTML = `${esc(siteLetters(name))}${faviconImg(name)}`;
+  ico.classList.remove('fav-shown');
+  ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${faviconImg(name)}`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
   const extra = qs('#site-extra');
@@ -1154,7 +1231,7 @@ function openSite(name) {
   }
   if (name === 'youtube') {
     // YouTube is the one platform with real in-app search - offer it
-    // here too, running the Search page's own flow.
+    // here too, running the YouTube page's own search section.
     const row = document.createElement('div');
     row.className = 'search-row';
     row.innerHTML = `<input type="text" class="url-input" id="site-search-input" spellcheck="false" /><button class="btn btn-primary" id="site-search-btn">${esc(T.searchBtn || '')}</button>`;
@@ -1164,7 +1241,7 @@ function openSite(name) {
     const run = () => {
       const q = input.value.trim();
       if (!q) return;
-      go('search');
+      openPlatform(P.getProvider('youtube'));
       qs('#search-input').value = q;
       qs('#search-btn').click();
     };
@@ -1188,11 +1265,63 @@ function wirePaste(inputSel, tagSel) {
   });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.dispatchEvent(new CustomEvent('kt-fetch')); });
 }
-wirePaste('#home-url', '#home-platform');
 wirePaste('#pf-url', '#pf-platform');
 qs('#pf-url').addEventListener('kt-fetch', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
-qs('#home-fetch').addEventListener('click', () => startFetch(qs('#home-url').value, 'detail', 'home'));
-qs('#home-url').addEventListener('kt-fetch', () => startFetch(qs('#home-url').value, 'detail', 'home'));
+
+/* ------------------------------------------------- home input -------
+ * ONE input on Home (v4.1): it takes a link OR filters the sites
+ * directory - the old second search box only duplicated it and
+ * crowded the page. URL-looking text goes to the platform tag (and
+ * Fetch/Enter as always); anything else live-filters the grid.
+ * URL text never re-renders the grid, so pasting a link feels
+ * instant (no filtering flicker). */
+function looksLikeUrl(text) {
+  const v = String(text || '').trim();
+  if (!v || /\s/.test(v)) return false;
+  if (/^https?:\/\//i.test(v)) return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#]\S*)?$/i.test(v);
+}
+function extractUrls(text) {
+  return String(text || '').match(/https?:\/\/[^\s<>"']+/g) || [];
+}
+function homeFilterText() {
+  const v = qs('#home-url').value;
+  return looksLikeUrl(v) ? '' : v;
+}
+let homeFilterTimer = null;
+qs('#home-url').addEventListener('input', () => {
+  const input = qs('#home-url');
+  const tag = qs('#home-platform');
+  const v = input.value.trim();
+  if (looksLikeUrl(v)) {
+    // A link: show its platform, leave the grid exactly as it is.
+    clearTimeout(homeFilterTimer);
+    const id = P.detect(/^https?:\/\//i.test(v) ? v : 'https://' + v);
+    if (id) { tag.hidden = false; tag.textContent = T[P.getProvider(id).nameKey] || id; }
+    else tag.hidden = true;
+    return;
+  }
+  tag.hidden = true;
+  clearTimeout(homeFilterTimer);
+  homeFilterTimer = setTimeout(() => renderHomeSites(input.value), 120);
+});
+function homeFetch() {
+  const raw = qs('#home-url').value;
+  const urls = extractUrls(raw);
+  if (urls.length > 1) {
+    // Several links pasted at once: open the first and say where
+    // batch fetching lives (the queue paste) instead of guessing.
+    toast(T.multiLinkHint);
+    startFetch(urls[0], 'detail', 'home');
+    return;
+  }
+  let v = raw.trim();
+  // A bare domain ("youtube.com/watch?v=...") fetches like a link.
+  if (v && !/^https?:\/\//i.test(v) && looksLikeUrl(v)) v = 'https://' + v;
+  startFetch(v, 'detail', 'home');
+}
+qs('#home-fetch').addEventListener('click', homeFetch);
+qs('#home-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') homeFetch(); });
 
 function skeletonPreview(mount) {
   mount.innerHTML = `
@@ -1215,13 +1344,13 @@ function friendlyError(raw, url) {
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
-let detailFrom = 'search';
+let detailFrom = 'home';
 async function startFetch(raw, dest, from) {
   const url = String(raw || '').trim();
   // Everything renders into the dedicated detail page (v3.3: the old
   // New Download page is gone; Home, platform pages, site pages and
   // search results all land here, and Back returns to the caller).
-  detailFrom = from || 'search';
+  detailFrom = from || 'home';
   go('detail');
   const status = qs('#detail-status');
   const mount = qs('#detail-preview');
@@ -1243,11 +1372,12 @@ async function startFetch(raw, dest, from) {
   skeletonPreview(mount);
   try {
     const opts = accountOpts(url);
+    const route = routeArgFor(url);
     // Ask the endpoint that matches the URL shape first: for a playlist
     // URL the info call only fails after its full timeout, and that dead
     // wait used to be paid before the playlist call even started.
-    const tryInfo = async () => { try { return await K.info(url, proxy, opts); } catch (_) { return null; } };
-    const tryPlaylist = async () => { try { return await K.playlist(url, proxy, opts); } catch (_) { return null; } };
+    const tryInfo = async () => { try { return await K.info(url, route, opts); } catch (_) { return null; } };
+    const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (_) { return null; } };
     const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url);
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
@@ -1267,7 +1397,7 @@ async function runSearch() {
   const status = qs('#search-status');
   const grid = qs('#search-results');
   if (!q) return;
-  if (/^https?:\/\//i.test(q)) { startFetch(q, 'detail', 'search'); return; }
+  if (/^https?:\/\//i.test(q)) { startFetch(q, 'detail', 'platform'); return; }
   status.textContent = T.searching;
   grid.innerHTML = '';
   for (let i = 0; i < 4; i++) {
@@ -1277,7 +1407,7 @@ async function runSearch() {
     grid.appendChild(sk);
   }
   try {
-    const items = await K.search(q, proxy, accountOpts('https://www.youtube.com/'));
+    const items = await K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
     grid.innerHTML = '';
     status.textContent = items.length ? `${items.length} ${T.results}` : (T.searchHint || '');
     for (const it of items) grid.appendChild(searchCard(it));
@@ -1302,8 +1432,8 @@ function searchCard(it) {
   // card carrying inline Download / Quality buttons.
   el.classList.add('clickable');
   el.addEventListener('click', () => {
-    if (it.isPlaylist) { startFetch(it.url, 'detail', 'search'); return; }
-    startFetch(it.url, 'detail');
+    if (it.isPlaylist) { startFetch(it.url, 'detail', 'platform'); return; }
+    startFetch(it.url, 'detail', 'platform');
   });
   return el;
 }
@@ -1333,13 +1463,14 @@ async function loadListing(rawUrl, mount, status, kindLine) {
   kindLine.hidden = false;
   kindLine.textContent = (T.listDetected || '').replace('{kind}', T[kindKey] || '');
   status.hidden = false; status.className = 'status-line'; status.textContent = T.loadingPlaylist;
+  const route = routeArgFor(url);
   try {
-    const info = await K.playlist(url, proxy, accountOpts(url));
+    const info = await K.playlist(url, route, accountOpts(url));
     status.hidden = true;
     mountPlaylist(mount, info, url);
   } catch (e) {
     try {
-      const info = await K.info(url, proxy, accountOpts(url));
+      const info = await K.info(url, route, accountOpts(url));
       status.hidden = true;
       mountPlaylist(mount, info, url);
     } catch (e2) {
@@ -1412,14 +1543,6 @@ qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
 }));
 
 /* ------------------------------------------------------ settings ------ */
-function renderAccountRows() {
-  qs('#s-account-browser-row').hidden = cfg.accountMode !== 'browser';
-  qs('#s-account-file-row').hidden = cfg.accountMode !== 'file';
-  qs('#s-cookies-path').textContent = cfg.cookiesFile
-    ? cfg.cookiesFile.split(/[\\/]/).pop()
-    : (T.accountFileNone || '');
-  qs('#s-cookies-path').title = cfg.cookiesFile || '';
-}
 async function loadSettingsIntoForm() {
   qs('#s-concurrency').value = cfg.concurrency;
   qs('#s-ratelimit').value = cfg.rateLimitKb;
@@ -1427,9 +1550,6 @@ async function loadSettingsIntoForm() {
   qs('#s-subsmode').value = cfg.subsMode;
   qs('#s-thumbmode').value = cfg.thumbMode;
   qs('#s-sublang').value = cfg.defaultSubLang;
-  qs('#s-account-mode').value = cfg.accountMode;
-  qs('#s-account-browser').value = cfg.accountBrowser;
-  renderAccountRows();
   qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
@@ -1450,20 +1570,9 @@ bindSetting('#s-ratelimit', 'rateLimitKb', (v) => Math.max(0, parseInt(v, 10) ||
 bindSetting('#s-subsmode', 'subsMode');
 bindSetting('#s-thumbmode', 'thumbMode');
 bindSetting('#s-sublang', 'defaultSubLang');
-bindSetting('#s-account-mode', 'accountMode');
-qs('#s-account-mode').addEventListener('change', renderAccountRows);
 qs('#s-clipwatch').addEventListener('change', async (e) => {
   cfg.clipboardWatch = e.target.checked;
   await K.settingSet('clipboardWatch', cfg.clipboardWatch);
-});
-bindSetting('#s-account-browser', 'accountBrowser');
-qs('#s-cookies-pick').addEventListener('click', async () => {
-  const f = await K.pickCookiesFile();
-  if (f) {
-    cfg.cookiesFile = f;
-    await K.settingSet('cookiesFile', f);
-    renderAccountRows();
-  }
 });
 qs('#s-lang').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
@@ -1519,22 +1628,23 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'accountMode', 'accountBrowser', 'cookiesFile', 'clipboardWatch']) {
+  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'clipboardWatch']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
+  const savedRoutes = await K.settingGet('platformRoutes').catch(() => null);
+  if (savedRoutes && typeof savedRoutes === 'object') cfg.platformRoutes = savedRoutes;
   // v3.2: subtitle/thumbnail embedding was removed - a stored 'embedded'
   // mode now means 'separate' (files next to the video).
   if (cfg.subsMode === 'embedded') cfg.subsMode = 'separate';
   if (cfg.thumbMode === 'embedded') cfg.thumbMode = 'separate';
-  // migrate the v3.0 browser-session setting into the account model
-  const legacy = await K.settingGet('cookiesBrowser').catch(() => null);
-  if (legacy && cfg.accountMode === 'off') {
-    cfg.accountMode = 'browser';
-    cfg.accountBrowser = legacy;
-  }
+  // v4.1 migration: the global account triple (accountMode /
+  // accountBrowser / cookiesFile) and the v3.0 cookiesBrowser key are
+  // no longer read - account access is per platform only, and a
+  // stored 'inherit' platform entry resolves to 'off' in
+  // src/accounts.js. The stored values are left in place, unused.
   downloadsDir = await K.getDownloads().catch(() => '');
   applyTheme();
   applyStrings();

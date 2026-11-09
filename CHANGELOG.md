@@ -4,6 +4,59 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.1.0] - 2026-11-09
+
+A second pass over the v4.0 layout, from the owner's hands-on test:
+the sidebar loses two entries, Home gets one input and a row of real
+platform logos, Settings rows align, and both account access and the
+connection route become per-platform settings with no global layer.
+
+### Changed
+
+- **Home has ONE input.** The link box and the separate sites search
+  box are merged: URL-looking text fetches as before (a bare domain
+  works too), anything else live-filters the sites grid, and URL text
+  never re-renders the grid. Pasting several links opens the first
+  and points at the queue for batch fetching.
+- **The sidebar is shorter.** The Search & Explore entry is gone -
+  YouTube search (and the explore cards) now live inside the YouTube
+  platform page. The Platforms group is gone too: the five platforms
+  are large tiles with their real logos in a "Popular platforms"
+  strip on Home, above the directory.
+- **Account access is per platform, only.** The Settings account
+  card and the 'inherit' mode are removed; every platform page keeps
+  its own card (off / browser session / cookies.txt, default off),
+  and directory sites get no account options at all. Stored v4.0
+  'inherit' entries resolve to 'off'; the old global account setting
+  is no longer read.
+- **Settings rows align.** Every settings-style field is one grid
+  row - a fixed label column and a flexible control column - so
+  labels sit next to their controls in RTL and LTR alike, the
+  downloads-folder path truncates on its row, and the clipboard
+  option's checkbox and description sit with their label.
+
+### Added
+
+- **Per-platform connection route.** Each platform page has a
+  Connection card: Automatic (the long-standing geo behaviour),
+  Direct (never the tunnel) or Always via tunnel. Aparat defaults to
+  Direct - it is an Iranian service and the tunnel is a detour for
+  it. A platform pinned to the tunnel never takes the geo-block
+  direct retry.
+- **VPN heads-up.** When a platform's route is Direct but a system
+  proxy/VPN is detected (checked once per platform per session, in
+  the main process), the platform page shows a quiet inline notice
+  that turning it off gives a faster, cleaner connection. It is
+  never a modal and dismisses for the session.
+
+### Fixed
+
+- **Loaded favicons replace the letter mark.** A site tile whose
+  real favicon had loaded kept the big site letters behind it, and
+  transparent favicons showed both at once. The letters now hide the
+  moment the icon lands, on directory tiles, the site page header
+  and the Home platform strip alike.
+
 ## [4.0.0] - 2026-11-09
 
 A restructure from the owner's hands-on test of v3.3.0, plus a

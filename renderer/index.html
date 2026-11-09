@@ -24,9 +24,6 @@
       <nav class="nav" id="main-nav">
         <div class="nav-group" data-i18n="groupMain"></div>
         <button class="nav-btn" data-page="home"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
-        <button class="nav-btn" data-page="search"><span class="nav-ico" data-ico="search"></span><span data-i18n="navSearch"></span></button>
-        <div class="nav-group" data-i18n="navPlatforms"></div>
-        <div id="nav-platforms"></div>
         <div class="nav-group" data-i18n="groupLibrary"></div>
         <button class="nav-btn" data-page="queue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
         <button class="nav-btn" data-page="history"><span class="nav-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
@@ -85,29 +82,15 @@
             <button class="btn btn-small" id="home-history-btn"><span class="btn-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
           </div>
           <div class="sites-head">
+            <h3 class="section-h" data-i18n="popularPlatforms"></h3>
+          </div>
+          <div class="pop-grid" id="home-platforms"></div>
+          <div class="sites-head">
             <h3 class="section-h" data-i18n="supportedSites"></h3>
             <span class="sites-count" id="home-sites-count"></span>
           </div>
           <p class="page-sub" data-i18n="sitesSub"></p>
-          <div class="search-row">
-            <input type="text" id="home-sites-filter" class="url-input" spellcheck="false" />
-          </div>
           <div class="sites-grid" id="home-sites-grid"></div>
-        </section>
-
-        <!-- ======== SEARCH ======== -->
-        <section class="page" data-page-panel="search">
-          <div class="search-row">
-            <input type="text" id="search-input" class="url-input" spellcheck="false" />
-            <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
-          </div>
-          <p class="page-sub" id="search-status" data-i18n="searchHint"></p>
-          <div class="cards" id="search-results"></div>
-          <div id="explore-wrap">
-            <h3 class="section-h" data-i18n="exploreTitle"></h3>
-            <p class="page-sub" data-i18n="exploreSub"></p>
-            <div class="platform-grid" id="explore-grid"></div>
-          </div>
         </section>
 
         <!-- ======== DETAIL ======== -->
@@ -125,6 +108,10 @@
             <button class="btn" id="pf-back"><span data-i18n="back"></span></button>
           </div>
           <div id="pf-head"></div>
+          <div class="vpn-notice" id="pf-vpn-notice" hidden>
+            <span data-i18n="vpnNotice"></span>
+            <button class="icon-btn" id="pf-vpn-close" aria-label="close"><span class="btn-ico" data-ico="x"></span></button>
+          </div>
           <div class="paste-box">
             <input type="text" id="pf-url" class="url-input" spellcheck="false" />
             <span class="platform-tag" id="pf-platform" hidden></span>
@@ -138,7 +125,6 @@
             <legend data-i18n="acctForPlatform"></legend>
             <label class="field"><span data-i18n="accountMode"></span>
               <select id="pf-account-mode">
-                <option value="inherit" data-i18n="acctInherit"></option>
                 <option value="off" data-i18n="accountOff"></option>
                 <option value="browser" data-i18n="accountBrowserOpt"></option>
                 <option value="file" data-i18n="accountFileOpt"></option>
@@ -157,9 +143,33 @@
               <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
             </div>
           </fieldset>
+          <fieldset class="card pf-account">
+            <legend data-i18n="routeForPlatform"></legend>
+            <label class="field"><span data-i18n="routeMode"></span>
+              <select id="pf-route-mode">
+                <option value="auto" data-i18n="routeOptAuto"></option>
+                <option value="direct" data-i18n="routeOptDirect"></option>
+                <option value="tunnel" data-i18n="routeOptTunnel"></option>
+              </select>
+            </label>
+          </fieldset>
           <div class="status-line" id="pf-status" hidden></div>
           <div class="kind-line" id="pf-kind" hidden></div>
           <div id="pf-listing" class="pf-listing"></div>
+          <div id="pf-search-section" hidden>
+            <h3 class="section-h" data-i18n="searchTitle"></h3>
+            <div class="search-row">
+              <input type="text" id="search-input" class="url-input" spellcheck="false" />
+              <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
+            </div>
+            <p class="page-sub" id="search-status" data-i18n="searchHint"></p>
+            <div class="cards" id="search-results"></div>
+            <div id="explore-wrap">
+              <h3 class="section-h" data-i18n="exploreTitle"></h3>
+              <p class="page-sub" data-i18n="exploreSub"></p>
+              <div class="platform-grid" id="explore-grid"></div>
+            </div>
+          </div>
         </section>
 
         <!-- ======== SITE ======== -->
@@ -253,10 +263,11 @@
                 <span class="dir-inline"><span class="dir-path" id="s-dir-path">…</span>
                 <button class="btn btn-small" id="s-dir-pick" data-i18n="change"></button></span>
               </label>
-              <label class="field check-field"><span data-i18n="clipWatch"></span>
+              <div class="field">
+                <span data-i18n="clipWatch"></span>
                 <input type="checkbox" id="s-clipwatch" />
-              </label>
-              <p class="note" data-i18n="clipWatchHint"></p>
+                <p class="note" data-i18n="clipWatchHint"></p>
+              </div>
             </fieldset>
 
             <fieldset class="card">
@@ -310,31 +321,6 @@
             </fieldset>
 
             <fieldset class="card">
-              <legend data-i18n="secAccount"></legend>
-              <label class="field"><span data-i18n="accountMode"></span>
-                <select id="s-account-mode">
-                  <option value="off" data-i18n="accountOff"></option>
-                  <option value="browser" data-i18n="accountBrowserOpt"></option>
-                  <option value="file" data-i18n="accountFileOpt"></option>
-                </select>
-              </label>
-              <label class="field" id="s-account-browser-row" hidden><span data-i18n="accountBrowserOpt"></span>
-                <select id="s-account-browser">
-                  <option value="chrome">Chrome</option>
-                  <option value="edge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
-                </select>
-              </label>
-              <div class="field" id="s-account-file-row" hidden><span data-i18n="accountFileOpt"></span>
-                <span class="dir-inline"><span class="dir-path" id="s-cookies-path"></span>
-                <button class="btn btn-small" id="s-cookies-pick" data-i18n="accountFilePick"></button></span>
-                <p class="note" data-i18n="accountFileHint"></p>
-              </div>
-              <p class="note" data-i18n="accountNote"></p>
-            </fieldset>
-
-            <fieldset class="card">
               <legend data-i18n="secAdvanced"></legend>
               <div class="kv"><span data-i18n="appVersion"></span><b class="mono" id="v-app">…</b></div>
               <div class="kv"><span data-i18n="ytDlpVersion"></span><b class="mono" id="v-ytdlp">…</b></div>
@@ -385,6 +371,7 @@
   <script src="../src/providers.js"></script>
   <script src="../src/queue.js"></script>
   <script src="../src/accounts.js"></script>
+  <script src="../src/routes.js"></script>
   <script src="../src/files.js"></script>
   <script src="app.js"></script>
 </body>

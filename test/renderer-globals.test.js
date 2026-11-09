@@ -23,7 +23,7 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   const ctx = { window: {}, console };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
-  for (const f of ['providers.js', 'queue.js', 'accounts.js', 'files.js']) {
+  for (const f of ['providers.js', 'queue.js', 'accounts.js', 'files.js', 'routes.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     vm.runInContext(src, ctx, { filename: f });
   }
@@ -37,4 +37,8 @@ test('renderer scripts: providers + queue globals coexist in one scope', () => {
   assert.equal(typeof ctx.window.KamanAccounts.resolveForUrl, 'function');
   assert.ok(ctx.window.KamanFiles, 'window.KamanFiles missing');
   assert.equal(typeof ctx.window.KamanFiles.classifyFileUrl, 'function');
+  // v4.1: the per-platform route policy module shares the scope too.
+  assert.ok(ctx.window.KamanRoutes, 'window.KamanRoutes missing');
+  assert.equal(typeof ctx.window.KamanRoutes.policyOf, 'function');
+  assert.equal(typeof ctx.window.KamanRoutes.routeArg, 'function');
 });

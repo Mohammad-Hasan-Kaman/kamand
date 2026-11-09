@@ -3,8 +3,9 @@
  * KamanTube v3 - CDP smoke test.
  * Launch the app with --remote-debugging-port=9222 first, then:
  *   node scripts/v3-smoke.js [outDir]
- * Checks: preload bridge, pages + routing (11 panels since v4.0: the
- * Platforms overview page is gone, platforms are sidebar entries),
+ * Checks: preload bridge, pages + routing (10 panels since v4.1: the
+ * Search page is gone too - YouTube search lives inside the YouTube
+ * platform page, and the five platforms are large tiles on Home),
  * theme switch (dark/light/system), live language switch fa/en/de
  * with dir flip, tunnel + version IPC. Captures one screenshot per
  * state into outDir.
@@ -56,13 +57,15 @@ async function main() {
   check('preload bridge (window.kaman)', await ev('!!window.kaman'));
   check('providers registry', await ev('!!window.KamanProviders && window.KamanProviders.detect("https://www.tiktok.com/@x/video/1")==="tiktok"'));
   check('queue registry (v3.1 regression)', await ev('!!window.KamanQueue && typeof window.KamanQueue.takeNext==="function"'));
-  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===11'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===10'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
   check('v3.3: new/playlists pages are gone', await ev('!document.querySelector("[data-page-panel=new]") && !document.querySelector("[data-page-panel=playlists]") && !document.querySelector("[data-page=new]") && !document.querySelector("[data-page=playlists]")'));
   check('v4: platforms overview page/nav gone', await ev('!document.querySelector("[data-page-panel=platforms]") && !document.querySelector("[data-page=platforms]")'));
-  check('v4: five platforms are sidebar entries', await ev('document.querySelectorAll("#nav-platforms .nav-platform").length===5'));
+  check('v4.1: no sidebar search entry or platforms group', await ev('!document.querySelector("[data-page=search]") && !document.querySelector("[data-page-panel=search]") && !document.querySelector("#nav-platforms")'));
+  check('v4.1: five popular-platform tiles on Home', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===5'));
+  check('v4.1: popular tiles carry real-logo favicons', await ev('[...document.querySelectorAll("#home-platforms .pop-tile")].every(b=>!!b.querySelector(".site-favicon"))'));
   check('v4: theme buttons are SVG icons', await ev('document.querySelectorAll("#theme-seg .seg-btn svg").length===3'));
 
-  for (const p of ['search', 'queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
+  for (const p of ['queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
     const ok = await ev(`(function(){document.querySelector('[data-page="${p}"]').click();return document.querySelector('[data-page-panel="${p}"]').classList.contains('active');})()`);
     check('route -> ' + p, ok === true);
     await sleep(120);
@@ -110,32 +113,39 @@ async function main() {
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
 
-  // feature chips live on each platform's own page head (v4) and on
-  // the explore cards of the Search page
-  await ev(`document.querySelector('#nav-platforms .nav-platform[data-platform-id="youtube"]').click()`);
+  // feature chips live on each platform's own page head (v4); the
+  // YouTube page also hosts the search section + explore cards (v4.1)
+  await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="youtube"]').click()`);
   await sleep(500);
-  check('platform page opens from the sidebar', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
+  check('platform page opens from the Home tile', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
   check('feature chips on the platform page', await ev('document.querySelectorAll("#pf-head .chip").length>3'));
   check('v4: per-platform account card', await ev('!!document.querySelector("#pf-account-mode") && !!document.querySelector("#pf-cookies-pick")'));
+  check('v4.1: account modes are off/browser/file (no inherit)', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="off,browser,file"'));
+  check('v4.1: per-platform connection card', await ev('!!document.querySelector("#pf-route-mode")'));
+  check('v4.1: YouTube page contains the search section', await ev('!document.querySelector("#pf-search-section").hidden && !!document.querySelector("#search-input")'));
+  check('explore grid rendered', await ev('document.querySelectorAll("#explore-grid .platform-card").length===5'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
-  await ev(`document.querySelector('[data-page="search"]').click()`);
-  await sleep(200);
-  check('explore grid rendered', await ev('document.querySelectorAll("#explore-grid .platform-card").length===5'));
 
-  // settings: account card exists; the v3.1 always-on adult filter has
-  // NO settings UI (no toggle, no domain list) and main refuses the site
+  // settings: NO account card since v4.1 (accounts live on platform
+  // pages only); the v3.1 always-on adult filter has NO settings UI
+  // (no toggle, no domain list) and main refuses the site
   await ev(`document.querySelector('[data-page="settings"]').click()`);
   await sleep(400);
-  check('account mode select', await ev('!!document.querySelector("#s-account-mode")'));
+  check('v4.1: settings has no account card', await ev('!document.querySelector("#s-account-mode") && !document.querySelector("#s-cookies-pick")'));
+  check('v4.1: settings rows use the aligned grid', await ev('getComputedStyle(document.querySelector("fieldset.card .field")).display==="grid"'));
   check('adult block settings removed', await ev('!document.querySelector("#s-blockadult") && !document.querySelector("#s-blocked")'));
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));
 
-  // v4: a sidebar platform entry opens that platform's own section
-  await ev(`document.querySelector('#nav-platforms .nav-platform[data-platform-id="tiktok"]').click()`);
+  // v4.1: a Home platform tile opens that platform's own section, and
+  // the search section stays hidden off the YouTube page
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
+  await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="tiktok"]').click()`);
   await sleep(400);
   check('platform section opens', await ev('!!document.querySelector("[data-page-panel=platform].active") && !!document.querySelector("#pf-url")'));
+  check('v4.1: search section hidden on non-YouTube pages', await ev('document.querySelector("#pf-search-section").hidden===true'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
@@ -157,6 +167,21 @@ async function main() {
   // faviconImg markup unit test.)
   check('v4: favicon imgs sit on a chain step (own favicon or DDG)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon'); if(!i) return true; const s=i.getAttribute('src')||''; return s.endsWith('/favicon.ico') || s.startsWith('https://icons.duckduckgo.com/ip3/');})`));
   check('v4.0.1: pending favicons invisible (no broken glyph)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-favicon')].every(i=>i.classList.contains('fav-ok')||getComputedStyle(i).opacity==='0')`));
+  check('v4.1: a loaded favicon hides the tile letters', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon.fav-ok'); if(!i) return true; const l=b.querySelector('.site-letters'); return !l || getComputedStyle(l).visibility==='hidden';})`));
+  // v4.1: ONE home input - the separate sites-filter box is gone;
+  // plain text filters the grid, a URL leaves the grid alone.
+  check('v4.1: no second sites-filter input', await ev('!document.querySelector("#home-sites-filter")'));
+  const tilesAll = await ev('document.querySelectorAll("#home-sites-grid .site-tile").length');
+  await ev(`(function(){const i=document.querySelector('#home-url'); i.value='younow'; i.dispatchEvent(new Event('input'));})()`);
+  await sleep(600);
+  const tilesFiltered = await ev('document.querySelectorAll("#home-sites-grid .site-tile").length');
+  check('v4.1: typing a name in the home input filters the grid', tilesFiltered > 0 && tilesFiltered < tilesAll, tilesAll + ' -> ' + tilesFiltered);
+  await ev(`(function(){const i=document.querySelector('#home-url'); i.value='https://www.youtube.com/watch?v=dQw4w9WgXcQ'; i.dispatchEvent(new Event('input'));})()`);
+  await sleep(300);
+  check('v4.1: URL text leaves the grid untouched', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length') === tilesFiltered);
+  check('v4.1: URL text shows the platform tag', await ev('!document.querySelector("#home-platform").hidden'));
+  await ev(`(function(){const i=document.querySelector('#home-url'); i.value=''; i.dispatchEvent(new Event('input'));})()`);
+  await sleep(600);
   check('v4: no Recent section on Home, history button instead', await ev('!document.querySelector("#home-recent-wrap") && !!document.querySelector("#home-history-btn")'));
   await ev(`document.querySelector('#home-history-btn').click()`);
   await sleep(300);

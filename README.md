@@ -17,7 +17,7 @@ per country.
 
 ```text
 Platforms   YouTube · Pinterest · Instagram · TikTok · X · any yt-dlp site
-Interface   11 sections · 7 languages · dark / light / system themes
+Interface   10 sections · 7 languages · dark / light / system themes
 Releases    Windows installer only (KamanTube-Setup-<version>.exe)
 License     MIT (third-party components keep their own licenses)
 ```
@@ -45,9 +45,10 @@ License     MIT (third-party components keep their own licenses)
   own page: load a whole listing, review the entries, cap the quality
   if you like, and queue all of them or just a selection.
 - **In-app YouTube search** — search without leaving the app (20 results,
-  videos and playlists). The other platforms offer no public search for the
-  download core to read, so the Search page opens each platform's own
-  section instead of pretending otherwise.
+  videos and playlists), inside the YouTube platform page. The other
+  platforms offer no public search for the download core to read, so
+  their pages carry a link box and a listing loader instead of
+  pretending otherwise.
 - **A detail page for every result** — clicking a search result opens that
   content's own page: preview, the real qualities the site offers (the
   "best" option names its actual resolution) and the download options.
@@ -66,16 +67,19 @@ License     MIT (third-party components keep their own licenses)
   into the downloads folder and the library, no quality picker.
 - **Clipboard link catcher** — optional and off by default: copy a link
   anywhere and the app offers to fetch it, with a button in a toast.
-- **A section per platform, and every supported site** — each platform
-  has its own sidebar entry and page (its link box, its search where
-  the platform has one, its listing loader and its own account card),
-  and the home page is the directory of everything the engine can
-  download from:
+- **A section per platform, and every supported site** — the five
+  platforms sit on the home page as large tiles with their real logos,
+  in a "Popular platforms" strip above the directory; each tile opens
+  that platform's own page (its link box, its search where the
+  platform has one, its listing loader, its own account card and its
+  own connection setting). The rest of the home page is the directory
+  of everything the engine can download from:
   the main sites behind yt-dlp's 1,700+ extractors — variant entries
   folded into their main site, broken and adult entries excluded — as
-  a searchable grid of tiles with the sites' real icons, read live
-  from yt-dlp itself rather than copied from a marketing page. Each
-  tile opens that site's own page.
+  a grid of tiles with the sites' real icons, read live from yt-dlp
+  itself rather than copied from a marketing page, and filtered from
+  the same home input that takes links. Each tile opens that site's
+  own page.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app, with each file's thumbnail, and convert a
   downloaded video to an animated GIF where it sits.
@@ -117,7 +121,15 @@ configure anything:
    direct. Extraction tries the preferred route first and falls back to
    the other; a download that fails with a geo-block error is retried
    once on the direct route.
-5. The **WARP identity is created automatically** by Aether on first run,
+5. **Per-platform route policy:** every platform page has a Connection
+   card — Automatic (the behaviour above), Direct (never the tunnel)
+   or Always via tunnel. Aparat defaults to Direct: it is an Iranian
+   service, so the tunnel is a detour for it. A platform pinned to the
+   tunnel never takes the geo-block direct retry. When a platform's
+   route is Direct but a system proxy/VPN is on, the page says so in a
+   quiet inline notice — your own proxy would carry the traffic
+   instead, and turning it off is faster.
+6. The **WARP identity is created automatically** by Aether on first run,
    kept in the app data folder, and reused while it works. A fresh
    identity is registered only when the stored one is refused. The last
    working protocol/endpoint recipe is cached for a quick reconnect, the
@@ -127,16 +139,20 @@ configure anything:
 ## Account access (optional, off by default)
 
 Some sites — Instagram most often, YouTube under bot checks — refuse
-anonymous extraction. KamanTube's answer is deliberately narrow. The
-global default lives in Settings → Account, and **each platform page
-carries its own account card** that can override it for that platform
-only (the default there is "inherit the global setting"):
+anonymous extraction. KamanTube's answer is deliberately narrow, and it
+lives entirely on each platform's own page — there is no global account
+setting. **Each platform page carries its own account card**, because
+the right choice differs per site:
 
-- **Off** (default): only public content, no session is ever read.
+- **Off** (default everywhere): only public content, no session is
+  ever read.
 - **Browser session:** yt-dlp reads the signed-in session from *your own*
   browser at download time.
 - **cookies.txt file:** you point the app at a cookies file you exported
   yourself; the app stores only the file path, never the contents.
+
+Sites outside the five platforms (the directory) get no account access
+at all.
 
 The app **never asks for, stores, or logs a password or cookie values**,
 and every download preview lets you drop the account for that one download.

@@ -229,6 +229,36 @@ ipcMain.handle('tunnel:get', async () => ({
 }));
 ipcMain.handle('tunnel:recheck', async () => { await tunnel.ensure(); return null; });
 
+// System proxy / VPN detection (v4.1): the platform pages with a
+// 'direct' route policy warn (inline, once per session) when the
+// OS-level proxy would carry their traffic instead. resolveProxy
+// must NOT run on the default session - applySessionProxy points
+// that one at the app's own tunnel, which would flag the app itself.
+// A dedicated probe partition is never reconfigured, so it stays in
+// 'system' proxy mode and reports the OS setting (VPN clients
+// included). If partitioning is unavailable, fall back to the
+// default session and strip the app's own tunnel address.
+let probeSession = null;
+ipcMain.handle('net:systemProxy', async (_e, url) => {
+  const target = typeof url === 'string' && /^https?:\/\//.test(url) ? url : 'https://www.youtube.com/';
+  try {
+    if (!probeSession && session && typeof session.fromPartition === 'function') {
+      probeSession = session.fromPartition('kaman-probe');
+    }
+    if (probeSession) return await probeSession.resolveProxy(target);
+  } catch (_) { /* fall through to the default session */ }
+  try {
+    const raw = await session.defaultSession.resolveProxy(target);
+    if (tunnel && tunnel.usingTunnel && tunnel.port) {
+      const own = `127.0.0.1:${tunnel.port}`;
+      const parts = String(raw).split(';').map((s) => s.trim())
+        .filter((s) => s && !s.includes(own));
+      return parts.length ? parts.join('; ') : 'DIRECT';
+    }
+    return raw;
+  } catch (_) { return ''; }
+});
+
 // yt-dlp operations
 // Per-site routing (mission section 7.3): the best route depends on the
 // destination, not just the country. YouTube from Iran needs the tunnel

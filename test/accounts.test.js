@@ -1,8 +1,10 @@
 'use strict';
 /**
  * Unit tests for src/accounts.js - per-platform account access
- * resolution (v4): a platform override wins, 'inherit' and missing
- * entries fall back to the global Settings default.
+ * resolution (v4.1): account access lives entirely on each platform
+ * page. There is no global default and no 'inherit' mode; every
+ * platform defaults to 'off', and directory ('web') sites get no
+ * account options at all.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,63 +12,65 @@ const assert = require('node:assert/strict');
 const A = require('../src/accounts');
 const { detect } = require('../src/providers');
 
-const GLOBAL_BROWSER = { accountMode: 'browser', accountBrowser: 'chrome', cookiesFile: '' };
-const GLOBAL_FILE = { accountMode: 'file', accountBrowser: 'chrome', cookiesFile: 'C:/me/cookies.txt' };
-const GLOBAL_OFF = { accountMode: 'off', accountBrowser: 'chrome', cookiesFile: '' };
-
-test('global default: browser, file and off map to engine opts', () => {
-  assert.deepEqual(A.globalOpts(GLOBAL_BROWSER), { cookiesBrowser: 'chrome' });
-  assert.deepEqual(A.globalOpts(GLOBAL_FILE), { cookiesFile: 'C:/me/cookies.txt' });
-  assert.equal(A.globalOpts(GLOBAL_OFF), null);
-  assert.equal(A.globalOpts({ accountMode: 'browser', accountBrowser: '' }), null);
-  assert.equal(A.globalOpts(null), null);
+test('modes are exactly off/browser/file (no inherit)', () => {
+  assert.deepEqual(A.MODES, ['off', 'browser', 'file']);
 });
 
-test('no platform entry -> inherit the global default', () => {
-  assert.deepEqual(A.resolveForPlatform(null, GLOBAL_BROWSER, 'youtube'), { cookiesBrowser: 'chrome' });
-  assert.deepEqual(A.resolveForPlatform({}, GLOBAL_FILE, 'tiktok'), { cookiesFile: 'C:/me/cookies.txt' });
-  assert.equal(A.resolveForPlatform(undefined, GLOBAL_OFF, 'x'), null);
+test('no entry -> off (null) for every platform', () => {
+  assert.equal(A.resolveForPlatform(null, 'youtube'), null);
+  assert.equal(A.resolveForPlatform({}, 'instagram'), null);
+  assert.equal(A.resolveForPlatform(undefined, 'x'), null);
 });
 
-test("explicit 'inherit' entry -> global default", () => {
-  const map = { instagram: { mode: 'inherit', browser: 'edge', cookiesFile: '' } };
-  assert.deepEqual(A.resolveForPlatform(map, GLOBAL_BROWSER, 'instagram'), { cookiesBrowser: 'chrome' });
+test("platform 'off' -> null even with stored values", () => {
+  const map = { instagram: { mode: 'off', browser: 'chrome', cookiesFile: 'C:/c.txt' } };
+  assert.equal(A.resolveForPlatform(map, 'instagram'), null);
 });
 
-test("platform 'off' beats a global browser default", () => {
-  const map = { instagram: { mode: 'off', browser: '', cookiesFile: '' } };
-  assert.equal(A.resolveForPlatform(map, GLOBAL_BROWSER, 'instagram'), null);
-});
-
-test('platform browser/file overrides use their own values', () => {
+test('platform browser/file entries resolve to their own values', () => {
   const map = {
     youtube: { mode: 'browser', browser: 'firefox', cookiesFile: '' },
     tiktok: { mode: 'file', browser: '', cookiesFile: 'D:/tk.txt' },
   };
-  assert.deepEqual(A.resolveForPlatform(map, GLOBAL_OFF, 'youtube'), { cookiesBrowser: 'firefox' });
-  assert.deepEqual(A.resolveForPlatform(map, GLOBAL_OFF, 'tiktok'), { cookiesFile: 'D:/tk.txt' });
-  // untouched platforms still inherit (here: off)
-  assert.equal(A.resolveForPlatform(map, GLOBAL_OFF, 'x'), null);
+  assert.deepEqual(A.resolveForPlatform(map, 'youtube'), { cookiesBrowser: 'firefox' });
+  assert.deepEqual(A.resolveForPlatform(map, 'tiktok'), { cookiesFile: 'D:/tk.txt' });
+  // a platform without an entry stays off - nothing leaks across
+  assert.equal(A.resolveForPlatform(map, 'x'), null);
 });
 
-test('override without its value falls back to the global default', () => {
-  const map = { youtube: { mode: 'browser', browser: '', cookiesFile: '' } };
-  assert.deepEqual(A.resolveForPlatform(map, GLOBAL_FILE, 'youtube'),
-    { cookiesFile: 'C:/me/cookies.txt' });
+test('browser/file entry missing its value resolves to off (no fallback)', () => {
+  assert.equal(A.resolveForPlatform({ youtube: { mode: 'browser', browser: '' } }, 'youtube'), null);
+  assert.equal(A.resolveForPlatform({ youtube: { mode: 'file', cookiesFile: '' } }, 'youtube'), null);
+});
+
+test("migration: a stored v4.0 'inherit' entry resolves to off", () => {
+  const map = { youtube: { mode: 'inherit', browser: 'chrome', cookiesFile: '' } };
+  assert.equal(A.resolveForPlatform(map, 'youtube'), null);
+  assert.equal(A.modeOf(map, 'youtube'), 'off');
 });
 
 test('resolveForUrl detects the platform from the URL', () => {
-  const map = { instagram: { mode: 'off', browser: '', cookiesFile: '' } };
-  assert.equal(A.resolveForUrl(map, GLOBAL_BROWSER, 'https://www.instagram.com/reel/ABC/', detect), null);
-  assert.deepEqual(A.resolveForUrl(map, GLOBAL_BROWSER, 'https://www.youtube.com/watch?v=1', detect),
-    { cookiesBrowser: 'chrome' });
-  // unknown site -> the 'web' pseudo-platform, no entry -> global
-  assert.deepEqual(A.resolveForUrl(map, GLOBAL_BROWSER, 'https://vimeo.com/1', detect),
-    { cookiesBrowser: 'chrome' });
+  const map = {
+    instagram: { mode: 'browser', browser: 'edge', cookiesFile: '' },
+    youtube: { mode: 'off', browser: '', cookiesFile: '' },
+  };
+  assert.deepEqual(A.resolveForUrl(map, 'https://www.instagram.com/reel/ABC/', detect),
+    { cookiesBrowser: 'edge' });
+  assert.equal(A.resolveForUrl(map, 'https://www.youtube.com/watch?v=1', detect), null);
 });
 
-test('modeOf normalises stored values', () => {
-  assert.equal(A.modeOf(null, 'youtube'), 'inherit');
+test("resolveForUrl: directory ('web') sites get NO account options", () => {
+  // Even a (hypothetical) 'web' entry must not apply: only real
+  // platform pages carry account access.
+  const map = { web: { mode: 'browser', browser: 'chrome', cookiesFile: '' } };
+  assert.equal(A.resolveForUrl(map, 'https://vimeo.com/123', detect), null);
+  assert.equal(A.resolveForUrl(map, 'not a url', detect), null);
+  assert.equal(A.resolveForUrl(map, '', detect), null);
+});
+
+test('modeOf normalises stored values, default off', () => {
+  assert.equal(A.modeOf(null, 'youtube'), 'off');
   assert.equal(A.modeOf({ youtube: { mode: 'file' } }, 'youtube'), 'file');
-  assert.equal(A.modeOf({ youtube: { mode: 'bogus' } }, 'youtube'), 'inherit');
+  assert.equal(A.modeOf({ youtube: { mode: 'browser' } }, 'youtube'), 'browser');
+  assert.equal(A.modeOf({ youtube: { mode: 'bogus' } }, 'youtube'), 'off');
 });
