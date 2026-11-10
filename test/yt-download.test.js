@@ -30,7 +30,7 @@ const JOB = {
 
 test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
-  const fnAt = src.indexOf('_downloadFile(job, proxy)');
+  const fnAt = src.indexOf('_downloadFile(job, proxy) {');
   assert.notEqual(fnAt, -1);
   const body = src.slice(fnAt, fnAt + 7000);
   const socksAt = body.indexOf("if (proxy && /^socks/i.test(proxy))");
