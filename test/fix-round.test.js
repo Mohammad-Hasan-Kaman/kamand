@@ -89,7 +89,7 @@ test('F4: terminalErrorText maps Play failures to the localized notes', () => {
   assert.ok(body.indexOf('T.playIntegrity', integrityAt) > integrityAt,
     'a digest mismatch must return T.playIntegrity');
   assert.match(body, /j\.platform === 'play'/, 'the Play platform must scope the route mapping');
-  assert.match(body, /aria2c exited\|curl download failed\|HTTP 403/, 'the transport-failure shapes must be matched');
+  assert.match(body, /aria2c exited\|curl download failed\|curl: \\\(\|HTTP 403/, 'the transport-failure shapes must be matched');
   const playAt = body.indexOf("j.platform === 'play'");
   assert.ok(body.indexOf('T.playRouteHint', playAt) > playAt,
     'a Play transport failure must return T.playRouteHint');

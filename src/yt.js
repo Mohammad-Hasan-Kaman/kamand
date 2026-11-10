@@ -908,6 +908,11 @@ class YtdlpService extends EventEmitter {
       }
       const args = [
         '-sS', '-L', '--fail', '--retry', '2', '--retry-delay', '3',
+        // Schannel revocation checks hard-fail when the revocation
+        // server is unreachable (this network, through a tunnel):
+        // soft-fail them - chain validation stays on, a positively
+        // revoked certificate still fails.
+        '--ssl-revoke-best-effort',
         '--proxy', String(proxy).replace(/^socks5:\/\//i, 'socks5h://'),
         ...headerArgs,
         '-o', part, '--', job.url,

@@ -222,7 +222,10 @@ function curlArgsFor(req, proxy, bodyFile) {
   // turned working-but-slow answers into transport failures).
   // The session is cached for 50 minutes, so the patience is paid
   // at most once an hour.
-  const args = ['-sS', '-i', '--max-time', '150'];
+  // --ssl-revoke-best-effort: see src/yt.js - Schannel revocation
+  // checks hard-fail (CRYPT_E_REVOCATION_OFFLINE) when the
+  // revocation server cannot be reached from this network.
+  const args = ['-sS', '-i', '--max-time', '150', '--ssl-revoke-best-effort'];
   if (proxy) args.push('--proxy', String(proxy));
   if (req.method && req.method !== 'GET') args.push('-X', String(req.method));
   const headers = req.headers || {};
