@@ -49,6 +49,24 @@ test('favicon chain + reveal are wired as capture-phase document listeners', () 
   assert.match(appJs, /img\.remove\(\)/, 'error listener must end by removing the img (letter tile remains)');
 });
 
+/* v4.3: the bundled harvest icon leads the chain. A tile whose
+ * domain is in the packaging-time manifest renders the local file
+ * first (data-stage="bundled"); a failure there steps INTO the
+ * live chain instead of ending it. Directory entries that are main
+ * platforms reuse their bundled platform logo. */
+test('favicon chain: bundled icon first, live chain as its fallback (v4.3)', () => {
+  const fn = faviconFn();
+  assert.match(fn, /siteIconManifest\[domain\]/, 'faviconImg must consult the bundled manifest');
+  assert.match(fn, /data-stage="bundled"/, 'bundled imgs must carry the bundled stage');
+  assert.match(fn, /src="assets\/site-icons\/\$\{esc\(bundled\)\}"/, 'bundled imgs must point at the local file');
+  assert.match(fn, /SITE_PLATFORM_LOGOS/, 'main platforms in the directory must reuse their bundled logo');
+  assert.match(appJs, /img\.dataset\.stage === 'bundled'/,
+    'the error listener must step a failed bundled icon into the live chain');
+  assert.match(appJs, /await K\.siteIcons\(\)/, 'the manifest must load through the IPC bridge');
+  assert.match(appJs, /await loadSiteIcons\(\);/,
+    'the directory must load the manifest before its first render');
+});
+
 test('row thumbs carry no inline onerror and start pending (v4.0.1 sibling fix)', () => {
   assert.doesNotMatch(appJs, /onerror="/, 'inline onerror is blocked by CSP - removal must be a JS listener');
   const templates = appJs.match(/class="row-thumb thumb-img thumb-pending"/g) || [];

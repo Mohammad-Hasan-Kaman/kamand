@@ -6,6 +6,7 @@
  */
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const https = require('https');
@@ -850,6 +851,28 @@ class YtdlpService extends EventEmitter {
    * tunnel cannot be - aria2c has no SOCKS support, so the transfer
    * then goes direct), else a plain node https stream.
    */
+  /**
+   * Verify a landed file against the digest its job carries
+   * (job.sha256 first, else job.sha1 - both base64url without
+   * padding, the form Google Play declares them in). Jobs without
+   * a digest pass trivially. A mismatch means the bytes are not
+   * what the source promised: the caller deletes the file and
+   * fails the job rather than hand over a corrupt download.
+   */
+  async _verifyDigest(filePath, job) {
+    const algo = job && job.sha256 ? 'sha256' : (job && job.sha1 ? 'sha1' : null);
+    if (!algo) return true;
+    const expected = String(job[algo]).replace(/=+$/, '');
+    const actual = await new Promise((resolve) => {
+      const h = crypto.createHash(algo);
+      const rs = fs.createReadStream(filePath);
+      rs.on('data', (c) => h.update(c));
+      rs.on('error', () => resolve(''));
+      rs.on('end', () => resolve(h.digest('base64url').replace(/=+$/, '')));
+    });
+    return !!actual && actual === expected;
+  }
+
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -866,11 +889,18 @@ class YtdlpService extends EventEmitter {
 
     const aria = this.aria2Path();
     if (aria) {
+      const headerArgs = [];
+      if (job.headers && typeof job.headers === 'object') {
+        for (const [k, v] of Object.entries(job.headers)) {
+          if (v) headerArgs.push('--header', `${k}: ${v}`);
+        }
+      }
       const args = [
         '--no-conf', '--console-log-level=warn', '--summary-interval=0',
         '--download-result=hide', '--file-allocation=none',
         '-x', '16', '-s', '16', '-k', '1M',
         '--allow-overwrite=true', '--auto-file-renaming=false',
+        ...headerArgs,
         ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--max-overall-download-limit', `${job.rateLimitKb}K`] : []),
         ...(proxy && /^https?:\/\//i.test(proxy) ? ['--all-proxy', proxy] : []),
         '--dir', outDir, '--out', name, '--', job.url,
@@ -895,10 +925,19 @@ class YtdlpService extends EventEmitter {
         this._jobs.delete(id);
         send({ type: 'error', message: `failed to start aria2c: ${(err && err.message) || err}` });
       });
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
         this._jobs.delete(id);
-        if (code === 0) send({ type: 'done', title: job.title, dir: outDir });
-        else send({ type: 'error', message: lastError || `aria2c exited with code ${code}` });
+        if (code !== 0) {
+          send({ type: 'error', message: lastError || `aria2c exited with code ${code}` });
+          return;
+        }
+        const landed = path.join(outDir, name);
+        if (await this._verifyDigest(landed, job)) {
+          send({ type: 'done', title: job.title, dir: outDir });
+        } else {
+          try { fs.rmSync(landed, { force: true }); } catch (_) { /* ignore */ }
+          send({ type: 'error', message: 'integrity check failed (digest mismatch)' });
+        }
       });
       return id;
     }
@@ -926,7 +965,11 @@ class YtdlpService extends EventEmitter {
     let total = 0;
     const get = (u, hops) => {
       if (hops > 5) { fail('too many redirects'); return; }
-      req = https.get(u, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }, (res) => {
+      const reqHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        ...((job.headers && typeof job.headers === 'object') ? job.headers : {}),
+      };
+      req = https.get(u, { headers: reqHeaders }, (res) => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           get(new URL(res.headers.location, u).toString(), hops + 1);
@@ -952,9 +995,14 @@ class YtdlpService extends EventEmitter {
         });
         res.pipe(ws);
         ws.on('finish', () => {
-          ws.close(() => {
+          ws.close(async () => {
             if (settled) return;
             try { fs.renameSync(part, dest); } catch (e) { fail(String(e && e.message || e)); return; }
+            if (!(await this._verifyDigest(dest, job))) {
+              try { fs.rmSync(dest, { force: true }); } catch (_) { /* ignore */ }
+              fail('integrity check failed (digest mismatch)');
+              return;
+            }
             settled = true;
             this._jobs.delete(id);
             send({ type: 'done', title: job.title, dir: outDir });

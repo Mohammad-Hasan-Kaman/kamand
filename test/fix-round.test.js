@@ -76,21 +76,25 @@ test('F3: homeFetch and the paste path share openBatch', () => {
     'homeFetch must delegate its multi-link branch to openBatch');
 });
 
-/* F4 - Play APK honesty: the APKPure mirror refuses every exit
- * this network offers (diagnosed live), so a transport-stage
- * failure of a mirror job must surface the localized mirror note
- * (apkMirrorUnreachable), not a bare engine error. The mapping is
- * the first branch of terminalErrorText, and the queue's terminal
- * error path must go through it. */
-test('F4: terminalErrorText maps mirror transport failures to the localized note', () => {
+/* F4 - Play file honesty (v4.3, replacing the v4.1 APKPure
+ * mapping): a digest mismatch is a plain integrity answer
+ * (playIntegrity), and a transport-stage failure of a Play job
+ * surfaces the localized connection note (playRouteHint), not a
+ * bare engine error. Both mappings lead terminalErrorText, and
+ * the queue's terminal error path goes through it. */
+test('F4: terminalErrorText maps Play failures to the localized notes', () => {
   const body = fnBody('function terminalErrorText(');
-  assert.match(body, /GP\.isApkMirrorUrl\(j\.url\)/, 'the mirror check must scope the mapping');
+  assert.match(body, /integrity check failed/, 'the digest-mismatch shape must be matched');
+  const integrityAt = body.indexOf('integrity check failed');
+  assert.ok(body.indexOf('T.playIntegrity', integrityAt) > integrityAt,
+    'a digest mismatch must return T.playIntegrity');
+  assert.match(body, /j\.platform === 'play'/, 'the Play platform must scope the route mapping');
   assert.match(body, /aria2c exited\|HTTP 403/, 'the transport-failure shapes must be matched');
-  const mirrorAt = body.indexOf('isApkMirrorUrl');
-  assert.ok(body.indexOf('T.apkMirrorUnreachable', mirrorAt) > mirrorAt,
-    'a mirror transport failure must return T.apkMirrorUnreachable');
-  assert.ok(body.indexOf('blocked-by-user-list') > mirrorAt,
-    'the mirror branch must win over the generic mappings');
+  const playAt = body.indexOf("j.platform === 'play'");
+  assert.ok(body.indexOf('T.playRouteHint', playAt) > playAt,
+    'a Play transport failure must return T.playRouteHint');
+  assert.ok(body.indexOf('blocked-by-user-list') > playAt,
+    'the Play branches must win over the generic mappings');
   assert.match(appJs, /j\.error = terminalErrorText\(j, String\(e\.message \|\| ''\)\);/,
     'the queue terminal-error path must use terminalErrorText');
 });

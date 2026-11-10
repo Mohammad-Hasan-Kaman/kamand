@@ -197,7 +197,7 @@ K.onTunnelStatus((s) => {
 /**
  * A job: { id, url, title, platform, thumb, kind, formatId, formatLabel,
  * subLang, subLangs, subAutoLangs, subsMode, thumbMode, outDir, playlistId,
- * priority, seq,
+ * headers, sha256, sha1, priority, seq,
  * status, pct, downloadedKb, totalKb, speedKb, eta, error }
  * status: queued | downloading | merging | paused | done | failed | canceled
  * priority/seq drive start order (src/queue.js): highest priority first,
@@ -280,6 +280,8 @@ function enqueue(input) {
     seq: ++insertSeq,
     outDir: input.outDir || downloadsDir,
     fileName: input.fileName || '',
+    headers: input.headers && typeof input.headers === 'object' ? input.headers : null,
+    sha256: input.sha256 || '', sha1: input.sha1 || '',
     retryCount: 0, retryAt: 0, userCanceled: false,
     playlistId: input.playlistId || null,
     status: 'queued', pct: 0, downloadedKb: 0, totalKb: 0, speedKb: 0, eta: '', error: '',
@@ -399,6 +401,9 @@ async function pump() {
             cookiesFile: j.cookiesFile || undefined,
             outDir: j.outDir || downloadsDir,
             fileName: j.fileName || undefined,
+            headers: j.headers || undefined,
+            sha256: j.sha256 || undefined,
+            sha1: j.sha1 || undefined,
           }, j.route);
         } catch (e) {
           j.status = 'failed';
@@ -426,19 +431,20 @@ function pushHistory(j) {
 /**
  * The user-facing text for a job's terminal failure. Known engine
  * codes map to their localized explanations; everything else is
- * the engine's own (truncated) wording. Play APK jobs get one
- * extra mapping: they download from the APKPure mirror, whose
- * Cloudflare refuses some exits outright (diagnosed live in the
- * v4.1 fix round: the direct route is filtered, and the tunnel
- * and system-proxy exits both get its 403 block page), so a
- * transport-stage failure there is reported as a mirror/route
- * problem - a bare "aria2c exited with code 1" would blame the
- * app for a route the mirror rejected.
+ * the engine's own (truncated) wording. Play file jobs get two
+ * extra mappings: a digest mismatch is said plainly (the file was
+ * not what Google Play declared, and it was removed), and a
+ * transport-stage failure is reported as a connection problem -
+ * a bare "aria2c exited with code 1" would blame the app for a
+ * route that failed.
  */
 function terminalErrorText(j, em) {
-  if (GP && GP.isApkMirrorUrl(j.url)
-    && /aria2c exited|HTTP 403|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
-    return T.apkMirrorUnreachable || em.slice(0, 240);
+  if (/integrity check failed/i.test(em)) {
+    return T.playIntegrity || em.slice(0, 240);
+  }
+  if (j && j.platform === 'play'
+    && /aria2c exited|HTTP 403|HTTP 404|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
+    return T.playRouteHint || em.slice(0, 240);
   }
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
   if (/Sign in to confirm|not a bot/i.test(em)) return T.botCheckHint || em.slice(0, 240);
@@ -1023,38 +1029,60 @@ function mountPlaylist(mount, info, sourceUrl) {
 }
 
 /**
- * Google Play app card (v4.1): name + icon from the store page's
- * public meta, and one honest action - the APK comes from APKPure's
- * mirror, latest version only, as a single merged APK. The note on
- * the card says exactly that (playApkNote), so nobody mistakes the
- * file for a Google-served one.
+ * Google Play app card (v4.3): everything on it comes from Google
+ * Play itself, through the protocol - the app's real name,
+ * developer, version and total size, and the download is the file
+ * set Play serves for the app (base APK + split APKs + OBB /
+ * asset packs when it has them). The note on the card says the
+ * files come straight from Google; when there are several, a
+ * second note says they belong together. A single-file app lands
+ * in the downloads folder as before; a multi-part app gets its
+ * own folder, like a playlist or an Instagram post.
  */
 function mountPlay(mount, info, sourceUrl) {
   mount.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.className = 'preview card';
+  const files = Array.isArray(info.files) ? info.files : [];
+  const multi = files.length > 1;
   wrap.innerHTML = `
     <div class="preview-main">
       <h3 class="preview-title bidi" dir="auto">${esc(info.title || info.pkg)}</h3>
       <div class="preview-meta">
         <span class="kind-badge">${esc(T.playBadge || '')}</span>
         <span class="mono" dir="ltr">${esc(info.pkg)}</span>
+        ${info.versionString ? `<span dir="ltr">${esc(info.versionString)}</span>` : ''}
+        ${info.totalSize ? `<span>${esc(fmtBytes(info.totalSize / 1024))}</span>` : ''}
+        ${multi ? `<span>${files.length} ${esc(T.playParts || '')}</span>` : ''}
       </div>
+      ${info.developer ? `<div class="preview-meta"><span class="bidi" dir="auto">${esc(info.developer)}</span></div>` : ''}
       ${info.icon ? `<img class="play-icon" src="${esc(info.icon)}" alt="">` : ''}
       <p class="page-sub">${esc(T.playApkNote || '')}</p>
+      ${multi ? `<p class="page-sub">${esc(T.playPartsNote || '')}</p>` : ''}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.downloadApk || '')}</span></button>
       </div>
     </div>`;
   mount.appendChild(wrap);
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    enqueue({
-      url: info.apkUrl, title: info.title || info.pkg, platform: 'web',
-      kind: 'file', formatId: 'file', formatLabel: 'APK',
-      fileName: info.apkName, thumb: info.icon || '',
-    });
-    toast(T.addedToQueue);
-    go('queue');
+    const folder = multi
+      ? downloadsDir.replace(/[\\/]+$/, '') + '\\'
+        + (FL.sanitizeFileName(`${info.title || info.pkg} [${info.pkg}]`) || info.pkg)
+      : '';
+    let n = 0;
+    for (const f of files) {
+      enqueue({
+        url: f.url, title: info.title || info.pkg, platform: 'play',
+        kind: 'file', formatId: 'file',
+        formatLabel: f.kind === 'obb' ? 'OBB' : 'APK',
+        fileName: f.name, thumb: info.icon || '',
+        ...(folder ? { outDir: folder } : {}),
+        headers: f.headers || null,
+        sha256: f.sha256 || '', sha1: f.sha1 || '',
+      });
+      n++;
+    }
+    if (n) { toast(T.addedToQueue); go('queue'); }
   });
 }
 
@@ -1498,9 +1526,25 @@ function siteLetters(name) {
   const clean = String(name || '?').replace(/[^a-z0-9]/gi, '');
   return (clean.slice(0, 2) || '?').toUpperCase();
 }
+/**
+ * Bundled site icons (v4.3): the packaging-time harvest
+ * (scripts/harvest-icons.js) stores one validated icon per
+ * directory domain under assets/site-icons/, and the main process
+ * serves its manifest through K.siteIcons(). faviconImg tries the
+ * bundled file first; the live chain only runs for domains the
+ * harvest could not cover (or if the bundle is absent entirely).
+ */
+let siteIconManifest = {};
+async function loadSiteIcons() {
+  try {
+    const m = await K.siteIcons();
+    if (m && m.icons) siteIconManifest = m.icons;
+  } catch (_) { /* no bundle: the live chain carries on */ }
+}
 async function loadHomeSites() {
   const grid = qs('#home-sites-grid');
   if (!grid || sitesCache) return;
+  await loadSiteIcons();
   try { sitesCache = P.cleanSiteList(await K.extractors()); } catch (_) { sitesCache = []; }
   const count = qs('#home-sites-count');
   if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
@@ -1515,12 +1559,19 @@ function siteDomain(name) {
   return n.replace(/[^a-z0-9]/g, '') + '.com';
 }
 /**
- * Favicon for a site tile, with a fallback chain (v4): the site's OWN
- * favicon.ico first - a real icon or a 404, never a placeholder. DDG's
- * ip3 service second (it answers some sites the direct file misses,
- * but for unknown domains it returns a fixed generic globe image,
- * byte-identical for every missing site - verified by download). If
- * both fail the img is removed and the letter tile remains.
+ * Icon for a site tile, with a fallback chain. v4.3 puts the
+ * BUNDLED icon first: the packaging-time harvest validated a real
+ * icon for most domains, so the tile needs no network at all.
+ * Directory entries that are one of the main platforms use their
+ * bundled platform logo instead (the same file as the platform
+ * strip). Only a domain the harvest missed runs the live chain
+ * from v4: the site's OWN favicon.ico (a real icon or a 404,
+ * never a placeholder), then DDG's ip3 service (it answers some
+ * sites the direct file misses, but for unknown domains it
+ * returns a fixed generic globe image, byte-identical for every
+ * missing site - verified by download). If every step fails the
+ * img is removed and the letter tile remains - the true last
+ * resort.
  * The img starts invisible (.fav-pending, opacity 0 in styles.css)
  * and only fades in on load - while the chain is still resolving,
  * the tile shows its letter mark, never a broken-image glyph.
@@ -1533,8 +1584,16 @@ function siteDomain(name) {
  * back to DDG or removing itself (found in v4.0.1 by inspecting a
  * loaded tile: complete with naturalWidth 128, still .fav-pending).
  */
+const SITE_PLATFORM_LOGOS = { youtube: 'youtube', instagram: 'instagram', tiktok: 'tiktok', pinterest: 'pinterest', twitter: 'x' };
 function faviconImg(name) {
-  const d = esc(siteDomain(name));
+  const plat = SITE_PLATFORM_LOGOS[String(name || '').trim().toLowerCase()];
+  if (plat) return platformLogoImg(plat);
+  const domain = siteDomain(name);
+  const d = esc(domain);
+  const bundled = siteIconManifest[domain];
+  if (bundled) {
+    return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" data-stage="bundled" src="assets/site-icons/${esc(bundled)}">`;
+  }
   return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" src="https://${d}/favicon.ico">`;
 }
 /**
@@ -1596,6 +1655,13 @@ document.addEventListener('error', (e) => {
   // drop the img and let the tile's letter mark show (v4.2).
   if (img.classList && img.classList.contains('platform-logo')) { img.remove(); return; }
   if (!img.classList || !img.classList.contains('site-favicon')) return;
+  // A bundled icon that somehow fails (missing file in a partial
+  // bundle) falls through to the live chain, it does not end it.
+  if (img.dataset.stage === 'bundled') {
+    img.dataset.stage = 'own';
+    img.src = `https://${img.dataset.domain}/favicon.ico`;
+    return;
+  }
   if (!img.dataset.ddg) {
     img.dataset.ddg = '1';
     img.src = `https://icons.duckduckgo.com/ip3/${img.dataset.domain}.ico`;
@@ -1835,6 +1901,10 @@ function friendlyError(raw, url) {
   const m = String(raw || '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
   if (/ig-account-needed/.test(m)) return T.igAccountNeeded || m;
+  if (/play-paid/.test(m)) return T.playPaid || m;
+  if (/play-not-found/.test(m)) return T.playNotFound || m;
+  if (/play-not-supported/.test(m)) return T.playNotSupported || m;
+  if (/play-service-down/.test(m)) return T.playServiceDown || m;
   if (/github-not-found/.test(m)) return T.ghNotFound || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
@@ -1884,7 +1954,7 @@ async function startFetch(raw, dest, from) {
     const tryInfo = async () => {
       try { return await K.info(url, route, opts); }
       catch (e) {
-        if (e && /ig-account-needed|github-not-found/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|github-not-found|play-paid|play-not-found|play-not-supported|play-service-down/.test(String(e.message || e))) throw e;
         return null;
       }
     };

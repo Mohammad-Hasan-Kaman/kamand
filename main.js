@@ -16,6 +16,7 @@ const providers = require('./src/providers');
 const media = require('./src/media');
 const streammatch = require('./src/streammatch');
 const gplay = require('./src/gplay');
+const playclient = require('./src/gplayapi');
 const ig = require('./src/ig');
 const weblogin = require('./src/weblogin');
 const github = require('./src/github');
@@ -358,14 +359,90 @@ async function streamMatchInfo(url, proxy, opts) {
   return info;
 }
 
-/**
- * Google Play app links: the card carries the app's name and icon
- * from the store page's public meta (when the page answers) and the
- * APKPure mirror route for the APK itself. The mirror's limits are
- * stated on the card (latest version only, one merged APK, not a
- * Google file) - see src/gplay.js.
+/* ------------------------------------------------ Google Play --------
+ * The Play protocol client (src/gplayapi.js) performs its calls
+ * through curl - the transport src/ig.js already uses for
+ * Instagram's api - because curl speaks the SOCKS tunnel natively
+ * and streams binary protobuf without encoding surprises. The
+ * proxy is bound per route attempt; when curl is missing entirely
+ * the session fetch is the fallback (it follows the app session's
+ * own proxy rules, like the other main-process fetches).
  */
-async function playInfo(url) {
+function playHttpViaCurl(req, proxy) {
+  return new Promise((resolve, reject) => {
+    execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
+      playclient.curlArgsFor(req, proxy),
+      {
+        windowsHide: true, timeout: 60000, maxBuffer: 32 * 1024 * 1024,
+        encoding: 'buffer', input: req.body || undefined,
+      },
+      (err, stdout) => {
+        if (err && err.code === 'ENOENT') { reject(err); return; }
+        const parsed = playclient.parseCurlBuffer(stdout || Buffer.alloc(0));
+        // A parsed answer counts only when it is whole: a route
+        // that drops mid-body leaves a truncated payload whose
+        // status line still parses, and acting on half a protobuf
+        // (or half a session) corrupts everything downstream.
+        const whole = parsed.status
+          && (!err || parsed.contentLength < 0
+            || parsed.body.length >= parsed.contentLength);
+        if (whole) { resolve(parsed); return; }
+        const e = new Error('play request failed (curl)');
+        e.transport = true;
+        reject(e);
+      });
+  });
+}
+
+async function playHttpViaFetch(req) {
+  try {
+    const res = await sessionFetch(req.url, {
+      method: req.method || 'GET',
+      headers: req.headers || {},
+      body: req.body || undefined,
+    });
+    return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+  } catch (_) {
+    const e = new Error('play request failed (fetch)');
+    e.transport = true;
+    throw e;
+  }
+}
+
+function playHttp(proxy) {
+  return (req) => playHttpViaCurl(req, proxy).catch((e) => {
+    if (e && e.code === 'ENOENT') return playHttpViaFetch(req);
+    throw e;
+  });
+}
+
+/**
+ * One Play client per route attempt; the anonymous session cache
+ * is shared across attempts through app state (a session is not
+ * bound to the route that minted it). The session belongs to
+ * Aurora's anonymous pool - no user credential is ever involved.
+ */
+function playClientFor(proxy) {
+  return playclient.createPlayClient({
+    http: playHttp(proxy),
+    cacheGet: () => state.get('playSessionV1', null),
+    cacheSet: (v) => state.set('playSessionV1', v),
+  });
+}
+
+/**
+ * Google Play app links (v4.3): the app speaks the Play protocol
+ * itself - an anonymous dispenser session, then details, purchase
+ * and delivery - so the card carries the app's real name,
+ * developer, version and total size, and the download is the very
+ * file set Google serves (base APK + split APKs + OBB / asset
+ * packs), each with the SHA-256 Play declares for it. The icon
+ * still comes from the store page's public meta, best effort.
+ * Protocol refusals surface as their stable codes (play-paid,
+ * play-not-found, ...) - the renderer's friendlyError owns the
+ * wording.
+ */
+async function playInfo(url, proxy) {
   const pkg = gplay.playPackageId(url);
   let meta = { title: '', icon: '' };
   try {
@@ -373,11 +450,33 @@ async function playInfo(url) {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
     });
     if (res.ok) meta = gplay.parseStoreMeta(await res.text());
-  } catch (_) { /* the card still works with the bare package name */ }
+  } catch (_) { /* the icon is decoration; the protocol carries the card */ }
+  const locales = gplay.deliveryLocales(state.get('language', 'fa'));
+  const attempts = proxy ? [withProxy(proxy)] : routeOrder();
+  let resolved = null;
+  for (const p of attempts) {
+    try {
+      resolved = await playClientFor(p).resolve(pkg, locales);
+      break;
+    } catch (e) {
+      if (e && e.code === 'play-transport') continue; // try the other route
+      throw new Error((e && e.code) || 'play-service-down');
+    }
+  }
+  if (!resolved) throw new Error('play-service-down');
+  const { details, delivery } = resolved;
+  const files = gplay.shapeFiles(pkg, details.versionCode, delivery);
+  const cookie = gplay.cookieHeader(delivery.cookies);
+  const headers = cookie ? { Cookie: cookie } : {};
   return {
-    type: 'play', pkg,
-    title: meta.title || pkg, icon: meta.icon || '',
-    url, apkUrl: gplay.apkUrlFor(pkg), apkName: gplay.apkFileName(pkg),
+    type: 'play', pkg, url,
+    title: details.title || meta.title || pkg,
+    developer: details.creator || '',
+    versionString: details.versionString || '',
+    versionCode: details.versionCode || 0,
+    icon: meta.icon || '',
+    files: files.map((f) => ({ ...f, headers })),
+    totalSize: files.reduce((a, f) => a + (f.size || 0), 0),
   };
 }
 
@@ -768,7 +867,7 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
-  if (gplay.isPlayUrl(url)) return playInfo(url);
+  if (gplay.isPlayUrl(url)) return playInfo(url, proxy);
   if (github.isReleaseUrl(url)) {
     const info = await githubInfo(url);
     if (info) return info;
@@ -826,6 +925,27 @@ ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
+
+// Bundled site icons (v4.3): scripts/harvest-icons.js collects a
+// real icon per directory site at packaging time into
+// renderer/assets/site-icons/ with a manifest.json keyed by
+// domain. The renderer reads it through this handler (the page is
+// served from file://, where fetch() of a sibling file is not
+// reliable) and tries the bundled file before any live fetch.
+// A missing bundle is not an error: the live chain carries on.
+let siteIconsCache = null;
+ipcMain.handle('icons:manifest', async () => {
+  if (siteIconsCache) return siteIconsCache;
+  try {
+    const raw = fs.readFileSync(
+      path.join(__dirname, 'renderer', 'assets', 'site-icons', 'manifest.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    siteIconsCache = { icons: (parsed && parsed.icons) || {} };
+  } catch (_) {
+    siteIconsCache = { icons: {} };
+  }
+  return siteIconsCache;
+});
 
 // Paths
 ipcMain.handle('paths:downloads', async () => {

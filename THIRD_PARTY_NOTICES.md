@@ -17,6 +17,21 @@ modified; the distributed executables are the official release binaries.
 
 ---
 
+## Aurora Store device profiles — whyorean/AuroraStore
+- **License:** GNU General Public License v3.0 (GPL-3.0)
+- **Repository:** https://github.com/whyorean/AuroraStore
+- **Used for:** the device-profile data in `src/playprofiles.js` - factual
+  device property sets (model, build fingerprint, locales, carriers) in the
+  shape Aurora Store's open-source auth dispenser expects. Only data values
+  are reproduced, no Aurora Store code. KamanTube's Google Play protocol
+  client (`src/gplayapi.js`) is an independent implementation; its wire
+  format was cross-checked against the published behaviour of gplaydl
+  (https://github.com/mitchfizz05/gplaydl). Play sessions are anonymous
+  accounts issued by Aurora's public dispenser; no user credentials are
+  involved.
+
+---
+
 ## Aether — CluvexStudio/Aether
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
 - **Repository:** https://github.com/CluvexStudio/Aether

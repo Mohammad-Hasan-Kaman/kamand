@@ -9,7 +9,9 @@
  * platform tiles with BUNDLED local logos, theme switch
  * (dark/light/system), live language switch fa/en/de with dir flip,
  * RTL input direction, the v4.2 history-thumb fallback chain, the
- * Instagram in-app login card, tunnel + version IPC. Captures one
+ * Instagram in-app login card, tunnel + version IPC. v4.3 adds:
+ * bundled site-icon samples across the directory grid (fav-ok end
+ * state) and a live Google Play protocol card check. Captures one
  * screenshot per state into outDir.
  */
 const fs = require('fs');
@@ -188,6 +190,21 @@ async function main() {
   check('v4.2: google play page opens', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
   check('v4.2: play page hides the account card', await ev('document.querySelector("#pf-account-card").hidden===true'));
   check('v4.2: play page keeps the connection card', await ev('!!document.querySelector("#pf-route-mode") && (document.querySelector("#pf-route-state").textContent||"").length>3'));
+  // v4.3: the Play page runs the real Google Play protocol - a
+  // store link renders the app's card from Play itself (its real
+  // name, version and size, with the download button). This is a
+  // live check, like the YouTube listing below: first use mints an
+  // anonymous session, so the poll is generous.
+  await ev(`(function(){document.querySelector('#pf-url').value='https://play.google.com/store/apps/details?id=com.whatsapp'; document.querySelector('#pf-fetch').click();})()`);
+  let playCard = null;
+  for (let i = 0; i < 60 && !playCard; i++) {
+    await sleep(1500);
+    playCard = await ev(`(function(){const t=document.querySelector('#detail-preview .preview-title'); const b=document.querySelector('#detail-preview [data-role="download"]'); if(!t||!b) return null; const m=document.querySelector('#detail-preview .preview-meta'); return {title:t.textContent, meta:m?m.textContent:''};})()`);
+  }
+  check('v4.3: play store link renders the real app card', !!playCard && playCard.title.length > 2, playCard ? playCard.title + ' | ' + playCard.meta : 'no card after 90s');
+  await shot('v43-play-card.png');
+  await ev(`document.querySelector('#detail-back').click()`);
+  await sleep(300);
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
@@ -266,7 +283,24 @@ async function main() {
   // invariant is that any surviving favicon img sits on a chain step.
   // (That the chain STARTS at the site itself is pinned by the
   // faviconImg markup unit test.)
-  check('v4: favicon imgs sit on a chain step (own favicon or DDG)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon'); if(!i) return true; const s=i.getAttribute('src')||''; return s.endsWith('/favicon.ico') || s.startsWith('https://icons.duckduckgo.com/ip3/');})`));
+  check('v4.3: favicon imgs sit on a chain step (bundled, own favicon or DDG)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon,.platform-logo'); if(!i) return true; const s=i.getAttribute('src')||''; return s.startsWith('assets/') || s.endsWith('/favicon.ico') || s.startsWith('https://icons.duckduckgo.com/ip3/');})`));
+  // v4.3: bundled site icons. Tiles whose domain the packaging
+  // harvest covered carry data-stage="bundled" and must END in the
+  // loaded state (fav-ok, real pixels, letters hidden) - sampled
+  // across the whole alphabet of the grid, obscure sites included.
+  // A build without a bundle (a dev run before the harvest) skips
+  // with an info line instead of failing.
+  const iconCount = await ev('window.kaman.siteIcons().then(m=>Object.keys((m&&m.icons)||{}).length).catch(()=>0)');
+  console.log('info  bundled site icons in manifest:', iconCount);
+  if (iconCount > 0) {
+    const sample = await ev(`(async()=>{const tiles=[...document.querySelectorAll('#home-sites-grid .site-tile')]; const bundled=tiles.filter(b=>{const i=b.querySelector('.site-favicon'); return i && i.dataset.stage==='bundled';}); const picks=[]; for(let k=0;k<8&&bundled.length;k++) picks.push(bundled[Math.floor(k*bundled.length/8)]); const seen=[...new Set(picks)]; for(const t of seen){t.scrollIntoView({block:'center'}); await new Promise(r=>setTimeout(r,350));} await new Promise(r=>setTimeout(r,800)); const bad=seen.filter(t=>{const i=t.querySelector('.site-favicon'); return !i || !i.classList.contains('fav-ok') || !i.naturalWidth || !t.querySelector('.site-ico').classList.contains('fav-shown');}); return {tested:seen.length, bad:bad.map(t=>t.dataset.site), coverage:bundled.length+'/'+tiles.length};})()`);
+    check('v4.3: sampled bundled tiles end loaded (fav-ok, letters hidden)', sample.tested >= 5 && sample.bad.length === 0, JSON.stringify(sample));
+    const covParts = String(sample.coverage).split('/');
+    check('v4.3: most directory tiles carry a bundled icon', Number(covParts[0]) / Math.max(1, Number(covParts[1])) > 0.5, 'coverage ' + sample.coverage);
+    await shot('v43-sites-icons.png');
+  } else {
+    check('v4.3: bundled site icons (no bundle in this build)', true, 'manifest empty - dev run before the harvest');
+  }
   check('v4.0.1: pending favicons invisible (no broken glyph)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-favicon')].every(i=>i.classList.contains('fav-ok')||getComputedStyle(i).opacity==='0')`));
   check('v4.1: a loaded favicon hides the tile letters', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon.fav-ok'); if(!i) return true; const l=b.querySelector('.site-letters'); return !l || getComputedStyle(l).visibility==='hidden';})`));
   // v4.1: ONE home input - the separate sites-filter box is gone;
