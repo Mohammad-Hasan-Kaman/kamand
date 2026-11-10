@@ -27,6 +27,10 @@
  * those hosts retry their remaining candidates before falling
  * back to the letter mark.
  *
+ * --proxy <rules> (Electron mode) routes all fetching through one
+ * exit - e.g. the app's own tunnel, for a resume pass over the
+ * domains the first exit could not reach.
+ *
  * Outputs in --out (default renderer/assets/site-icons):
  *   <domain>.<ext>     one file per winning icon
  *   manifest.json      { version, generatedAt, icons: {domain: file} }
@@ -52,6 +56,7 @@ function parseArgs(argv) {
   const out = {
     outDir: path.join(__dirname, '..', 'renderer', 'assets', 'site-icons'),
     sitesFile: '', ytdlp: '', limit: 0, only: null, concurrency: 10, force: false,
+    proxy: '',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -62,6 +67,7 @@ function parseArgs(argv) {
     else if (a === '--only') out.only = String(argv[++i]).split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--concurrency') out.concurrency = Math.max(1, Number(argv[++i]) || 10);
     else if (a === '--force') out.force = true;
+    else if (a === '--proxy') out.proxy = String(argv[++i] || '');
   }
   return out;
 }
@@ -85,6 +91,7 @@ function siteNames(args) {
 
 let electronNet = null;
 let electronImage = null;
+let fetchSession = null;
 if (IS_ELECTRON) {
   const el = require('electron'); // eslint-disable-line global-require
   electronNet = el.net;
@@ -101,7 +108,9 @@ async function fetchBuf(url) {
       signal: ctrl.signal,
       headers: { 'accept': 'image/*,*/*;q=0.5' },
     };
-    const res = electronNet ? await electronNet.fetch(url, opts) : await fetch(url, opts);
+    const res = fetchSession ? await fetchSession.fetch(url, opts)
+      : electronNet ? await electronNet.fetch(url, opts)
+        : await fetch(url, opts);
     if (!res || !res.ok) return null;
     const declared = Number(res.headers.get('content-length') || 0);
     if (declared && declared > SI.MAX_RAW_BYTES) return null;
@@ -167,6 +176,17 @@ async function harvestDomain(domain, banned) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  // --proxy routes the whole harvest through one exit (Electron
+  // mode): the packaging PC's first harvest pass rides the system
+  // proxy, and a resume pass can ride the app's own tunnel for the
+  // domains the first exit could not reach - the manifest makes
+  // the second pass fetch only what is still missing.
+  if (IS_ELECTRON && args.proxy) {
+    const { session } = require('electron'); // eslint-disable-line global-require
+    fetchSession = session.fromPartition('kaman-harvest');
+    await fetchSession.setProxy({ proxyRules: args.proxy });
+    console.log(`harvest: fetching through proxy ${args.proxy}`);
+  }
   const names = siteNames(args);
   // Several extractor names can share one domain; the manifest is
   // keyed by domain, which is also what the renderer looks up.
