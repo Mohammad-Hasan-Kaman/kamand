@@ -297,10 +297,35 @@ function parseProfilePic(json) {
   return String(user.profile_pic_url_hd || user.profile_pic_url || '');
 }
 
+/**
+ * Build an api/v1 session from a cookie list, as read from the
+ * in-app login window's session store (Electron cookie objects:
+ * { name, value, domain }). Same return shape as
+ * cookieHeaderFromText - { header, csrf } - and the same bar:
+ * instagram.com cookies only, sessionid required. Pure: the main
+ * process feeds it session.cookies.get() output (v4.2).
+ */
+function sessionFromCookies(list) {
+  if (!Array.isArray(list)) return null;
+  const pairs = [];
+  let sessionid = '';
+  let csrf = '';
+  for (const c of list) {
+    if (!c || !c.name || !c.value) continue;
+    const domain = String(c.domain || '').replace(/^\./, '');
+    if (domain && !/(^|\.)instagram\.com$/.test(domain)) continue;
+    pairs.push(`${c.name}=${c.value}`);
+    if (c.name === 'sessionid') sessionid = c.value;
+    if (c.name === 'csrftoken') csrf = c.value;
+  }
+  if (!sessionid) return null;
+  return { header: pairs.join('; '), csrf };
+}
+
 const igApi = {
   IG_APP_ID, IG_UA,
   shortcodeToMediaId, classifyIgUrl, isIgUrl,
-  cookieHeaderFromText, igHeaders, igResponseVerdict, parseMediaInfo, parseProfilePic,
+  cookieHeaderFromText, sessionFromCookies, igHeaders, igResponseVerdict, parseMediaInfo, parseProfilePic,
   curlArgsFor, parseCurlOutput,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = igApi;

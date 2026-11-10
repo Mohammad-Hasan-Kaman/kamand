@@ -74,6 +74,22 @@ const PROVIDERS = [
       qualities: true, audioExtract: true, collections: true, images: true,
     },
   },
+  {
+    // Google Play (v4.2): not a yt-dlp platform - its page exists so
+    // the APK flow (src/gplay.js) has a visible home. Detection maps
+    // play.google.com here so Play links get the platform page, the
+    // per-platform route policy and the Home strip tile; the detail
+    // flow itself is the Play card, unchanged since v4.1.
+    id: 'play',
+    nameKey: 'platformPlay',
+    noteKey: 'notePlay',
+    hosts: ['play.google.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: false,
+      qualities: false, audioExtract: false, collections: false,
+    },
+  },
 ];
 
 const FALLBACK = {

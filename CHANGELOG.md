@@ -4,6 +4,87 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.2.0] - 2026-11-10
+
+From the owner's hands-on test of v4.1.0, under one design directive:
+the app absorbs all connection technicality itself - the user is
+assumed to be able to do nothing technical. Defaults work with zero
+configuration, technical options survive only as demoted advanced
+paths, and primary-flow copy avoids jargon in all 7 languages.
+
+### Fixed
+
+- **History thumbnails disappeared again (regression).** The chain
+  was byte-identical to v4.0.0; the failure was fragility, not new
+  code. A history row's local-folder thumbnail swap was one-way: if
+  the local file failed to load, the error handler deleted the img
+  and discarded the working remote thumbnail with it, and a remote
+  thumbnail that failed before the tunnel came up was likewise
+  deleted permanently. The swap is now a fallback chain - the remote
+  URL stays on the img as a fallback source and is tried once before
+  giving up - and history re-renders once when the tunnel comes up.
+- **Account rows for other modes showed through** on platform pages:
+  `.field`'s `display:grid` silently overrode the `hidden`
+  attribute. `[hidden]` now always wins.
+
+### Added
+
+- **Instagram in-app login.** The Instagram page's account card
+  leads with "Log in in the app": a dedicated app window opens
+  Instagram's own login page in its own persistent session; the user
+  types the password there (the app never sees or stores it), and
+  afterwards the app reads the session cookies from that window -
+  the same plumbing the cookies-file session feeds. Logged-in /
+  logged-out states and a Logout that clears the window's session
+  are on the card; a verification step from Instagram is surfaced in
+  plain words with the window left open to finish it. The cookies
+  file remains as a demoted "advanced" alternative.
+- **Google Play platform page.** Play joins the registry as a real
+  platform: a tile in Home's "Popular platforms" strip and its own
+  page carrying the existing APK card flow, with per-platform
+  routing under the `play` id. Pasting a Play link on Home works as
+  before. (The APKPure mirror itself is unchanged.)
+- **Personalization (Settings > Appearance).** Accent colour presets
+  driving the design system's accent variables, interface density
+  (comfortable / compact), default start page, list thumbnail size
+  (small / medium / large), and Home section toggles for the
+  platforms strip and the sites directory - all persisted and
+  applied live.
+- **Library note** explaining the page only lists files currently
+  present in the downloads folder.
+- **Bundled platform logos.** The six platform marks are local SVG
+  assets (Simple Icons, CC0) - the Home strip and platform headers
+  no longer depend on the network for logos.
+
+### Changed
+
+- **Settings redesigned** into designed, aligned sections: General,
+  Downloads, Subtitles & Thumbnail, Appearance & Personalization,
+  About. (The only pre-v4.1 control not present is the global
+  account card - removed deliberately in v4.1; accounts are
+  per-platform.)
+- **The Home merged box's button says "Go"** (it doubles as search
+  and fetch now); platform and site fetch buttons are unchanged.
+- **Platform pages redesigned:** the header carries the platform's
+  bundled logo; YouTube search sits at the top of its page; the
+  stray "Explore platforms" block at the bottom of platform pages is
+  removed - exploration belongs to Home's directory.
+- **Inputs follow the UI direction:** in RTL languages every text
+  input is right-to-left with a right-aligned placeholder, from one
+  central rule (monospace, link, time and number fields keep LTR).
+- **The routing option "Automatic" is framed as "the app decides"**
+  in all 7 languages, and the Instagram sign-in message names the
+  Login button instead of any file.
+
+### Removed
+
+- **All global connection UI** (owner's order): the topbar
+  connection chip, the Diagnostics page, and the Settings network
+  card. Connection now lives only in each platform page's Connection
+  card, which gains a live state line - the effective route for that
+  platform right now (direct, or the helper route and whether it is
+  up). The tunnel engine itself is unchanged.
+
 ## [4.1.0] - 2026-11-09
 
 A second pass over the v4.0 layout, from the owner's hands-on test:

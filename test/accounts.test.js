@@ -12,8 +12,14 @@ const assert = require('node:assert/strict');
 const A = require('../src/accounts');
 const { detect } = require('../src/providers');
 
-test('modes are exactly off/browser/file (no inherit)', () => {
-  assert.deepEqual(A.MODES, ['off', 'browser', 'file']);
+test('modes are exactly off/browser/file/weblogin (no inherit)', () => {
+  assert.deepEqual(A.MODES, ['off', 'browser', 'file', 'weblogin']);
+});
+
+test("weblogin resolves to the in-app-login flag (v4.2, Instagram's primary path)", () => {
+  const map = { instagram: { mode: 'weblogin', browser: 'chrome', cookiesFile: '' } };
+  assert.deepEqual(A.resolveForPlatform(map, 'instagram'), { igWebLogin: true });
+  assert.equal(A.modeOf(map, 'instagram'), 'weblogin');
 });
 
 test('no entry -> off (null) for every platform', () => {

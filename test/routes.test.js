@@ -72,3 +72,8 @@ test('routeArg: tunnel and auto follow the live tunnel snapshot', () => {
   assert.equal(R.routeArg('auto', ''), '');
   assert.equal(R.routeArg('auto', null), '');
 });
+
+test('v4.2: google play is a routable platform defaulting to auto', () => {
+  assert.equal(R.policyOf({}, 'play'), 'auto');
+  assert.equal(R.routeIdForUrl('https://play.google.com/store/apps/details?id=x', detect), 'play');
+});

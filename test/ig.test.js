@@ -284,3 +284,24 @@ test('parseCurlOutput: a curl-level failure is status 0, a plain error', () => {
   assert.equal(html.status, 200);
   assert.equal(html.json, null);
 });
+
+/* ------------------------------------------------- v4.2 web login -- */
+test('sessionFromCookies: builds the file-session shape from login-window cookies', () => {
+  const s = IG.sessionFromCookies([
+    { name: 'sessionid', value: 'SID123', domain: '.instagram.com' },
+    { name: 'csrftoken', value: 'CSRF9', domain: '.instagram.com' },
+    { name: 'mid', value: 'M1', domain: '.instagram.com' },
+    { name: 'other', value: 'X', domain: '.example.com' },
+  ]);
+  assert.equal(s.csrf, 'CSRF9');
+  assert.match(s.header, /sessionid=SID123/);
+  assert.match(s.header, /csrftoken=CSRF9/);
+  assert.ok(!/other=X/.test(s.header), 'foreign-domain cookies are excluded');
+});
+
+test('sessionFromCookies: no sessionid -> null (not logged in)', () => {
+  assert.equal(IG.sessionFromCookies([{ name: 'csrftoken', value: 'C', domain: '.instagram.com' }]), null);
+  assert.equal(IG.sessionFromCookies([]), null);
+  assert.equal(IG.sessionFromCookies(null), null);
+  assert.equal(IG.sessionFromCookies('nope'), null);
+});

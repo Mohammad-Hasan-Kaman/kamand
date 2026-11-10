@@ -7,6 +7,16 @@ modified; the distributed executables are the official release binaries.
 
 ---
 
+## Simple Icons — simple-icons/simple-icons
+- **License:** CC0 1.0 Universal (public domain dedication)
+- **Repository:** https://github.com/simple-icons/simple-icons
+- **Used for:** the six platform brand marks bundled as local SVG files in
+  `renderer/assets/platforms/` (YouTube, Pinterest, Instagram, TikTok, X,
+  Google Play), drawn in each brand's colour. Only the icon path data is
+  used; no other assets.
+
+---
+
 ## Aether — CluvexStudio/Aether
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
 - **Repository:** https://github.com/CluvexStudio/Aether

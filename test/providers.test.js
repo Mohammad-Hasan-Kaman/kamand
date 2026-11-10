@@ -62,12 +62,17 @@ test('detect: non-URLs and non-http(s) input return null', () => {
 
 /* --------------------------------------------------------- providers -- */
 
-test('registry: exactly the five platforms plus the web fallback', () => {
+test('registry: exactly the six platforms plus the web fallback', () => {
   assert.deepEqual(P.PROVIDERS.map((p) => p.id),
-    ['youtube', 'pinterest', 'instagram', 'tiktok', 'x']);
+    ['youtube', 'pinterest', 'instagram', 'tiktok', 'x', 'play']);
   assert.equal(P.FALLBACK.id, 'web');
   assert.equal(P.getProvider('nope').id, 'web');
   assert.equal(P.getProvider('youtube').id, 'youtube');
+});
+
+test('google play: play.google.com detects as the play platform (v4.2)', () => {
+  assert.equal(P.detect('https://play.google.com/store/apps/details?id=com.whatsapp'), 'play');
+  assert.equal(P.getProvider('play').nameKey, 'platformPlay');
 });
 
 test('capabilities: flags match what the extractors really offer', () => {

@@ -242,7 +242,7 @@ textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; tex
   padding: 10px 12px;
 }
 .row-item:hover { border-color: var(--border-strong); }
-.row-thumb { width: 92px; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--bg-inset); flex: 0 0 92px; transition: opacity .25s ease; }
+.row-thumb { width: var(--thumb-w, 92px); aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--bg-inset); flex: 0 0 var(--thumb-w, 92px); transition: opacity .25s ease; }
 /* Same reveal contract as .site-favicon: invisible while pending (the
    inset box underneath is the placeholder), faded in only once the
    capture-phase load listener adds .thumb-ok; a failed thumb is
@@ -335,6 +335,13 @@ textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; tex
 .site-ico.fav-shown .site-letters { visibility: hidden; }
 .site-ico-big { width: 56px; height: 56px; border-radius: 14px; font-size: 20px; }
 .site-ico-big .site-favicon { width: 30px; height: 30px; }
+/* Bundled platform logos (v4.2): local simple-icons SVGs on a plain
+ * light chip, like a real app icon - readable in both themes, no
+ * network involved. The letter mark behind it is only a fallback. */
+.platform-logo { position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; }
+.site-ico-big .platform-logo { width: 32px; height: 32px; }
+.logo-chip { background: #fff; border: 1px solid var(--border); }
+.logo-chip .site-letters { color: #3c4043; }
 .pf-listing { margin-top: 14px; }
 .site-name { font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .site-head { display: flex; align-items: center; gap: 14px; margin: 8px 0 14px; }
@@ -468,7 +475,6 @@ fieldset.card legend {
  * squeezed its chip and segment groups together, grids overflowed and
  * nothing adapted. Breakpoints: roomy -> compact -> icon rail. */
 @media (max-width: 1180px) {
-  .net-chip { max-width: 250px; }
   .platform-grid { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); }
 }
 @media (max-width: 1020px) {
@@ -487,8 +493,58 @@ fieldset.card legend {
 @media (max-width: 760px) {
   .page { padding: 16px 14px 32px; }
   .topbar { padding: 8px 12px; }
-  .net-state { display: none; }
   .settings-grid { grid-template-columns: 1fr; }
   .cards { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); }
   .paste-box, .search-row { flex-wrap: wrap; }
 }
+
+/* ---------------- v4.2 ----------------
+ * The hidden attribute must always win: .field and friends set
+ * display:grid/flex, which silently overrides the UA's [hidden]
+ * rule - that is how account rows for other modes showed through
+ * on platform pages. */
+[hidden] { display: none !important; }
+
+/* Input direction: in an RTL UI language every text input reads
+ * right-to-left with a right-aligned placeholder - one central rule
+ * keyed on the document direction (applyStrings flips html[dir]
+ * live), not per-input fixes. Monospace fields and anything
+ * explicitly marked LTR (links, times, numbers) keep their own
+ * direction. */
+html[dir="rtl"] input[type="text"],
+html[dir="rtl"] input[type="search"],
+html[dir="rtl"] input:not([type]),
+html[dir="rtl"] textarea {
+  direction: rtl;
+  text-align: right;
+}
+html[dir="rtl"] input.mono,
+html[dir="rtl"] input[dir="ltr"],
+html[dir="rtl"] input[type="time"],
+html[dir="rtl"] input[type="number"] {
+  direction: ltr;
+  text-align: left;
+}
+
+/* Density: compact tightens the rhythm of pages, lists and fields. */
+html[data-density="compact"] .page { padding: 14px 20px 26px; }
+html[data-density="compact"] .list { gap: 5px; }
+html[data-density="compact"] .row-item { padding: 6px 10px; }
+html[data-density="compact"] .field { margin-bottom: 7px; }
+html[data-density="compact"] .settings-grid { gap: 12px; }
+
+/* Accent swatches (Settings > Appearance). */
+.swatches { display: flex; gap: 8px; align-items: center; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; background: var(--sw); border: 2px solid transparent; cursor: pointer; padding: 0; }
+.swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg-elev) inset; }
+
+/* Platform page header: logo chip + name/note block. */
+.pf-title-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pf-title-text .page-sub { margin: 0; }
+.pf-title .site-ico { width: 46px; height: 46px; border-radius: 10px; flex: 0 0 46px; }
+.pf-title .platform-logo { width: 28px; height: 28px; }
+
+/* Instagram in-app login block on the platform account card. */
+#pf-ig-login { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 4px; }
+#pf-ig-login .ig-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+#pf-ig-state { font-weight: 600; font-size: 13px; }

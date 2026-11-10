@@ -3,12 +3,14 @@
  * KamanTube v3 - CDP smoke test.
  * Launch the app with --remote-debugging-port=9222 first, then:
  *   node scripts/v3-smoke.js [outDir]
- * Checks: preload bridge, pages + routing (10 panels since v4.1: the
- * Search page is gone too - YouTube search lives inside the YouTube
- * platform page, and the five platforms are large tiles on Home),
- * theme switch (dark/light/system), live language switch fa/en/de
- * with dir flip, tunnel + version IPC. Captures one screenshot per
- * state into outDir.
+ * Checks: preload bridge, pages + routing (9 panels since v4.2: the
+ * Diagnostics page and the topbar connection chip are gone -
+ * connection state lives on each platform page), the six popular
+ * platform tiles with BUNDLED local logos, theme switch
+ * (dark/light/system), live language switch fa/en/de with dir flip,
+ * RTL input direction, the v4.2 history-thumb fallback chain, the
+ * Instagram in-app login card, tunnel + version IPC. Captures one
+ * screenshot per state into outDir.
  */
 const fs = require('fs');
 const path = require('path');
@@ -57,15 +59,16 @@ async function main() {
   check('preload bridge (window.kaman)', await ev('!!window.kaman'));
   check('providers registry', await ev('!!window.KamanProviders && window.KamanProviders.detect("https://www.tiktok.com/@x/video/1")==="tiktok"'));
   check('queue registry (v3.1 regression)', await ev('!!window.KamanQueue && typeof window.KamanQueue.takeNext==="function"'));
-  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===10'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===9'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
   check('v3.3: new/playlists pages are gone', await ev('!document.querySelector("[data-page-panel=new]") && !document.querySelector("[data-page-panel=playlists]") && !document.querySelector("[data-page=new]") && !document.querySelector("[data-page=playlists]")'));
   check('v4: platforms overview page/nav gone', await ev('!document.querySelector("[data-page-panel=platforms]") && !document.querySelector("[data-page=platforms]")'));
   check('v4.1: no sidebar search entry or platforms group', await ev('!document.querySelector("[data-page=search]") && !document.querySelector("[data-page-panel=search]") && !document.querySelector("#nav-platforms")'));
-  check('v4.1: five popular-platform tiles on Home', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===5'));
-  check('v4.1: popular tiles carry real-logo favicons', await ev('[...document.querySelectorAll("#home-platforms .pop-tile")].every(b=>!!b.querySelector(".site-favicon"))'));
+  check('v4.2: diagnostics page and topbar chip are gone', await ev('!document.querySelector("[data-page-panel=diagnostics]") && !document.querySelector("[data-page=diagnostics]") && !document.querySelector("#net-chip")'));
+  check('v4.2: six popular-platform tiles on Home (incl. Google Play)', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===6 && !!document.querySelector(\'#home-platforms .pop-tile[data-platform-id="play"]\')'));
+  check('v4.2: popular tiles use the bundled local logos', await ev('[...document.querySelectorAll("#home-platforms .pop-tile")].every(b=>{const i=b.querySelector(".platform-logo"); return !!i && (i.getAttribute("src")||"").includes("assets/platforms/");})'));
   check('v4: theme buttons are SVG icons', await ev('document.querySelectorAll("#theme-seg .seg-btn svg").length===3'));
 
-  for (const p of ['queue', 'history', 'library', 'settings', 'diagnostics', 'about', 'home']) {
+  for (const p of ['queue', 'history', 'library', 'settings', 'about', 'home']) {
     const ok = await ev(`(function(){document.querySelector('[data-page="${p}"]').click();return document.querySelector('[data-page-panel="${p}"]').classList.contains('active');})()`);
     check('route -> ' + p, ok === true);
     await sleep(120);
@@ -112,9 +115,13 @@ async function main() {
   await ev(`(function(){const s=document.querySelector('#lang-select'); s.value='fa'; s.dispatchEvent(new Event('change'));})()`);
   await sleep(600);
   check('fa: dir=rtl again', await ev('document.documentElement.dir==="rtl"'));
+  // v4.2 item 3: in an RTL language, text inputs compute rtl +
+  // right-aligned from the one central rule.
+  check('v4.2: home input is rtl in fa', await ev('(function(){const s=getComputedStyle(document.querySelector("#home-url")); return s.direction==="rtl" && s.textAlign==="right";})()'));
 
   // feature chips live on each platform's own page head (v4); the
-  // YouTube page also hosts the search section + explore cards (v4.1)
+  // YouTube page hosts its own search at the TOP (v4.2 - the stray
+  // bottom "explore platforms" block is gone from platform pages).
   await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="youtube"]').click()`);
   await sleep(500);
   check('platform page opens from the Home tile', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
@@ -122,8 +129,32 @@ async function main() {
   check('v4: per-platform account card', await ev('!!document.querySelector("#pf-account-mode") && !!document.querySelector("#pf-cookies-pick")'));
   check('v4.1: account modes are off/browser/file (no inherit)', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="off,browser,file"'));
   check('v4.1: per-platform connection card', await ev('!!document.querySelector("#pf-route-mode")'));
+  check('v4.2: connection card shows the live route state', await ev('(document.querySelector("#pf-route-state").textContent||"").length>3'));
   check('v4.1: YouTube page contains the search section', await ev('!document.querySelector("#pf-search-section").hidden && !!document.querySelector("#search-input")'));
-  check('explore grid rendered', await ev('document.querySelectorAll("#explore-grid .platform-card").length===5'));
+  check('v4.2: no explore block inside platform pages', await ev('!document.querySelector("#explore-wrap") && !document.querySelector("#explore-grid")'));
+  check('v4.2: platform header carries the bundled logo', await ev('!!document.querySelector("#pf-head .platform-logo")'));
+  await shot('v42-youtube-fa.png');
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
+
+  // v4.2 item 9: the Instagram page leads with the in-app login -
+  // weblogin is the first account mode there (and only there), the
+  // login block is visible and the Login button is present.
+  await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="instagram"]').click()`);
+  await sleep(600);
+  check('v4.2: instagram account modes lead with the in-app login', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
+  check('v4.2: instagram login block visible with its button', await ev('!document.querySelector("#pf-ig-login").hidden && !!document.querySelector("#pf-ig-login-btn")'));
+  check('v4.2: instagram route state line present', await ev('(document.querySelector("#pf-route-state").textContent||"").length>3'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
+
+  // v4.2 item 8: Google Play has its own platform page - no account
+  // card (not relevant), its own connection card, Play name in head.
+  await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="play"]').click()`);
+  await sleep(500);
+  check('v4.2: google play page opens', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
+  check('v4.2: play page hides the account card', await ev('document.querySelector("#pf-account-card").hidden===true'));
+  check('v4.2: play page keeps the connection card', await ev('!!document.querySelector("#pf-route-mode") && (document.querySelector("#pf-route-state").textContent||"").length>3'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
@@ -143,6 +174,26 @@ async function main() {
   check('adult block settings removed', await ev('!document.querySelector("#s-blockadult") && !document.querySelector("#s-blocked")'));
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));
+  // v4.2: settings carries NO global connection control, and the
+  // Appearance section's controls apply live (accent var + density).
+  check('v4.2: no global tunnel control in settings', await ev('!document.querySelector("#s-tunnelmode")'));
+  check('v4.2: appearance controls present', await ev('!!document.querySelector("#s-accent") && !!document.querySelector("#s-density") && !!document.querySelector("#s-startpage") && !!document.querySelector("#s-thumbsize")'));
+  await ev(`document.querySelector('#s-accent .swatch[data-accent="teal"]').click()`);
+  await sleep(250);
+  check('v4.2: accent swatch drives --accent live', await ev('getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()==="#0e9594"'), await ev('getComputedStyle(document.documentElement).getPropertyValue("--accent")'));
+  await ev(`(function(){const s=document.querySelector('#s-density'); s.value='compact'; s.dispatchEvent(new Event('change'));})()`);
+  await sleep(250);
+  check('v4.2: density compact applies live', await ev('document.documentElement.dataset.density==="compact"'));
+  await ev(`document.querySelector('#s-accent .swatch[data-accent="brass"]').click()`);
+  await ev(`(function(){const s=document.querySelector('#s-density'); s.value='comfortable'; s.dispatchEvent(new Event('change'));})()`);
+  await sleep(200);
+  // v4.2 item 4: the library page explains it only lists files that
+  // are still in the downloads folder.
+  await ev(`document.querySelector('[data-page="library"]').click()`);
+  await sleep(300);
+  check('v4.2: library presence note rendered', await ev('(document.querySelector("[data-i18n=libraryNote]").textContent||"").length>20'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
 
   // v4.1: a Home platform tile opens that platform's own section, and
   // the search section stays hidden off the YouTube page
@@ -241,13 +292,27 @@ async function main() {
   await sleep(300);
   check('detail back returns home', await ev('!!document.querySelector("[data-page-panel=home].active")'));
 
+  // v4.2 item 1 regression: a history row whose folder holds a
+  // CORRUPT local thumbnail must fall back to its working remote
+  // thumb (the v4.1 one-way swap deleted the row's only image).
+  // The remote thumb here is a data: URL so the check needs no
+  // network; the corrupt file is named <folder>.jpg, exactly what
+  // thumbInDir looks for.
+  const corruptDir = '/tmp/kt-v42-thumbcheck';
+  fs.mkdirSync(corruptDir, { recursive: true });
+  fs.writeFileSync(path.join(corruptDir, 'kt-v42-thumbcheck.jpg'), Buffer.from('this is not a jpeg'));
+  const PNG1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await ev(`(function(){history.length=0;history.push({title:'v42-thumb-repro',url:'https://www.youtube.com/watch?v=x',platform:'youtube',status:'done',when:Date.now(),thumb:'${PNG1}',outDir:'${corruptDir}'});renderHistory();return true;})()`);
+  // The row must be VISIBLE for its lazy img to load at all - open
+  // the History page, like the owner does.
+  await ev(`document.querySelector('[data-page="history"]').click()`);
+  await sleep(1800);
+  check('v4.2 item1: corrupt local thumb falls back to the remote thumb', await ev(`(function(){const i=document.querySelector('#history-list img.row-thumb'); return !!i && i.classList.contains('thumb-ok') && (i.getAttribute('src')||'').startsWith('data:image');})()`));
+  await ev(`(function(){history.length=0;renderHistory();return true;})()`);
+
   const tun = await ev('window.kaman.tunnelGet().then(s=>({ip:s.ip,country:s.country,active:s.active,usingTunnel:s.usingTunnel}))');
   console.log('info  tunnelGet:', JSON.stringify(tun));
   check('tunnelGet answers', !!tun && typeof tun === 'object');
-
-  await ev(`document.querySelector('[data-page="diagnostics"]').click()`);
-  await sleep(400);
-  await shot('v3-diagnostics-dark-fa.png');
 
   ws.close();
   console.log(failures ? `\n${failures} FAILURES` : '\nALL PASS');

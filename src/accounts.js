@@ -6,8 +6,12 @@
  * there is no global Settings card and no 'inherit' mode anymore.
  * Each platform entry in cfg.platformAccounts is:
  *
- *   { <platformId>: { mode: 'off'|'browser'|'file',
+ *   { <platformId>: { mode: 'off'|'browser'|'file'|'weblogin',
  *                     browser: 'chrome', cookiesFile: 'C:/...txt' } }
+ *
+ * 'weblogin' (v4.2) is offered only on the Instagram page: the
+ * in-app login window. It resolves to { igWebLogin: true } and the
+ * main process serves the session it stored from that window.
  *
  * The default for every platform is 'off'. Directory ('web') sites
  * and non-platform URLs get NO account options at all. Resolution
@@ -24,7 +28,7 @@
  * (providers.detect) so this module stays dependency-free.
  */
 
-const MODES = ['off', 'browser', 'file'];
+const MODES = ['off', 'browser', 'file', 'weblogin'];
 
 /**
  * Resolve the account opts for one platform id.
@@ -36,6 +40,10 @@ function resolveForPlatform(platformAccounts, platformId) {
   if (!entry) return null;
   if (entry.mode === 'browser' && entry.browser) return { cookiesBrowser: entry.browser };
   if (entry.mode === 'file' && entry.cookiesFile) return { cookiesFile: entry.cookiesFile };
+  // 'weblogin' (v4.2, Instagram only): the session comes from the
+  // in-app login window's stored cookies, resolved in the main
+  // process - the renderer only passes the flag through.
+  if (entry.mode === 'weblogin') return { igWebLogin: true };
   // 'off', a legacy 'inherit', or a browser/file entry missing its
   // value: no account access for this platform.
   return null;

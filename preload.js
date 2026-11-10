@@ -30,6 +30,12 @@ contextBridge.exposeInMainWorld('kaman', {
   libraryDelete: (p) => ipcRenderer.invoke('library:delete', p),
   showInFolder: (p) => ipcRenderer.invoke('shell:show', p),
   thumbInDir: (dir) => ipcRenderer.invoke('paths:thumbInDir', dir),
+  // Instagram in-app login (v4.2): the main process owns the login
+  // window and its session; the renderer only drives the card.
+  igLogin: () => ipcRenderer.invoke('ig:login'),
+  igLogout: () => ipcRenderer.invoke('ig:logout'),
+  igSessionGet: () => ipcRenderer.invoke('ig:sessionGet'),
+  onIgSession: (cb) => ipcRenderer.on('ig:session', (_e, s) => cb(s)),
   toGif: (p) => ipcRenderer.invoke('media:toGif', p),
   onClipboardLink: (cb) => ipcRenderer.on('clipboard:link', (_e, u) => cb(u)),
 

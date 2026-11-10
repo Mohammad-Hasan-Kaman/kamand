@@ -30,7 +30,6 @@
         <button class="nav-btn" data-page="library"><span class="nav-ico" data-ico="library"></span><span data-i18n="navLibrary"></span></button>
         <div class="nav-group" data-i18n="groupSystem"></div>
         <button class="nav-btn" data-page="settings"><span class="nav-ico" data-ico="settings"></span><span data-i18n="navSettings"></span></button>
-        <button class="nav-btn" data-page="diagnostics"><span class="nav-ico" data-ico="activity"></span><span data-i18n="navDiagnostics"></span></button>
         <button class="nav-btn" data-page="about"><span class="nav-ico" data-ico="info"></span><span data-i18n="navAbout"></span></button>
       </nav>
 
@@ -46,10 +45,6 @@
       <header class="topbar">
         <h1 class="page-title" id="page-title"></h1>
         <div class="topbar-end">
-          <div class="net-chip" id="net-chip">
-            <span class="net-dot" id="net-dot"></span>
-            <span class="net-state" id="net-state"></span>
-          </div>
           <div class="seg" id="theme-seg" role="group" aria-label="theme">
             <button class="seg-btn" data-theme-pick="dark" data-i18n-title="themeDark"><span class="seg-ico" data-ico="moon"></span></button>
             <button class="seg-btn" data-theme-pick="light" data-i18n-title="themeLight"><span class="seg-ico" data-ico="sun"></span></button>
@@ -76,21 +71,25 @@
           <div class="paste-box">
             <input type="text" id="home-url" class="url-input" spellcheck="false" />
             <span class="platform-tag" id="home-platform" hidden></span>
-            <button class="btn btn-primary" id="home-fetch" data-i18n="fetchBtn"></button>
+            <button class="btn btn-primary" id="home-fetch" data-i18n="goBtn"></button>
           </div>
           <div class="home-actions">
             <button class="btn btn-small" id="home-history-btn"><span class="btn-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
           </div>
-          <div class="sites-head">
-            <h3 class="section-h" data-i18n="popularPlatforms"></h3>
+          <div id="home-pop-wrap">
+            <div class="sites-head">
+              <h3 class="section-h" data-i18n="popularPlatforms"></h3>
+            </div>
+            <div class="pop-grid" id="home-platforms"></div>
           </div>
-          <div class="pop-grid" id="home-platforms"></div>
-          <div class="sites-head">
-            <h3 class="section-h" data-i18n="supportedSites"></h3>
-            <span class="sites-count" id="home-sites-count"></span>
+          <div id="home-sites-wrap">
+            <div class="sites-head">
+              <h3 class="section-h" data-i18n="supportedSites"></h3>
+              <span class="sites-count" id="home-sites-count"></span>
+            </div>
+            <p class="page-sub" data-i18n="sitesSub"></p>
+            <div class="sites-grid" id="home-sites-grid"></div>
           </div>
-          <p class="page-sub" data-i18n="sitesSub"></p>
-          <div class="sites-grid" id="home-sites-grid"></div>
         </section>
 
         <!-- ======== DETAIL ======== -->
@@ -112,6 +111,15 @@
             <span data-i18n="vpnNotice"></span>
             <button class="icon-btn" id="pf-vpn-close" aria-label="close"><span class="btn-ico" data-ico="x"></span></button>
           </div>
+          <div id="pf-search-section" hidden>
+            <h3 class="section-h" data-i18n="searchTitle"></h3>
+            <div class="search-row">
+              <input type="text" id="search-input" class="url-input" spellcheck="false" />
+              <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
+            </div>
+            <p class="page-sub" id="search-status" data-i18n="searchHint"></p>
+            <div class="cards" id="search-results"></div>
+          </div>
           <div class="paste-box">
             <input type="text" id="pf-url" class="url-input" spellcheck="false" />
             <span class="platform-tag" id="pf-platform" hidden></span>
@@ -121,8 +129,17 @@
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
-          <fieldset class="card pf-account">
+          <fieldset class="card pf-account" id="pf-account-card">
             <legend data-i18n="acctForPlatform"></legend>
+            <div id="pf-ig-login" hidden>
+              <p class="ig-login-state"><span id="pf-ig-state"></span></p>
+              <div class="ig-login-actions">
+                <button class="btn btn-primary" id="pf-ig-login-btn" data-i18n="igLoginBtn"></button>
+                <button class="btn" id="pf-ig-logout-btn" data-i18n="igLogoutBtn" hidden></button>
+              </div>
+              <p class="note" id="pf-ig-challenge" data-i18n="igChallengeNote" hidden></p>
+              <p class="note" data-i18n="igLoginNote"></p>
+            </div>
             <label class="field"><span data-i18n="accountMode"></span>
               <select id="pf-account-mode">
                 <option value="off" data-i18n="accountOff"></option>
@@ -138,7 +155,7 @@
                 <option value="brave">Brave</option>
               </select>
             </label>
-            <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileOpt"></span>
+            <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileAdv"></span>
               <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
               <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
             </div>
@@ -152,24 +169,11 @@
                 <option value="tunnel" data-i18n="routeOptTunnel"></option>
               </select>
             </label>
+            <p class="note" id="pf-route-state"></p>
           </fieldset>
           <div class="status-line" id="pf-status" hidden></div>
           <div class="kind-line" id="pf-kind" hidden></div>
           <div id="pf-listing" class="pf-listing"></div>
-          <div id="pf-search-section" hidden>
-            <h3 class="section-h" data-i18n="searchTitle"></h3>
-            <div class="search-row">
-              <input type="text" id="search-input" class="url-input" spellcheck="false" />
-              <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
-            </div>
-            <p class="page-sub" id="search-status" data-i18n="searchHint"></p>
-            <div class="cards" id="search-results"></div>
-            <div id="explore-wrap">
-              <h3 class="section-h" data-i18n="exploreTitle"></h3>
-              <p class="page-sub" data-i18n="exploreSub"></p>
-              <div class="platform-grid" id="explore-grid"></div>
-            </div>
-          </div>
         </section>
 
         <!-- ======== SITE ======== -->
@@ -233,6 +237,7 @@
             </div>
             <button class="btn" id="lib-refresh" data-i18n="refresh"></button>
           </div>
+          <p class="page-sub" data-i18n="libraryNote"></p>
           <div class="list" id="library-list"></div>
           <div class="empty" id="library-empty" data-i18n="libraryEmpty" hidden></div>
         </section>
@@ -268,6 +273,49 @@
                 <span data-i18n="clipWatch"></span>
                 <input type="checkbox" id="s-clipwatch" />
                 <p class="note" data-i18n="clipWatchHint"></p>
+              </div>
+            </fieldset>
+
+            <fieldset class="card">
+              <legend data-i18n="secAppearance"></legend>
+              <div class="field"><span data-i18n="accentColor"></span>
+                <span class="swatches" id="s-accent">
+                  <button type="button" class="swatch" data-accent="brass" style="--sw:#c8871a" aria-label="brass"></button>
+                  <button type="button" class="swatch" data-accent="blue" style="--sw:#4a90d9" aria-label="blue"></button>
+                  <button type="button" class="swatch" data-accent="teal" style="--sw:#0e9594" aria-label="teal"></button>
+                  <button type="button" class="swatch" data-accent="green" style="--sw:#2e9e5b" aria-label="green"></button>
+                  <button type="button" class="swatch" data-accent="rose" style="--sw:#d64570" aria-label="rose"></button>
+                  <button type="button" class="swatch" data-accent="violet" style="--sw:#7a5fd0" aria-label="violet"></button>
+                </span>
+              </div>
+              <label class="field"><span data-i18n="density"></span>
+                <select id="s-density">
+                  <option value="comfortable" data-i18n="densityComfortable"></option>
+                  <option value="compact" data-i18n="densityCompact"></option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="startPage"></span>
+                <select id="s-startpage">
+                  <option value="home" data-i18n="navHome"></option>
+                  <option value="queue" data-i18n="navQueue"></option>
+                  <option value="history" data-i18n="navHistory"></option>
+                  <option value="library" data-i18n="navLibrary"></option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="thumbSize"></span>
+                <select id="s-thumbsize">
+                  <option value="small" data-i18n="thumbSmall"></option>
+                  <option value="medium" data-i18n="thumbMedium"></option>
+                  <option value="large" data-i18n="thumbLarge"></option>
+                </select>
+              </label>
+              <div class="field">
+                <span data-i18n="homeShowPlatforms"></span>
+                <input type="checkbox" id="s-home-platforms" />
+              </div>
+              <div class="field">
+                <span data-i18n="homeShowSites"></span>
+                <input type="checkbox" id="s-home-sites" />
               </div>
             </fieldset>
 
@@ -321,42 +369,13 @@
             </fieldset>
 
             <fieldset class="card">
-              <legend data-i18n="secNetwork"></legend>
-              <label class="field"><span data-i18n="tunnelMode"></span>
-                <select id="s-tunnelmode">
-                  <option value="auto" data-i18n="tunnelAuto"></option>
-                  <option value="forced" data-i18n="tunnelForced"></option>
-                  <option value="direct" data-i18n="tunnelDirect"></option>
-                </select>
-              </label>
-              <p class="note" data-i18n="tunnelNote"></p>
-            </fieldset>
-
-            <fieldset class="card">
-              <legend data-i18n="secAdvanced"></legend>
+              <legend data-i18n="secAboutCard"></legend>
               <div class="kv"><span data-i18n="appVersion"></span><b class="mono" id="v-app">…</b></div>
               <div class="kv"><span data-i18n="ytDlpVersion"></span><b class="mono" id="v-ytdlp">…</b></div>
               <div class="kv"><span data-i18n="ffmpegState"></span><b id="v-ffmpeg">…</b></div>
               <div class="kv"><span data-i18n="aetherState"></span><b id="v-aether">…</b></div>
               <button class="btn btn-danger" id="s-reset" data-i18n="resetConfig"></button>
             </fieldset>
-          </div>
-        </section>
-
-        <!-- ======== DIAGNOSTICS ======== -->
-        <section class="page" data-page-panel="diagnostics">
-          <div class="diag-grid">
-            <div class="card kv-card">
-              <div class="kv"><span data-i18n="publicIp"></span><b class="mono" id="d-ip">…</b></div>
-              <div class="kv"><span data-i18n="country"></span><b id="d-country">…</b></div>
-              <div class="kv"><span data-i18n="routingMode"></span><b id="d-route">…</b></div>
-              <div class="kv"><span data-i18n="protocol"></span><b id="d-protocol">…</b></div>
-              <button class="btn btn-primary" id="d-recheck" data-i18n="recheck"></button>
-            </div>
-            <div class="card log-card">
-              <div class="card-h" data-i18n="connectionLog"></div>
-              <pre class="log" id="d-log"></pre>
-            </div>
           </div>
         </section>
 

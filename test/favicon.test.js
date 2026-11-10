@@ -63,8 +63,13 @@ test('capture listeners reveal loaded row thumbs and remove failed ones', () => 
   assert.match(appJs, /classList\.contains\('thumb-img'\)[\s\S]{0,120}classList\.add\('thumb-ok'\)/,
     'load listener must reveal a loaded row thumb via thumb-ok');
   assert.match(appJs, /classList\.remove\('thumb-pending'\)/, 'load listener must clear thumb-pending');
-  assert.match(appJs, /if \(img\.classList && img\.classList\.contains\('thumb-img'\)\) \{ img\.remove\(\); return; \}/,
-    'error listener must remove a failed row thumb (no fallback chain)');
+  // v4.2: a failed row thumb first tries its data-fb fallback source
+  // (the history local/remote pair); only a thumb with no fallback
+  // left is removed.
+  assert.match(appJs, /img\.dataset\.fb/,
+    'error listener must consult the data-fb fallback before removing a row thumb');
+  assert.match(appJs, /img\.remove\(\)/,
+    'error listener must still remove a row thumb once no source remains');
 });
 
 test('row-thumb CSS hides pending thumbs and fades in loaded ones', () => {

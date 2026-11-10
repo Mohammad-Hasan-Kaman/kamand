@@ -2,9 +2,11 @@
 /**
  * KamanTube v4 - renderer.
  * Pages: home, platform, site, detail, queue, history, library,
- * settings, diagnostics, about (v4.1: no sidebar Search page and no
- * sidebar Platforms group - YouTube search lives inside the YouTube
- * platform page, and the five platforms are large tiles on Home).
+ * settings, about (v4.2: the Diagnostics page and the topbar
+ * connection chip are gone - connection state lives on each
+ * platform page; v4.1: no sidebar Search page and no sidebar
+ * Platforms group - YouTube search lives inside the YouTube
+ * platform page, and the platforms are large tiles on Home).
  * All network work goes through the
  * main process (window.kaman); this file owns UI state only.
  * Queue updates are targeted DOM writes keyed by job id - the list
@@ -64,10 +66,14 @@ const cfg = {
   subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
   platformAccounts: {}, platformRoutes: {}, clipboardWatch: false,
   retryFailed: 0, scheduleEnabled: false, scheduleTime: '', scheduleArmedFor: 0,
+  // Personalization (v4.2): accent preset name, interface density,
+  // start page, list thumbnail size, Home section visibility.
+  accent: 'brass', density: 'comfortable', startPage: 'home', thumbSize: 'medium',
+  homeShowPlatforms: true, homeShowSites: true,
 };
 let RTL = true;
-const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', diagnostics: 'navDiagnostics', about: 'navAbout' };
+const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
+const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -128,8 +134,6 @@ function applyStrings() {
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   if (page === 'platform' && curPlatform) qs('#page-title').textContent = T[curPlatform.nameKey] || '';
   renderPopularPlatforms();
-  renderExploreGrid();
-  renderNetChip();
   renderQueue();
   renderHistory();
   updateOverall();
@@ -163,66 +167,30 @@ function go(p) {
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
   if (p === 'library') loadLibrary();
-  if (p === 'diagnostics') refreshDiagnostics();
   if (p === 'home') loadHomeSites();
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
 /* -------------------------------------------------------- network ----- */
-function routeLabel() {
-  if (net.state === 'tunnel') return T.routeTunnel;
-  if (net.state === 'direct') return T.routeDirect;
-  if (net.state === 'offline') return T.routeOffline;
-  return T.routeChecking;
-}
-function renderNetChip() {
-  const dot = qs('#net-dot');
-  dot.className = 'net-dot ' + (net.state === 'tunnel' ? 'tunnel' : net.state === 'direct' ? 'direct' : net.state === 'offline' ? 'offline' : '');
-  // The chip is a one-line status pill (v3.2): the full IP line lives in
-  // its tooltip and on the Diagnostics page - a two-line chip made the
-  // topbar tall and crowded at ordinary window widths.
-  qs('#net-chip').title = net.ip ? `${T.yourIp}: ${net.ip}${net.country ? ' · ' + net.country : ''}` : '';
-  qs('#net-state').textContent = routeLabel() + (net.protocol ? ' · ' + net.protocol : '');
-  qs('#d-ip').textContent = net.ip || T.unknown || '…';
-  qs('#d-country').textContent = net.country || T.unknown || '…';
-  qs('#d-route').textContent = routeLabel();
-  qs('#d-protocol').textContent = net.protocol || '—';
-}
+/* Connection state is kept only as data (v4.2): the global status
+ * chip, the Diagnostics page and the global connection settings are
+ * gone - connection display lives on each platform page's own
+ * Connection card (owner's order). The tunnel engine itself is
+ * untouched; this snapshot still drives per-URL routing and the
+ * platform cards' live state line. */
+let wasUsingTunnel = false;
 K.onTunnelStatus((s) => {
   net = { ...net, ...s };
   proxy = s && s.usingTunnel && s.port ? `socks5h://127.0.0.1:${s.port}` : '';
-  renderNetChip();
+  renderPfRouteState();
   // A route appearing can un-stick jobs queued while the tunnel was down.
   if (s && s.usingTunnel) pump();
-});
-const logLines = [];
-K.onTunnelLog((m) => {
-  logLines.push(String(m));
-  if (logLines.length > 120) logLines.splice(0, logLines.length - 120);
-  const pre = qs('#d-log');
-  if (pre && page === 'diagnostics') { pre.textContent = logLines.join('\n'); pre.scrollTop = pre.scrollHeight; }
-});
-async function refreshDiagnostics() {
-  try {
-    const s = await K.tunnelGet();
-    if (s) {
-      net = {
-        ...net, ip: s.ip, country: s.country, protocol: s.protocol,
-        usingTunnel: s.usingTunnel,
-        state: s.usingTunnel ? 'tunnel' : (s.active ? 'direct' : net.state),
-      };
-      renderNetChip();
-    }
-  } catch (_) { /* tunnel still starting */ }
-  const pre = qs('#d-log');
-  if (pre) pre.textContent = logLines.join('\n');
-}
-qs('#d-recheck').addEventListener('click', async () => {
-  const b = qs('#d-recheck');
-  b.disabled = true; b.textContent = T.rechecking || '…';
-  try { await K.tunnelRecheck(); } catch (_) { /* reported via status */ }
-  await refreshDiagnostics();
-  b.disabled = false; b.textContent = T.recheck || '';
+  // History rows rendered before the tunnel settled may have lost
+  // their remote thumbnails to the dead route (v4.2): rebuild the
+  // list once when the tunnel comes up so they get a second chance
+  // through the live route.
+  if (s && s.usingTunnel && !wasUsingTunnel && history.length) renderHistory();
+  wasUsingTunnel = !!(s && s.usingTunnel);
 });
 
 /* ------------------------------------------------- download queue ----- */
@@ -742,6 +710,12 @@ function historyRow(h) {
   // Prefer the thumbnail file inside the video's own folder: the
   // stored remote URL expires (signed CDNs) or is unreachable when
   // the tunnel is down, which is why history rows went blank.
+  // The swap is a FALLBACK CHAIN, not a replacement (v4.2): the
+  // remote URL stays on the img as data-fb, so if the local file
+  // fails to load the error listener swaps back to the remote
+  // source instead of deleting the row's only image - the one-way
+  // swap was the v4.1 history regression (a working remote thumb
+  // was discarded the moment a broken local file replaced it).
   if (h.outDir && K.thumbInDir) {
     K.thumbInDir(h.outDir).then((u) => {
       if (!u) return;
@@ -751,6 +725,8 @@ function historyRow(h) {
         img.className = 'row-thumb thumb-img thumb-pending'; img.alt = ''; img.loading = 'lazy';
         el.prepend(img);
       }
+      if (h.thumb && img.getAttribute('src') !== u) img.dataset.fb = h.thumb;
+      img.classList.add('thumb-pending'); img.classList.remove('thumb-ok');
       img.src = u;
     }).catch(() => { /* keep the remote thumb */ });
   }
@@ -1198,34 +1174,11 @@ function mountGithub(mount, info, sourceUrl) {
 }
 
 /* ---------------------------------------------------------- home ------ */
-function platformCard(p, onClick) {
-  const b = document.createElement('button');
-  b.className = 'platform-card';
-  const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
-  b.innerHTML = `
-    <span class="platform-dot" style="background:${PLATFORM_COLORS[p.id] || '#888'}"></span>
-    <span class="platform-body"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
-    <span class="platform-note" style="display:block">${esc(T[p.noteKey] || '')}</span>
-    ${chips ? `<span class="feat-chips">${chips}</span>` : ''}</span>`;
-  b.addEventListener('click', onClick);
-  return b;
-}
-/** Explore block inside the YouTube page's search section (v4.1 -
- *  the search section moved there from its own page): every card
- *  opens the platform's own section (v3.3 - there are no separate New
- *  Download or Playlists pages anymore; each platform page carries
- *  its own paste box, search and listing loader). */
-function renderExploreGrid() {
-  const grid = qs('#explore-grid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  for (const p of P.PROVIDERS) {
-    grid.appendChild(platformCard(p, () => {
-      if (p.id === 'youtube') { qs('#search-input').focus(); window.scrollTo(0, 0); return; }
-      openPlatform(p);
-    }));
-  }
-}
+/* The cross-platform Explore block that v4.1 carried inside the
+ * YouTube search section is REMOVED (v4.2): exploration belongs to
+ * Home's directory and platform strip, not inside one platform's
+ * page. The YouTube search surface itself stays - it is the page's
+ * own search, at the top of the page. */
 /* ----------------------------------------------------- platforms ------
  * Owner's request: every platform gets its OWN section instead of the
  * paste-a-link-and-we-detect-it model, and the app surfaces the full
@@ -1251,7 +1204,7 @@ function renderPopularPlatforms() {
     const b = document.createElement('button');
     b.className = 'pop-tile';
     b.dataset.platformId = p.id;
-    b.innerHTML = `<span class="site-ico site-ico-big" style="background:${PLATFORM_COLORS[p.id] || '#888'}"><span class="site-letters">${esc(siteLetters(p.id))}</span>${faviconImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || p.id)}</span>`;
+    b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || p.id)}</span>`;
     b.addEventListener('click', () => openPlatform(p));
     box.appendChild(b);
   }
@@ -1263,12 +1216,17 @@ function openPlatform(p) {
   renderPfRoute(p);
   maybeShowVpnNotice(p);
   qs('#pf-search-section').hidden = p.id !== 'youtube';
+  // Google Play has no account concept (v4.2): its card is hidden;
+  // every other platform keeps its own account card.
+  qs('#pf-account-card').hidden = p.id === 'play';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
+  // Page header (v4.2 design pass): the platform's bundled logo on a
+  // light chip next to its name and note - no bare colour dot.
   qs('#pf-head').innerHTML = `
-    <div class="pf-title"><span class="platform-dot" style="background:${PLATFORM_COLORS[p.id] || '#888'}"></span>
-    <span class="platform-name">${esc(T[p.nameKey] || p.id)}</span></div>
-    <p class="page-sub">${esc(T[p.noteKey] || '')}</p>
+    <div class="pf-title"><span class="site-ico logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span>
+    <div class="pf-title-text"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
+    <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>
     ${chips ? `<div class="feat-chips">${chips}</div>` : ''}`;
   qs('#pf-url').value = '';
   qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
@@ -1280,6 +1238,16 @@ function openPlatform(p) {
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
 function renderPfAccount(p) {
+  // Instagram's primary account path is the in-app login (v4.2,
+  // owner's design directive: assume the user can do nothing
+  // technical). A first visit with nothing stored defaults the
+  // Instagram entry to that mode so the Login button is simply
+  // there; existing entries (off / browser / file) are untouched.
+  if (p.id === 'instagram' && !(cfg.platformAccounts && cfg.platformAccounts.instagram)) {
+    cfg.platformAccounts.instagram = { mode: 'weblogin', browser: 'chrome', cookiesFile: '' };
+    K.settingSet('platformAccounts', cfg.platformAccounts);
+  }
+  syncIgModeOption(p);
   const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
   // modeOf normalises a stored v4.0 'inherit' to the new default 'off'.
   qs('#pf-account-mode').value = A.modeOf(cfg.platformAccounts, p.id);
@@ -1289,11 +1257,71 @@ function renderPfAccount(p) {
     : (T.accountFileNone || '');
   qs('#pf-cookies-path').title = entry.cookiesFile || '';
   renderPfAccountRows();
+  renderIgLogin();
+}
+/** The 'weblogin' mode exists only on the Instagram page: its
+ *  option is inserted as the FIRST choice there and removed
+ *  everywhere else, so no other platform can select it. */
+function syncIgModeOption(p) {
+  const sel = qs('#pf-account-mode');
+  const existing = sel.querySelector('option[value="weblogin"]');
+  if (p.id === 'instagram' && !existing) {
+    const o = document.createElement('option');
+    o.value = 'weblogin';
+    o.dataset.i18n = 'accountWebLogin';
+    o.textContent = T.accountWebLogin || '';
+    sel.insertBefore(o, sel.firstChild);
+  } else if (p.id !== 'instagram' && existing) {
+    existing.remove();
+  }
 }
 function renderPfAccountRows() {
   const mode = qs('#pf-account-mode').value;
   qs('#pf-account-browser-row').hidden = mode !== 'browser';
   qs('#pf-account-file-row').hidden = mode !== 'file';
+  const ig = qs('#pf-ig-login');
+  if (ig) ig.hidden = !(curPlatform && curPlatform.id === 'instagram' && mode === 'weblogin');
+}
+/* ----------------------------------------- Instagram in-app login ----
+ * The user logs in on Instagram's own page inside a dedicated app
+ * window (main process, its own session); the app never sees the
+ * password - afterwards it only reads the session cookies, exactly
+ * like a browser would hold them. The card shows three states:
+ * not logged in (Login button), waiting/challenge, logged in
+ * (Logout button). */
+let igSessionState = { loggedIn: false, challenge: false };
+async function renderIgLogin() {
+  const block = qs('#pf-ig-login');
+  if (!block) return;
+  if (K.igSessionGet) {
+    try { igSessionState = await K.igSessionGet() || igSessionState; } catch (_) { /* keep last */ }
+  }
+  paintIgLogin();
+}
+function paintIgLogin() {
+  const st = qs('#pf-ig-state');
+  if (!st) return;
+  st.textContent = igSessionState.loggedIn ? (T.igLoggedIn || '') : (T.igLoggedOut || '');
+  qs('#pf-ig-login-btn').hidden = !!igSessionState.loggedIn;
+  qs('#pf-ig-logout-btn').hidden = !igSessionState.loggedIn;
+  qs('#pf-ig-challenge').hidden = !igSessionState.challenge;
+}
+qs('#pf-ig-login-btn').addEventListener('click', async () => {
+  igSessionState = { loggedIn: false, challenge: false };
+  paintIgLogin();
+  if (K.igLogin) await K.igLogin().catch(() => {});
+});
+qs('#pf-ig-logout-btn').addEventListener('click', async () => {
+  if (K.igLogout) await K.igLogout().catch(() => {});
+  igSessionState = { loggedIn: false, challenge: false };
+  paintIgLogin();
+});
+if (K.onIgSession) {
+  K.onIgSession((s) => {
+    igSessionState = { loggedIn: !!(s && s.loggedIn), challenge: !!(s && s.challenge) };
+    paintIgLogin();
+    if (s && s.loggedIn) toast(T.igLoggedIn || '');
+  });
 }
 async function savePfAccount() {
   if (!curPlatform) return;
@@ -1323,11 +1351,32 @@ qs('#pf-cookies-pick').addEventListener('click', async () => {
  * writes cfg.platformRoutes; resolution lives in src/routes.js. */
 function renderPfRoute(p) {
   qs('#pf-route-mode').value = R.policyOf(cfg.platformRoutes, p.id);
+  renderPfRouteState();
+}
+/**
+ * Live route state (v4.2): the Connection card also says what route
+ * this platform's traffic takes RIGHT NOW - the stored policy
+ * resolved against the tunnel's live state, mirroring the main
+ * process's own resolution (direct policy -> direct; tunnel policy
+ * -> the tunnel, up or down; auto -> the tunnel when it is up,
+ * direct otherwise). Refreshed on tunnel status events.
+ */
+function pfRouteStateText(p) {
+  const policy = R.policyOf(cfg.platformRoutes, p.id);
+  if (policy === 'direct') return T.routeStateDirect || '';
+  if (policy === 'tunnel') return net.usingTunnel ? (T.routeStateTunnelUp || '') : (T.routeStateTunnelDown || '');
+  return net.usingTunnel ? (T.routeStateTunnelUp || '') : (T.routeStateDirect || '');
+}
+function renderPfRouteState() {
+  const el = qs('#pf-route-state');
+  if (!el || !curPlatform || page !== 'platform') return;
+  el.textContent = ((T.routeCurrent || '') + ' ' + pfRouteStateText(curPlatform)).trim();
 }
 async function savePfRoute() {
   if (!curPlatform) return;
   cfg.platformRoutes[curPlatform.id] = qs('#pf-route-mode').value;
   await K.settingSet('platformRoutes', cfg.platformRoutes);
+  renderPfRouteState();
   maybeShowVpnNotice(curPlatform);
 }
 qs('#pf-route-mode').addEventListener('change', savePfRoute);
@@ -1346,6 +1395,7 @@ const PLATFORM_HOME_URLS = {
   instagram: 'https://www.instagram.com/',
   tiktok: 'https://www.tiktok.com/',
   x: 'https://x.com/',
+  play: 'https://play.google.com/',
 };
 const vpnProbeCache = new Map();
 const vpnDismissed = new Set();
@@ -1435,6 +1485,20 @@ function faviconImg(name) {
   const d = esc(siteDomain(name));
   return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" src="https://${d}/favicon.ico">`;
 }
+/**
+ * Bundled platform logos (v4.2, simple-icons, CC0): the five
+ * platforms + Google Play ship as local SVGs, so their tiles and
+ * page headers NEVER depend on the network. In v4.1 the strip
+ * fetched favicons live and fell back to the letter mark whenever
+ * the route failed - the owner's "ugly big/small letters" report.
+ * The letter mark stays only as the last-resort fallback if the
+ * bundled file itself cannot load.
+ */
+const PLATFORM_LOGOS = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', x: 'x', play: 'googleplay' };
+function platformLogoImg(id) {
+  const f = PLATFORM_LOGOS[id];
+  return f ? `<img class="platform-logo" src="assets/platforms/${f}.svg" alt="">` : '';
+}
 // Load/error do not bubble, but both can be intercepted in the
 // capture phase on the way down to the img.
 document.addEventListener('load', (e) => {
@@ -1442,6 +1506,10 @@ document.addEventListener('load', (e) => {
   if (img.classList && img.classList.contains('thumb-img')) {
     img.classList.remove('thumb-pending');
     img.classList.add('thumb-ok');
+  }
+  if (img.classList && img.classList.contains('platform-logo')) {
+    const ico = img.closest('.site-ico');
+    if (ico) ico.classList.add('fav-shown');
   }
   if (img.classList && img.classList.contains('site-favicon')) {
     img.classList.remove('fav-pending');
@@ -1458,9 +1526,23 @@ document.addEventListener('error', (e) => {
   // Row thumbnails (.thumb-img: queue / history / library / listing
   // rows) share these listeners for the same CSP reason: their old
   // inline onerror never ran, so a dead thumb (expired signed URL,
-  // tunnel down) sat as a broken glyph. No fallback chain here - the
-  // img is simply removed and the row keeps its text.
-  if (img.classList && img.classList.contains('thumb-img')) { img.remove(); return; }
+  // tunnel down) sat as a broken glyph. A history img carries its
+  // other source as data-fb (v4.2): try that once before giving up;
+  // only when no source remains is the img removed and the row
+  // keeps its text.
+  if (img.classList && img.classList.contains('thumb-img')) {
+    const fb = img.dataset.fb;
+    if (fb && img.getAttribute('src') !== fb) {
+      img.dataset.fb = '';
+      img.classList.add('thumb-pending'); img.classList.remove('thumb-ok');
+      img.src = fb;
+      return;
+    }
+    img.remove(); return;
+  }
+  // Bundled platform logos are local files; if one somehow fails,
+  // drop the img and let the tile's letter mark show (v4.2).
+  if (img.classList && img.classList.contains('platform-logo')) { img.remove(); return; }
   if (!img.classList || !img.classList.contains('site-favicon')) return;
   if (!img.dataset.ddg) {
     img.dataset.ddg = '1';
@@ -1944,7 +2026,13 @@ async function loadSettingsIntoForm() {
   qs('#s-sched-time').value = cfg.scheduleTime || '';
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
-  try { qs('#s-tunnelmode').value = await K.tunnelModeGet(); } catch (_) { /* default */ }
+  // Personalization controls (v4.2).
+  qs('#s-density').value = cfg.density;
+  qs('#s-startpage').value = cfg.startPage;
+  qs('#s-thumbsize').value = cfg.thumbSize;
+  qs('#s-home-platforms').checked = cfg.homeShowPlatforms !== false;
+  qs('#s-home-sites').checked = cfg.homeShowSites !== false;
+  markAccentSwatches();
 }
 function bindSetting(sel, key, parse) {
   qs(sel).addEventListener('change', async (e) => {
@@ -1984,7 +2072,61 @@ qs('#s-lang').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); }
 });
-qs('#s-tunnelmode').addEventListener('change', async (e) => { await K.tunnelModeSet(e.target.value); });
+/* ------------------------------------------- personalization (v4.2) --
+ * Accent presets drive the --accent / --accent-strong variables the
+ * whole design system already consumes; density flips one attribute
+ * the stylesheet keys compact spacing on; the thumbnail size drives
+ * --thumb-w for every row; the Home toggles hide whole sections;
+ * the start page is honoured at boot. All persisted in cfg and
+ * applied live. */
+const ACCENTS = {
+  brass: ['#c8871a', '#a96f0e'],
+  blue: ['#4a90d9', '#3570b0'],
+  teal: ['#0e9594', '#0b7473'],
+  green: ['#2e9e5b', '#257f49'],
+  rose: ['#d64570', '#b23558'],
+  violet: ['#7a5fd0', '#6349ae'],
+};
+const THUMB_WIDTHS = { small: '64px', medium: '92px', large: '128px' };
+function applyAccent() {
+  const pair = ACCENTS[cfg.accent] || ACCENTS.brass;
+  document.documentElement.style.setProperty('--accent', pair[0]);
+  document.documentElement.style.setProperty('--accent-strong', pair[1]);
+}
+function markAccentSwatches() {
+  qsAll('#s-accent .swatch').forEach((b) => b.classList.toggle('active', b.dataset.accent === cfg.accent));
+}
+qsAll('#s-accent .swatch').forEach((b) => b.addEventListener('click', async () => {
+  cfg.accent = b.dataset.accent;
+  await K.settingSet('accent', cfg.accent);
+  applyAccent(); markAccentSwatches();
+}));
+function applyDensity() {
+  document.documentElement.dataset.density = cfg.density === 'compact' ? 'compact' : 'comfortable';
+}
+function applyThumbSize() {
+  document.documentElement.style.setProperty('--thumb-w', THUMB_WIDTHS[cfg.thumbSize] || THUMB_WIDTHS.medium);
+}
+function applyHomeSections() {
+  const pop = qs('#home-pop-wrap'); if (pop) pop.hidden = cfg.homeShowPlatforms === false;
+  const sites = qs('#home-sites-wrap'); if (sites) sites.hidden = cfg.homeShowSites === false;
+}
+function applyPersonalization() { applyAccent(); applyDensity(); applyThumbSize(); applyHomeSections(); }
+bindSetting('#s-density', 'density');
+qs('#s-density').addEventListener('change', applyDensity);
+bindSetting('#s-startpage', 'startPage');
+bindSetting('#s-thumbsize', 'thumbSize');
+qs('#s-thumbsize').addEventListener('change', applyThumbSize);
+qs('#s-home-platforms').addEventListener('change', async (e) => {
+  cfg.homeShowPlatforms = e.target.checked;
+  await K.settingSet('homeShowPlatforms', cfg.homeShowPlatforms);
+  applyHomeSections();
+});
+qs('#s-home-sites').addEventListener('change', async (e) => {
+  cfg.homeShowSites = e.target.checked;
+  await K.settingSet('homeShowSites', cfg.homeShowSites);
+  applyHomeSections();
+});
 qs('#s-reset').addEventListener('click', async () => {
   if (!window.confirm(T.confirmReset)) return;
   await K.resetConfig();
@@ -2035,7 +2177,8 @@ async function loadVersions() {
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
   for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'clipboardWatch',
-    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor']) {
+    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor',
+    'accent', 'density', 'startPage', 'thumbSize', 'homeShowPlatforms', 'homeShowSites']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
@@ -2054,6 +2197,7 @@ async function loadVersions() {
   // src/accounts.js. The stored values are left in place, unused.
   downloadsDir = await K.getDownloads().catch(() => '');
   applyTheme();
+  applyPersonalization();
   applyStrings();
   await loadSettingsIntoForm();
   loadVersions();
@@ -2080,6 +2224,7 @@ async function loadVersions() {
   // pump() call site is an enqueue or a download event that never comes
   // for a restored job.
   pump();
-  refreshDiagnostics();
-  go('home');
+  // Start page (v4.2 personalization): the page the app opens on,
+  // falling back to Home for anything unknown.
+  go(['home', 'queue', 'history', 'library'].includes(cfg.startPage) ? cfg.startPage : 'home');
 })();

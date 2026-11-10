@@ -379,18 +379,116 @@ async function playInfo(url) {
 }
 
 /**
- * Instagram session for api/v1: the cookies FILE of the Instagram
- * platform's account, parsed into a header. Browser mode resolves
- * to no session - nothing in the app ever materialises a browser's
- * cookies outside yt-dlp (see src/ig.js).
+ * Instagram session for api/v1, two sources (v4.2):
+ *  - the in-app login (primary): the session stored from the login
+ *    window's own session store when the user logged in there;
+ *  - the cookies FILE of the Instagram platform's account
+ *    (advanced alternative), parsed into a header.
+ * Browser mode resolves to no session - nothing in the app ever
+ * materialises a browser's cookies outside yt-dlp (see src/ig.js).
  */
 async function igSession(opts) {
+  if (opts && opts.igWebLogin) {
+    const stored = state.get('igWebSession');
+    if (stored && stored.header) return stored;
+    return null;
+  }
   if (opts && opts.cookiesFile) {
     try { return ig.cookieHeaderFromText(fs.readFileSync(String(opts.cookiesFile), 'utf8')); }
     catch (_) { return null; }
   }
   return null;
 }
+
+/* ------------------------------------------- Instagram in-app login --
+ * The user logs in on Instagram's OWN page in a dedicated window
+ * with its own persistent session ('persist:kaman-ig'). The app
+ * never sees or stores the password - it is typed into Instagram's
+ * page, inside Instagram's session. After a login lands (a
+ * sessionid cookie exists), the main process reads that session's
+ * cookies and stores the built session for igApiGet - the same
+ * cookies a browser would hold. If Instagram interrupts with a
+ * verification (challenge/checkpoint) page, the window stays open
+ * for the user to finish it there and the renderer is told to say
+ * so in plain words. */
+const IG_PARTITION = 'persist:kaman-ig';
+let igLoginWin = null;
+let igLoginTimer = null;
+
+function igSessionEvent(payload) {
+  if (win) win.webContents.send('ig:session', payload);
+}
+async function igReadWebSession() {
+  try {
+    const ses = session.fromPartition(IG_PARTITION);
+    const cookies = await ses.cookies.get({ url: 'https://www.instagram.com' });
+    return ig.sessionFromCookies(cookies);
+  } catch (_) { return null; }
+}
+async function igPollLogin() {
+  const built = await igReadWebSession();
+  if (built) {
+    state.set('igWebSession', built);
+    igSessionEvent({ loggedIn: true, challenge: false });
+    if (igLoginWin && !igLoginWin.isDestroyed()) igLoginWin.close();
+    return true;
+  }
+  return false;
+}
+ipcMain.handle('ig:login', async () => {
+  if (igLoginWin && !igLoginWin.isDestroyed()) { igLoginWin.focus(); return true; }
+  const ses = session.fromPartition(IG_PARTITION);
+  // The login page itself may be filtered: give this session the
+  // same route the app session uses.
+  try {
+    const rules = tunnel && tunnel.usingTunnel ? `socks5://127.0.0.1:${tunnel.port}` : '';
+    await ses.setProxy({ mode: rules ? 'fixed_servers' : 'direct', proxyRules: rules, proxyBypassRules: '<local>' });
+  } catch (_) { /* direct it is */ }
+  igLoginWin = new BrowserWindow({
+    width: 460, height: 720, title: 'Instagram',
+    autoHideMenuBar: true,
+    webPreferences: { partition: IG_PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  igLoginWin.loadURL('https://www.instagram.com/accounts/login/');
+  const onNav = (_e, url) => {
+    if (/\/(challenge|checkpoint|two_factor|accounts\/suspended)/.test(String(url || ''))) {
+      igSessionEvent({ loggedIn: false, challenge: true });
+    }
+    igPollLogin().catch(() => {});
+  };
+  igLoginWin.webContents.on('did-navigate', onNav);
+  igLoginWin.webContents.on('did-navigate-in-page', onNav);
+  igLoginTimer = setInterval(() => { igPollLogin().catch(() => {}); }, 2500);
+  igLoginWin.on('closed', () => {
+    igLoginWin = null;
+    if (igLoginTimer) { clearInterval(igLoginTimer); igLoginTimer = null; }
+    igPollLogin().catch(() => {});
+  });
+  return true;
+});
+ipcMain.handle('ig:logout', async () => {
+  try {
+    const ses = session.fromPartition(IG_PARTITION);
+    const cookies = await ses.cookies.get({ url: 'https://www.instagram.com' });
+    for (const c of cookies) {
+      const url = `https://${c.domain.replace(/^\./, '')}${c.path || '/'}`;
+      await ses.cookies.remove(url, c.name).catch(() => {});
+    }
+    await ses.clearStorageData({ storages: ['localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {});
+  } catch (_) { /* nothing to clear */ }
+  state.set('igWebSession', null);
+  igSessionEvent({ loggedIn: false, challenge: false });
+  return true;
+});
+ipcMain.handle('ig:sessionGet', async () => {
+  const stored = state.get('igWebSession');
+  if (stored && stored.header) return { loggedIn: true, challenge: false };
+  // A login may have completed in a previous run: the partition is
+  // persistent, so re-read it once before declaring logged-out.
+  const built = await igReadWebSession();
+  if (built) { state.set('igWebSession', built); return { loggedIn: true, challenge: false }; }
+  return { loggedIn: false, challenge: false };
+});
 
 /**
  * One api/v1 GET through the system curl. The transport had to

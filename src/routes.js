@@ -33,6 +33,7 @@ const ROUTE_DEFAULTS = {
   instagram: 'auto',
   tiktok: 'auto',
   x: 'auto',
+  play: 'auto',
   aparat: 'direct',
 };
 
