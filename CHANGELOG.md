@@ -4,6 +4,46 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.3.0] - 2026-11-10
+
+Two changes, both ordered by the owner: Google Play downloads had
+to actually work, and every site in the directory had to show its
+real logo.
+
+### Fixed
+
+- **Google Play downloads never worked from the owner's network.**
+  The v4.1 card pointed at APKPure's mirror, which refuses every
+  exit available there (diagnosed byte-identically in v4.1). The
+  mirror path is gone. The app now speaks the real Google Play
+  protocol itself: an anonymous session is minted on demand (the
+  Aurora Store project's public dispenser; no account, no
+  credentials), then details, purchase and delivery run over
+  Google's own FDFE endpoints, and the files Play serves - the
+  base APK plus split APKs and OBB / asset packs when the app has
+  them - download through the app's normal engine and routing.
+  Every landed file is verified against the checksum Play
+  declares for it; a mismatch deletes the file and says so.
+  Paid apps, removed apps and apps Play will not serve to this
+  kind of device each get their own plain-language answer in all
+  7 languages, and multi-part apps land together in one folder.
+
+### Added
+
+- **Bundled site icons for the whole directory.** The site's own
+  icon used to be fetched live per tile, so on a filtered or slow
+  connection the directory was a wall of letter marks. Icons are
+  now harvested once at packaging time (the site's own files,
+  then Google's favicon service, then DuckDuckGo), validated as
+  real images - favicon services' generic globe placeholders are
+  detected and rejected - downscaled, and bundled with the app:
+  629 of the 1,212 directory sites ship with their real logo
+  (3.2 MB total). Most of the rest are extractor variant names
+  whose derived host is a parked domain or no real service at
+  all - a letter mark is the honest icon for those. Tiles without
+  a harvested icon keep the live chain, and the letter mark
+  remains only as the last resort.
+
 ## [4.2.0] - 2026-11-10
 
 From the owner's hands-on test of v4.1.0, under one design directive:
