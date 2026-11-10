@@ -368,15 +368,26 @@ async function streamMatchInfo(url, proxy, opts) {
  * the session fetch is the fallback (it follows the app session's
  * own proxy rules, like the other main-process fetches).
  */
+let playBodySeq = 0;
 function playHttpViaCurl(req, proxy) {
   return new Promise((resolve, reject) => {
+    // The request body goes through a temp file, never stdin:
+    // Node's execFile input pipe and curl's stdin read deadlock
+    // on Windows (proven live - see src/gplayapi.js curlArgsFor).
+    let bodyFile = '';
+    if (req.body) {
+      bodyFile = path.join(require('os').tmpdir(), `kaman-play-${process.pid}-${++playBodySeq}.bin`);
+      try { fs.writeFileSync(bodyFile, req.body); } catch (_) { bodyFile = ''; }
+    }
+    const cleanup = () => { if (bodyFile) { try { fs.unlinkSync(bodyFile); } catch (_) { /* gone */ } } };
     execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
-      playclient.curlArgsFor(req, proxy),
+      playclient.curlArgsFor(req, proxy, bodyFile || undefined),
       {
         windowsHide: true, timeout: 180000, maxBuffer: 32 * 1024 * 1024,
-        encoding: 'buffer', input: req.body || undefined,
+        encoding: 'buffer',
       },
       (err, stdout) => {
+        cleanup();
         if (err && err.code === 'ENOENT') { reject(err); return; }
         const parsed = playclient.parseCurlBuffer(stdout || Buffer.alloc(0));
         // A parsed answer counts only when it is whole: a route

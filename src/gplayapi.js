@@ -207,10 +207,14 @@ function createPlayClient(deps) {
 
 /**
  * curl arguments for one protocol request. The response comes back
- * with headers included (-i) on stdout as raw bytes; a request
- * body, when present, is fed to curl's stdin (--data-binary @-).
+ * with headers included (-i) on stdout as raw bytes. A request
+ * body rides in a FILE (--data-binary @<bodyFile>): feeding it
+ * through stdin deadlocks on Windows - Node's execFile pipe and
+ * curl's stdin read never complete against each other (proven
+ * live on the owner's PC: identical call, stdin body hung past
+ * 90s with zero bytes; file body answered 200 in 3.5s).
  */
-function curlArgsFor(req, proxy) {
+function curlArgsFor(req, proxy, bodyFile) {
   // 150s, not a web-like timeout: on the owner's network the only
   // working route to the dispenser is the app's tunnel, whose exit
   // can take tens of seconds over a cold mint (measured live: a
@@ -223,7 +227,7 @@ function curlArgsFor(req, proxy) {
   if (req.method && req.method !== 'GET') args.push('-X', String(req.method));
   const headers = req.headers || {};
   for (const name of Object.keys(headers)) args.push('-H', `${name}: ${headers[name]}`);
-  if (req.body) args.push('--data-binary', '@-');
+  if (req.body) args.push('--data-binary', `@${bodyFile || '-'}`);
   args.push(String(req.url));
   return args;
 }

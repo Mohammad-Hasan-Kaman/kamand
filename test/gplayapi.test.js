@@ -196,7 +196,7 @@ test('resolve: delivery status 3 is play-paid, status 2 is play-not-supported', 
 
 /* ------------------------------------------------- curl transport ---- */
 
-test('curlArgsFor: proxy, headers, method and stdin body', () => {
+test('curlArgsFor: proxy, headers, method and file body', () => {
   const args = curlArgsFor({
     method: 'POST', url: 'https://auroraoss.com/api/auth',
     headers: { 'User-Agent': 'UA', 'Content-Type': 'application/json' },
@@ -206,7 +206,14 @@ test('curlArgsFor: proxy, headers, method and stdin body', () => {
   assert.ok(args.includes('socks5://127.0.0.1:1080'));
   assert.ok(args.includes('-X') && args.includes('POST'));
   assert.ok(args.includes('User-Agent: UA'));
-  assert.ok(args.includes('--data-binary') && args.includes('@-'));
+  assert.ok(args.includes('--data-binary') && args.includes('@-'),
+    'without a body file the args keep the stdin form (pure-shape pin)');
+  const withFile = curlArgsFor({
+    method: 'POST', url: 'https://auroraoss.com/api/auth',
+    headers: {}, body: Buffer.from('{}'),
+  }, '', 'C:\\Temp\\play-body.bin');
+  assert.ok(withFile.includes('@C:\\Temp\\play-body.bin'),
+    'a body file must be passed to --data-binary (stdin deadlocks on Windows)');
   assert.equal(args[args.length - 1], 'https://auroraoss.com/api/auth');
   const get = curlArgsFor({ method: 'GET', url: 'https://x', headers: {} }, '');
   assert.ok(!get.includes('--proxy'));
