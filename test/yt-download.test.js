@@ -28,6 +28,19 @@ const JOB = {
   subsMode: 'separate', thumbMode: 'separate', outDir: '/tmp/dl',
 };
 
+test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
+  const fnAt = src.indexOf('_downloadFile(job, proxy)');
+  assert.notEqual(fnAt, -1);
+  const body = src.slice(fnAt, fnAt + 7000);
+  const socksAt = body.indexOf("if (proxy && /^socks/i.test(proxy))");
+  assert.notEqual(socksAt, -1, 'a SOCKS-route branch must exist');
+  assert.ok(body.indexOf('const aria = this.aria2Path();') > socksAt,
+    'the SOCKS branch must precede the aria2 branch (aria2 cannot carry SOCKS)');
+  assert.match(body, /socks5h:\/\//, 'curl must resolve DNS through the tunnel (socks5h)');
+  assert.match(body, /_verifyDigest\(part, job\)/, 'the curl path must verify the digest before renaming');
+});
+
 test('aria2Path: found under vendor/aria2, absent -> null', () => {
   assert.ok(withAria.aria2Path().endsWith(path.join('aria2', 'aria2c.exe')));
   assert.equal(plain.aria2Path(), null);

@@ -443,7 +443,7 @@ function terminalErrorText(j, em) {
     return T.playIntegrity || em.slice(0, 240);
   }
   if (j && j.platform === 'play'
-    && /aria2c exited|HTTP 403|HTTP 404|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
+    && /aria2c exited|curl download failed|HTTP 403|HTTP 404|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
     return T.playRouteHint || em.slice(0, 240);
   }
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;

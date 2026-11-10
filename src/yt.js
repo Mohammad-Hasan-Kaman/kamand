@@ -887,6 +887,75 @@ class YtdlpService extends EventEmitter {
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
     send({ type: 'start' });
 
+    // SOCKS route (the app tunnel): neither aria2c (HTTP proxies
+    // only) nor the Node https fallback (no proxy support) can
+    // carry a SOCKS route - until v4.3 both silently went DIRECT,
+    // which is why Play files failed on the owner's network while
+    // the protocol itself answered through the tunnel: Google's
+    // CDN direct is reset-prone there, the tunnel is not. curl
+    // speaks SOCKS natively, so file jobs on a SOCKS route ride
+    // curl, with the same contract as the other engines: job
+    // headers in, .part on disk, digest verified before the
+    // rename, progress + done/error events out.
+    if (proxy && /^socks/i.test(proxy)) {
+      const dest = path.join(outDir, name);
+      const part = dest + '.part';
+      const headerArgs = [];
+      if (job.headers && typeof job.headers === 'object') {
+        for (const [k, v] of Object.entries(job.headers)) {
+          if (v) headerArgs.push('-H', `${k}: ${v}`);
+        }
+      }
+      const args = [
+        '-sS', '-L', '--fail', '--retry', '2', '--retry-delay', '3',
+        '--proxy', String(proxy).replace(/^socks5:\/\//i, 'socks5h://'),
+        ...headerArgs,
+        '-o', part, '--', job.url,
+      ];
+      const child = spawn(process.platform === 'win32' ? 'curl.exe' : 'curl',
+        args, { windowsHide: true });
+      this._jobs.set(id, child);
+      let lastError = '';
+      child.stderr.on('data', (chunk) => {
+        const t = chunk.toString();
+        if (/error|failed|curl:/i.test(t)) lastError = t.trim().slice(0, 240);
+        if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
+      });
+      let lastSize = 0;
+      let lastAt = Date.now();
+      const timer = setInterval(() => {
+        try {
+          const st = fs.statSync(part);
+          const now = Date.now();
+          const speedKb = Math.max(0, Math.round(((st.size - lastSize) / 1024) / Math.max(0.001, (now - lastAt) / 1000)));
+          lastSize = st.size; lastAt = now;
+          send({ type: 'progress', downloaded: Math.round(st.size / 1024), total: 0, speed: speedKb });
+        } catch (_) { /* the .part file appears once data flows */ }
+      }, 700);
+      child.on('error', (err) => {
+        clearInterval(timer);
+        this._jobs.delete(id);
+        send({ type: 'error', message: `failed to start curl: ${(err && err.message) || err}` });
+      });
+      child.on('close', async (code) => {
+        clearInterval(timer);
+        this._jobs.delete(id);
+        if (code !== 0) {
+          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          send({ type: 'error', message: lastError || `curl download failed (exit ${code})` });
+          return;
+        }
+        if (await this._verifyDigest(part, job)) {
+          try { fs.renameSync(part, dest); } catch (_) { /* keep the .part */ }
+          send({ type: 'done', title: job.title, dir: outDir });
+        } else {
+          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          send({ type: 'error', message: 'integrity check failed (digest mismatch)' });
+        }
+      });
+      return id;
+    }
+
     const aria = this.aria2Path();
     if (aria) {
       const headerArgs = [];
