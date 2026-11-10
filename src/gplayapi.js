@@ -211,7 +211,14 @@ function createPlayClient(deps) {
  * body, when present, is fed to curl's stdin (--data-binary @-).
  */
 function curlArgsFor(req, proxy) {
-  const args = ['-sS', '-i', '--max-time', '45'];
+  // 150s, not a web-like timeout: on the owner's network the only
+  // working route to the dispenser is the app's tunnel, whose exit
+  // can take tens of seconds over a cold mint (measured live: a
+  // plain GET through it at 25s in a slow window, and 45s caps
+  // turned working-but-slow answers into transport failures).
+  // The session is cached for 50 minutes, so the patience is paid
+  // at most once an hour.
+  const args = ['-sS', '-i', '--max-time', '150'];
   if (proxy) args.push('--proxy', String(proxy));
   if (req.method && req.method !== 'GET') args.push('-X', String(req.method));
   const headers = req.headers || {};

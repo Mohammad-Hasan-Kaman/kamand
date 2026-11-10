@@ -373,7 +373,7 @@ function playHttpViaCurl(req, proxy) {
     execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
       playclient.curlArgsFor(req, proxy),
       {
-        windowsHide: true, timeout: 60000, maxBuffer: 32 * 1024 * 1024,
+        windowsHide: true, timeout: 180000, maxBuffer: 32 * 1024 * 1024,
         encoding: 'buffer', input: req.body || undefined,
       },
       (err, stdout) => {
