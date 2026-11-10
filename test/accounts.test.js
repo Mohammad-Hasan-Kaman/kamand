@@ -22,6 +22,24 @@ test("weblogin resolves to the in-app-login flag (v4.2, Instagram's primary path
   assert.equal(A.modeOf(map, 'instagram'), 'weblogin');
 });
 
+test('weblogin generalizes: the yt-dlp platforms resolve to their platform id', () => {
+  // Owner's directive: the in-app login is NOT Instagram-only -
+  // every platform that restricts anonymous downloads offers it,
+  // and the main process turns the id into that platform's
+  // derived cookies file.
+  for (const id of ['youtube', 'tiktok', 'x', 'pinterest']) {
+    const map = { [id]: { mode: 'weblogin', browser: 'chrome', cookiesFile: '' } };
+    assert.deepEqual(A.resolveForPlatform(map, id), { webLogin: id }, id);
+    assert.equal(A.modeOf(map, id), 'weblogin', id);
+  }
+  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest']);
+});
+
+test('a stored weblogin on a platform without an in-app login resolves to nothing', () => {
+  const map = { play: { mode: 'weblogin', browser: 'chrome', cookiesFile: '' } };
+  assert.equal(A.resolveForPlatform(map, 'play'), null);
+});
+
 test('no entry -> off (null) for every platform', () => {
   assert.equal(A.resolveForPlatform(null, 'youtube'), null);
   assert.equal(A.resolveForPlatform({}, 'instagram'), null);

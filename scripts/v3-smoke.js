@@ -127,13 +127,46 @@ async function main() {
   check('platform page opens from the Home tile', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
   check('feature chips on the platform page', await ev('document.querySelectorAll("#pf-head .chip").length>3'));
   check('v4: per-platform account card', await ev('!!document.querySelector("#pf-account-mode") && !!document.querySelector("#pf-cookies-pick")'));
-  check('v4.1: account modes are off/browser/file (no inherit)', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="off,browser,file"'));
+  check('v4.2: youtube account modes lead with the in-app login (no inherit)', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
+  check('v4.2: youtube login block visible with its button', await ev('!document.querySelector("#pf-wl-login").hidden && !!document.querySelector("#pf-wl-login-btn")'));
   check('v4.1: per-platform connection card', await ev('!!document.querySelector("#pf-route-mode")'));
   check('v4.2: connection card shows the live route state', await ev('(document.querySelector("#pf-route-state").textContent||"").length>3'));
   check('v4.1: YouTube page contains the search section', await ev('!document.querySelector("#pf-search-section").hidden && !!document.querySelector("#search-input")'));
   check('v4.2: no explore block inside platform pages', await ev('!document.querySelector("#explore-wrap") && !document.querySelector("#explore-grid")'));
   check('v4.2: platform header carries the bundled logo', await ev('!!document.querySelector("#pf-head .platform-logo")'));
   await shot('v42-youtube-fa.png');
+
+  // v4.2 generalization: mechanically open the YouTube login
+  // window (NO credentials - just prove the real login page is
+  // reached) and probe what Google serves an embedded window.
+  await ev(`document.querySelector('#pf-wl-login-btn').click()`);
+  let loginTarget = null;
+  for (let i = 0; i < 30 && !loginTarget; i++) {
+    await sleep(1500);
+    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+    loginTarget = targets.find((t) => t.type === 'page'
+      && /accounts\.google\.com|youtube\.com/.test(t.url || '')
+      && !/renderer\/index\.html/.test(t.url || '')) || null;
+  }
+  check('v4.2: youtube login window opens on the real login page', !!loginTarget,
+    loginTarget ? loginTarget.url.slice(0, 80) : 'no window target');
+  if (loginTarget) {
+    try {
+      const ws2 = new WebSocket(loginTarget.webSocketDebuggerUrl);
+      await new Promise((res, rej) => { ws2.onopen = res; ws2.onerror = rej; });
+      const probe = await new Promise((res) => {
+        const to = setTimeout(() => res(''), 8000);
+        ws2.onmessage = (m) => {
+          const d = JSON.parse(m.data);
+          if (d.id === 99) { clearTimeout(to); res((d.result && d.result.result && d.result.result.value) || ''); }
+        };
+        ws2.send(JSON.stringify({ id: 99, method: 'Runtime.evaluate', params: { expression: 'document.title + " || " + (document.body ? document.body.innerText.slice(0, 300) : "")', returnByValue: true } }));
+      });
+      console.log('info  youtube login page probe:', String(probe).replace(/\s+/g, ' ').slice(0, 220));
+      ws2.close();
+      await fetch(`http://127.0.0.1:${PORT}/json/close/${loginTarget.id}`).catch(() => {});
+    } catch (e) { console.log('info  login window probe failed:', e.message); }
+  }
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
@@ -157,6 +190,17 @@ async function main() {
   check('v4.2: play page keeps the connection card', await ev('!!document.querySelector("#pf-route-mode") && (document.querySelector("#pf-route-state").textContent||"").length>3'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
+
+  // v4.2 generalization: TikTok, X and Pinterest lead with the
+  // in-app login too - same mode order, same login block.
+  for (const pid of ['tiktok', 'x', 'pinterest']) {
+    await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="${pid}"]').click()`);
+    await sleep(500);
+    check(`v4.2: ${pid} account modes lead with the in-app login`, await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
+    check(`v4.2: ${pid} login block visible with its button`, await ev('!document.querySelector("#pf-wl-login").hidden && !!document.querySelector("#pf-wl-login-btn")'));
+    await ev(`document.querySelector('[data-page="home"]').click()`);
+    await sleep(300);
+  }
 
   // settings: NO account card since v4.1 (accounts live on platform
   // pages only); the v3.1 always-on adult filter has NO settings UI

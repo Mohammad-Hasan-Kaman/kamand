@@ -36,6 +36,13 @@ contextBridge.exposeInMainWorld('kaman', {
   igLogout: () => ipcRenderer.invoke('ig:logout'),
   igSessionGet: () => ipcRenderer.invoke('ig:sessionGet'),
   onIgSession: (cb) => ipcRenderer.on('ig:session', (_e, s) => cb(s)),
+  // In-app login for the yt-dlp platforms (v4.2 generalization):
+  // same model as Instagram's - the main process owns the login
+  // window and its session; the renderer only drives the card.
+  wlLogin: (id) => ipcRenderer.invoke('wl:login', id),
+  wlLogout: (id) => ipcRenderer.invoke('wl:logout', id),
+  wlSessionGet: (id) => ipcRenderer.invoke('wl:sessionGet', id),
+  onWlSession: (cb) => ipcRenderer.on('wl:session', (_e, s) => cb(s)),
   toGif: (p) => ipcRenderer.invoke('media:toGif', p),
   onClipboardLink: (cb) => ipcRenderer.on('clipboard:link', (_e, u) => cb(u)),
 

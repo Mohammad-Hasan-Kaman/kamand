@@ -128,9 +128,42 @@ test('v42 item9: the in-app login is wired end to end', () => {
   assert.match(main, /sessionFromCookies/, 'main builds the session from the partition cookies');
   assert.match(main, /igWebSession/, 'the stored web session feeds igSession');
   assert.match(preload, /igLogin/, 'preload exposes the login controls');
-  assert.match(appJs, /syncIgModeOption/, 'the weblogin option exists only on the instagram page');
-  assert.match(appJs, /mode: 'weblogin'/, 'a first instagram visit defaults to the in-app login');
+  assert.match(appJs, /syncWebLoginOption/, 'the weblogin option is synced per platform page');
+  assert.match(appJs, /mode: 'weblogin'/, 'a first visit to a restricted platform defaults to the in-app login');
   assert.match(indexHtml, /id="pf-ig-login"/, 'the login block is on the platform page');
+});
+test('v42 item9b: the in-app login is generalized to every restricted platform', () => {
+  const main = read('main.js');
+  const preload = read('preload.js');
+  const A = require('../src/accounts');
+  // The mode is offered on all five restricted platforms, first in
+  // the select, and resolves to the platform flag for the yt-dlp
+  // four (Instagram keeps its api/v1 session flag).
+  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest']);
+  for (const id of ['youtube', 'tiktok', 'x', 'pinterest']) {
+    assert.deepEqual(A.resolveForPlatform({ [id]: { mode: 'weblogin' } }, id), { webLogin: id }, id);
+  }
+  // Main: per-platform partitions + derived cookies file + the
+  // opts/job translation at the IPC boundary (so the bot-wall
+  // rotation guard in yt.js sees real cookies and stays off).
+  assert.match(main, /require\('\.\/src\/weblogin'\)/, 'main uses the weblogin specs');
+  assert.match(main, /ipcMain\.handle\('wl:login'/, 'generic login IPC exists');
+  assert.match(main, /ipcMain\.handle\('wl:logout'/, 'generic logout IPC exists');
+  assert.match(main, /function resolveSessionOpts\(/, 'opts translation exists');
+  assert.match(main, /job\.webLogin/, 'download jobs translate the flag too');
+  assert.match(preload, /wlLogin/, 'preload exposes the generic login controls');
+  assert.match(indexHtml, /id="pf-wl-login"/, 'the generic login block is on the platform page');
+  assert.match(appJs, /renderWlLogin/, 'the renderer drives the generic login card');
+  // The generic card strings exist in all 7 languages, jargon-free
+  // in the primary wording.
+  for (const lg of Object.keys(DICTS)) {
+    const d = DICTS[lg];
+    for (const k of ['webLoginBtn', 'webLogoutBtn', 'webLoggedIn', 'webLoggedOut', 'webLoginNote', 'webChallengeNote']) {
+      assert.ok(d[k], `${k} ${lg}`);
+    }
+  }
+  assert.ok(!/کوکی/.test(DICTS.fa.webLoginNote), 'fa login note must not mention cookies');
+  assert.ok(!/cookies/i.test(DICTS.en.webLoginNote), 'en login note must not mention cookies');
 });
 test('v42 item9+directive: the primary instagram message has no jargon and names the next tap', () => {
   const fa = DICTS.fa.igAccountNeeded;

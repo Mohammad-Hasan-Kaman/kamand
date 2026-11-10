@@ -17,6 +17,7 @@ const media = require('./src/media');
 const streammatch = require('./src/streammatch');
 const gplay = require('./src/gplay');
 const ig = require('./src/ig');
+const weblogin = require('./src/weblogin');
 const github = require('./src/github');
 const state = require('./src/state');
 
@@ -55,6 +56,7 @@ app.whenReady().then(() => {
   yt.on('event', (e) => win && win.webContents.send('yt:event', e));
 
   createWindow(isDev);
+  initWebLogins();
   syncClipboardWatch();
   // Warm up connection in background once the UI is up
   setTimeout(() => { tunnel.ensure().catch(() => {}); }, 800);
@@ -314,8 +316,9 @@ function assertNotBlocked(url) {
 }
 ipcMain.handle('yt:search', async (_e, q, proxy, opts) => {
   await settleRoute(proxy);
-  if (proxy) return yt.search(q, withProxy(proxy), opts || null);
-  return withRouteFallback((p) => yt.search(q, p, opts || null));
+  opts = await resolveSessionOpts(opts || null);
+  if (proxy) return yt.search(q, withProxy(proxy), opts);
+  return withRouteFallback((p) => yt.search(q, p, opts));
 });
 
 /** Fetch through the app session (follows the tunnel proxy rules). */
@@ -490,6 +493,171 @@ ipcMain.handle('ig:sessionGet', async () => {
   return { loggedIn: false, challenge: false };
 });
 
+/* --------------------------------- in-app login, yt-dlp platforms --
+ * The generalization of the Instagram login above (owner's
+ * directive: the capability is not Instagram-only). Each of
+ * YouTube / TikTok / X / Pinterest gets the same treatment: its
+ * own login window on the platform's OWN login page, in its own
+ * persistent partition ('persist:kaman-<id>'), the same card
+ * states and the same security model - the password is typed into
+ * the platform's page and never touches the app.
+ *
+ * The difference is only in what the session feeds: yt-dlp takes
+ * cookies from a FILE, so the partition's platform cookies are
+ * converted (src/weblogin.js, pure) into a Netscape file in the
+ * user-data dir, and the IPC layer rewrites a { webLogin: <id> }
+ * opts/job flag into { cookiesFile: <that file> } before anything
+ * reaches the engine - from there on it is the exact file plumbing
+ * the advanced cookies-file mode has always used, and the bot-wall
+ * client rotation stays off because cookies are in use. */
+const wlWins = new Map();   // platformId -> BrowserWindow
+const wlTimers = new Map(); // platformId -> interval id
+
+function wlSessionEvent(payload) {
+  if (win) win.webContents.send('wl:session', payload);
+}
+function wlCookiesPath(id) {
+  return path.join(app.getPath('userData'), 'weblogin-cookies', `${id}.txt`);
+}
+async function wlPartitionProxy(ses) {
+  // The login pages themselves may be filtered: give these
+  // sessions the same route the app session uses (as IG's does).
+  try {
+    const rules = tunnel && tunnel.usingTunnel ? `socks5://127.0.0.1:${tunnel.port}` : '';
+    await ses.setProxy({ mode: rules ? 'fixed_servers' : 'direct', proxyRules: rules, proxyBypassRules: '<local>' });
+  } catch (_) { /* direct it is */ }
+}
+/**
+ * Rebuild one platform's derived cookies file from its login
+ * partition. Returns the file path when a live session exists;
+ * with no session, removes any stale file and returns null.
+ * The write is skipped when the content is unchanged.
+ */
+async function wlRefreshFile(id) {
+  const spec = weblogin.specFor(id);
+  if (!spec) return null;
+  let cookies = [];
+  try { cookies = await session.fromPartition(weblogin.partitionFor(id)).cookies.get({}); }
+  catch (_) { return null; }
+  const text = weblogin.sessionFileText(cookies, spec);
+  const file = wlCookiesPath(id);
+  if (!text) {
+    try { fs.rmSync(file, { force: true }); } catch (_) { /* none */ }
+    return null;
+  }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let cur = '';
+    try { cur = fs.readFileSync(file, 'utf8'); } catch (_) { /* new */ }
+    if (cur !== text) fs.writeFileSync(file, text, 'utf8');
+  } catch (_) { return null; }
+  return file;
+}
+async function wlHasSession(id) {
+  const spec = weblogin.specFor(id);
+  if (!spec) return false;
+  try {
+    const cookies = await session.fromPartition(weblogin.partitionFor(id)).cookies.get({});
+    return weblogin.hasSession(cookies, spec);
+  } catch (_) { return false; }
+}
+async function wlPollLogin(id) {
+  if (await wlHasSession(id)) {
+    await wlRefreshFile(id);
+    wlSessionEvent({ platform: id, loggedIn: true, challenge: false });
+    const w = wlWins.get(id);
+    if (w && !w.isDestroyed()) w.close();
+    return true;
+  }
+  return false;
+}
+ipcMain.handle('wl:login', async (_e, id) => {
+  const spec = weblogin.specFor(id);
+  if (!spec) return false;
+  const existing = wlWins.get(id);
+  if (existing && !existing.isDestroyed()) { existing.focus(); return true; }
+  const ses = session.fromPartition(weblogin.partitionFor(id));
+  await wlPartitionProxy(ses);
+  const w = new BrowserWindow({
+    width: 480, height: 760, title: spec.title,
+    autoHideMenuBar: true,
+    webPreferences: { partition: weblogin.partitionFor(id), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  wlWins.set(id, w);
+  w.loadURL(spec.loginUrl, { userAgent: spec.userAgent });
+  const onNav = (_ev, url) => {
+    if (spec.challengePattern.test(String(url || ''))) {
+      wlSessionEvent({ platform: id, loggedIn: false, challenge: true });
+    }
+    wlPollLogin(id).catch(() => {});
+  };
+  w.webContents.on('did-navigate', onNav);
+  w.webContents.on('did-navigate-in-page', onNav);
+  wlTimers.set(id, setInterval(() => { wlPollLogin(id).catch(() => {}); }, 2500));
+  w.on('closed', () => {
+    wlWins.delete(id);
+    const t = wlTimers.get(id);
+    if (t) { clearInterval(t); wlTimers.delete(id); }
+    wlPollLogin(id).catch(() => {});
+  });
+  return true;
+});
+ipcMain.handle('wl:logout', async (_e, id) => {
+  if (!weblogin.specFor(id)) return false;
+  try {
+    const ses = session.fromPartition(weblogin.partitionFor(id));
+    const cookies = await ses.cookies.get({});
+    for (const c of cookies) {
+      const url = `https://${c.domain.replace(/^\./, '')}${c.path || '/'}`;
+      await ses.cookies.remove(url, c.name).catch(() => {});
+    }
+    await ses.clearStorageData({ storages: ['localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {});
+  } catch (_) { /* nothing to clear */ }
+  try { fs.rmSync(wlCookiesPath(id), { force: true }); } catch (_) { /* none */ }
+  wlSessionEvent({ platform: id, loggedIn: false, challenge: false });
+  return true;
+});
+ipcMain.handle('wl:sessionGet', async (_e, id) => {
+  if (!weblogin.specFor(id)) return { loggedIn: false, challenge: false };
+  const loggedIn = await wlHasSession(id);
+  if (loggedIn) await wlRefreshFile(id);
+  return { loggedIn, challenge: false };
+});
+/**
+ * Boot + live maintenance of the derived files: regenerate each
+ * platform's file from its persistent partition (a login from a
+ * previous run keeps working), and keep it in step when the
+ * partition's cookies change - a login landing, a logout on the
+ * site, a session expiring.
+ */
+function initWebLogins() {
+  for (const id of weblogin.PLATFORM_IDS) {
+    wlRefreshFile(id).catch(() => {});
+    try {
+      session.fromPartition(weblogin.partitionFor(id)).cookies.on('changed', () => {
+        wlRefreshFile(id).catch(() => {});
+      });
+    } catch (_) { /* partition unavailable - lazy refresh still covers it */ }
+  }
+}
+/**
+ * Translate the renderer's { webLogin: <id> } flag into the
+ * cookies-file plumbing, at the IPC boundary. Returns the opts
+ * to hand the engine: with a stored login, { cookiesFile } (any
+ * file the user picked themselves still wins - an explicit choice
+ * beats the captured one); without one, the flag drops and the
+ * call runs anonymously, like 'off'.
+ */
+async function resolveSessionOpts(opts) {
+  if (!opts || !opts.webLogin) return opts || null;
+  const out = { ...opts };
+  const id = String(out.webLogin);
+  delete out.webLogin;
+  const file = await wlRefreshFile(id).catch(() => null);
+  if (file && !out.cookiesFile) out.cookiesFile = file;
+  return out;
+}
+
 /**
  * One api/v1 GET through the system curl. The transport had to
  * leave the fetch stack: Electron's session fetch answers a
@@ -599,6 +767,7 @@ async function githubInfo(url) {
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
+  opts = await resolveSessionOpts(opts || null);
   if (gplay.isPlayUrl(url)) return playInfo(url);
   if (github.isReleaseUrl(url)) {
     const info = await githubInfo(url);
@@ -624,8 +793,9 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
-  if (proxy) return yt.playlist(url, withProxy(proxy), opts || null);
-  return withRouteFallback((p) => yt.playlist(url, p, opts || null));
+  opts = await resolveSessionOpts(opts || null);
+  if (proxy) return yt.playlist(url, withProxy(proxy), opts);
+  return withRouteFallback((p) => yt.playlist(url, p, opts));
 });
 ipcMain.handle('yt:download', async (_e, job, proxy) => {
   assertNotBlocked(job && job.url);
@@ -637,13 +807,22 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   if (!proxy && tunnel) {
     try { await tunnel.ensure(); } catch (_) { /* proceed on current route */ }
   }
+  // An in-app login rides the job as a flag; it becomes the
+  // derived cookies file here, before the engine (and its
+  // bot-wall rotation guard) ever sees the job.
+  if (job && job.webLogin) {
+    const file = await wlRefreshFile(String(job.webLogin)).catch(() => null);
+    if (file && !job.cookiesFile) job.cookiesFile = file;
+    delete job.webLogin;
+  }
   return yt.download(job, withProxy(proxy));
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
-  if (proxy) return yt.directUrl(url, withProxy(proxy), opts || null, formatId);
-  return withRouteFallback((p) => yt.directUrl(url, p, opts || null, formatId));
+  opts = await resolveSessionOpts(opts || null);
+  if (proxy) return yt.directUrl(url, withProxy(proxy), opts, formatId);
+  return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId));
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));

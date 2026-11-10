@@ -39,6 +39,14 @@ paths, and primary-flow copy avoids jargon in all 7 languages.
   are on the card; a verification step from Instagram is surfaced in
   plain words with the window left open to finish it. The cookies
   file remains as a demoted "advanced" alternative.
+- **In-app login on every restricted platform.** The same login
+  leads the account card on YouTube, TikTok, X and Pinterest too -
+  each with its own window on the platform's own login page and its
+  own persistent session. For these, the app turns the window's
+  session into the cookies the download engine reads, regenerated
+  automatically when the session changes, so downloads, listings
+  and search run signed-in with no file to prepare by hand. The
+  cookies file remains the demoted advanced alternative everywhere.
 - **Google Play platform page.** Play joins the registry as a real
   platform: a tile in Home's "Popular platforms" strip and its own
   page carrying the existing APK card flow, with per-platform

@@ -1238,16 +1238,17 @@ function openPlatform(p) {
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
 function renderPfAccount(p) {
-  // Instagram's primary account path is the in-app login (v4.2,
-  // owner's design directive: assume the user can do nothing
-  // technical). A first visit with nothing stored defaults the
-  // Instagram entry to that mode so the Login button is simply
+  // The primary account path on every restricted platform is the
+  // in-app login (v4.2, owner's design directive: assume the user
+  // can do nothing technical - and his generalization: it is not
+  // an Instagram-only feature). A first visit with nothing stored
+  // defaults the entry to that mode so the Login button is simply
   // there; existing entries (off / browser / file) are untouched.
-  if (p.id === 'instagram' && !(cfg.platformAccounts && cfg.platformAccounts.instagram)) {
-    cfg.platformAccounts.instagram = { mode: 'weblogin', browser: 'chrome', cookiesFile: '' };
+  if (A.WEBLOGIN_PLATFORMS.includes(p.id) && !(cfg.platformAccounts && cfg.platformAccounts[p.id])) {
+    cfg.platformAccounts[p.id] = { mode: 'weblogin', browser: 'chrome', cookiesFile: '' };
     K.settingSet('platformAccounts', cfg.platformAccounts);
   }
-  syncIgModeOption(p);
+  syncWebLoginOption(p);
   const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
   // modeOf normalises a stored v4.0 'inherit' to the new default 'off'.
   qs('#pf-account-mode').value = A.modeOf(cfg.platformAccounts, p.id);
@@ -1259,19 +1260,20 @@ function renderPfAccount(p) {
   renderPfAccountRows();
   renderIgLogin();
 }
-/** The 'weblogin' mode exists only on the Instagram page: its
- *  option is inserted as the FIRST choice there and removed
- *  everywhere else, so no other platform can select it. */
-function syncIgModeOption(p) {
+/** The 'weblogin' mode belongs on every restricted platform's
+ *  page (Instagram, YouTube, TikTok, X, Pinterest): its option is
+ *  inserted as the FIRST choice there and removed everywhere else
+ *  (e.g. Google Play, whose account card is hidden anyway). */
+function syncWebLoginOption(p) {
   const sel = qs('#pf-account-mode');
   const existing = sel.querySelector('option[value="weblogin"]');
-  if (p.id === 'instagram' && !existing) {
+  if (A.WEBLOGIN_PLATFORMS.includes(p.id) && !existing) {
     const o = document.createElement('option');
     o.value = 'weblogin';
     o.dataset.i18n = 'accountWebLogin';
     o.textContent = T.accountWebLogin || '';
     sel.insertBefore(o, sel.firstChild);
-  } else if (p.id !== 'instagram' && existing) {
+  } else if (!A.WEBLOGIN_PLATFORMS.includes(p.id) && existing) {
     existing.remove();
   }
 }
@@ -1281,6 +1283,11 @@ function renderPfAccountRows() {
   qs('#pf-account-file-row').hidden = mode !== 'file';
   const ig = qs('#pf-ig-login');
   if (ig) ig.hidden = !(curPlatform && curPlatform.id === 'instagram' && mode === 'weblogin');
+  const wl = qs('#pf-wl-login');
+  if (wl) {
+    wl.hidden = !(curPlatform && curPlatform.id !== 'instagram' && mode === 'weblogin');
+    if (!wl.hidden) renderWlLogin();
+  }
 }
 /* ----------------------------------------- Instagram in-app login ----
  * The user logs in on Instagram's own page inside a dedicated app
@@ -1321,6 +1328,51 @@ if (K.onIgSession) {
     igSessionState = { loggedIn: !!(s && s.loggedIn), challenge: !!(s && s.challenge) };
     paintIgLogin();
     if (s && s.loggedIn) toast(T.igLoggedIn || '');
+  });
+}
+/* -------------------------------- in-app login, other platforms ----
+ * The same card as Instagram's, generalized (owner's directive:
+ * the capability is not Instagram-only). The user logs in on the
+ * platform's own page inside a dedicated app window; the app
+ * never sees the password and afterwards turns the window's
+ * session into the cookies the engine reads - no file picking,
+ * no technical step anywhere. States mirror Instagram's: not
+ * logged in (Login button), waiting/challenge, logged in
+ * (Logout button). */
+let wlSessionState = { loggedIn: false, challenge: false };
+async function renderWlLogin() {
+  if (!curPlatform || curPlatform.id === 'instagram') return;
+  if (K.wlSessionGet) {
+    try { wlSessionState = await K.wlSessionGet(curPlatform.id) || wlSessionState; } catch (_) { /* keep last */ }
+  }
+  paintWlLogin();
+}
+function paintWlLogin() {
+  const st = qs('#pf-wl-state');
+  if (!st) return;
+  st.textContent = wlSessionState.loggedIn ? (T.webLoggedIn || '') : (T.webLoggedOut || '');
+  qs('#pf-wl-login-btn').hidden = !!wlSessionState.loggedIn;
+  qs('#pf-wl-logout-btn').hidden = !wlSessionState.loggedIn;
+  qs('#pf-wl-challenge').hidden = !wlSessionState.challenge;
+}
+qs('#pf-wl-login-btn').addEventListener('click', async () => {
+  if (!curPlatform) return;
+  wlSessionState = { loggedIn: false, challenge: false };
+  paintWlLogin();
+  if (K.wlLogin) await K.wlLogin(curPlatform.id).catch(() => {});
+});
+qs('#pf-wl-logout-btn').addEventListener('click', async () => {
+  if (!curPlatform) return;
+  if (K.wlLogout) await K.wlLogout(curPlatform.id).catch(() => {});
+  wlSessionState = { loggedIn: false, challenge: false };
+  paintWlLogin();
+});
+if (K.onWlSession) {
+  K.onWlSession((s) => {
+    if (!s || !curPlatform || s.platform !== curPlatform.id) return;
+    wlSessionState = { loggedIn: !!s.loggedIn, challenge: !!s.challenge };
+    paintWlLogin();
+    if (s.loggedIn) toast(T.webLoggedIn || '');
   });
 }
 async function savePfAccount() {
