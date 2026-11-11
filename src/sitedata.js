@@ -1245,6 +1245,6 @@ function domainFor(name) {
 function isDroppedSite(name) {
   return SITE_DROP.includes(siteKey(name));
 }
-const api = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite };
-if (typeof module !== 'undefined' && module.exports) module.exports = api;
-if (typeof window !== 'undefined') window.KamanSiteData = api;
+const siteDataApi = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite };
+if (typeof module !== 'undefined' && module.exports) module.exports = siteDataApi;
+if (typeof window !== 'undefined') window.KamanSiteData = siteDataApi;
