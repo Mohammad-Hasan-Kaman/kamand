@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-11-11T19:59:32.933Z",
+ "generatedAt": "2026-11-11T20:29:48.060Z",
  "mode": "node",
  "sites": 868,
  "domains": 867,
@@ -52,10 +52,10 @@
   "zan-live.com"
  ],
  "bySource": {
-  "own": 217,
-  "google": 244,
-  "ddg": 4
+  "own": 1,
+  "google": 1,
+  "ddg": 0
  },
- "newBytes": 2502637,
+ "newBytes": 3852,
  "downscaled": 0
 }
