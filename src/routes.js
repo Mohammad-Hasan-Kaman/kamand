@@ -3,7 +3,12 @@
  * KamanTube - per-platform connection route policy (shared, pure).
  *
  * Whether a platform's traffic should go through the Aether tunnel
- * is a per-platform property (v4.1), stored in cfg.platformRoutes:
+ * is a per-platform property. Since v4.4 it is NOT a user setting:
+ * the platform page shows only the two connection modes (normal /
+ * my account) and the route is the app's own decision - the
+ * ROUTE_DEFAULTS below are the whole policy. (v4.1-v4.3 stored a
+ * per-platform choice in cfg.platformRoutes; those stored values
+ * are no longer read. policyOf is kept for compatibility.)
  *
  *   { <platformId>: 'auto' | 'direct' | 'tunnel' }
  *

@@ -57,4 +57,33 @@ function pickFolderThumbName(fileNames, folderName) {
   return null;
 }
 
-module.exports = { fileUrl, pickThumbName, pickFolderThumbName, IMAGE_EXTS };
+const MEDIA_EXTS_LOOSE = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v',
+  '.mp3', '.m4a', '.opus', '.ogg', '.wav', '.flac'];
+
+/**
+ * Loose folder thumbnail (v4.4): the exact-stem rule above breaks in
+ * the wild - yt-dlp truncates long file stems while the folder keeps
+ * the full "<title> [<id>]" name, so the downloaded thumbnail's stem
+ * rarely equals the folder name (the owner's Taheri download is one:
+ * truncated title, no id suffix). Fall back in order: an image whose
+ * stem matches one of the folder's media files, then the folder's
+ * only image when there is exactly one.
+ */
+function pickFolderThumbLoose(fileNames, folderName) {
+  const exact = pickFolderThumbName(fileNames, folderName);
+  if (exact) return exact;
+  if (!Array.isArray(fileNames)) return null;
+  const images = fileNames.filter((n) => IMAGE_EXTS.includes(
+    String(n).slice(String(n).lastIndexOf('.')).toLowerCase()));
+  if (!images.length) return null;
+  for (const n of fileNames) {
+    const ext = String(n).slice(String(n).lastIndexOf('.')).toLowerCase();
+    if (!MEDIA_EXTS_LOOSE.includes(ext)) continue;
+    const hit = pickThumbName(fileNames, n);
+    if (hit) return hit;
+  }
+  if (images.length === 1) return images[0];
+  return null;
+}
+
+module.exports = { fileUrl, pickThumbName, pickFolderThumbName, pickFolderThumbLoose, IMAGE_EXTS };

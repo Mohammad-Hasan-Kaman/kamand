@@ -63,8 +63,7 @@ let net = { state: 'checking', ip: null, country: null, usingTunnel: false, prot
 let downloadsDir = '';
 const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
-  subsMode: 'separate', thumbMode: 'separate', defaultSubLang: '',
-  platformAccounts: {}, platformRoutes: {}, clipboardWatch: false,
+  platformAccounts: {}, clipboardWatch: false,
   retryFailed: 0, scheduleEnabled: false, scheduleTime: '', scheduleArmedFor: 0,
   // Personalization (v4.2): accent preset name, interface density,
   // start page, list thumbnail size, Home section visibility.
@@ -182,7 +181,7 @@ let wasUsingTunnel = false;
 K.onTunnelStatus((s) => {
   net = { ...net, ...s };
   proxy = s && s.usingTunnel && s.port ? `socks5h://127.0.0.1:${s.port}` : '';
-  renderPfRouteState();
+  renderPfConnState();
   // A route appearing can un-stick jobs queued while the tunnel was down.
   if (s && s.usingTunnel) pump();
   // History rows rendered before the tunnel settled may have lost
@@ -232,18 +231,27 @@ function accountOpts(url) {
   return A.resolveForUrl(cfg.platformAccounts, url, P.detect);
 }
 /**
- * Connection route for one URL (v4.1): the per-platform policy in
- * cfg.platformRoutes (src/routes.js) decides between the tunnel
- * snapshot and the explicit 'direct' route. Aparat defaults to
- * 'direct' (an Iranian service - the tunnel is a detour for it).
+ * Connection route for one URL (v4.4): there is no user-facing
+ * route choice anymore - the platform page shows only the two
+ * connection modes (normal / my account) and the app itself
+ * decides the route. The built-in defaults in src/routes.js are
+ * the whole policy: 'auto' (the app decides) everywhere, 'direct'
+ * for Aparat (an Iranian service - the tunnel is a detour for it).
+ * Stored v4.1-v4.3 platformRoutes are no longer read.
  */
 function routeArgFor(url) {
   const id = R.routeIdForUrl(url, P.detect);
-  return R.routeArg(R.policyOf(cfg.platformRoutes, id), proxy);
+  return R.routeArg(R.ROUTE_DEFAULTS[id] || 'auto', proxy);
 }
 function jobOptions(input) {
+  // Subtitle/thumbnail placement is not a global setting anymore
+  // (v4.4): the download preview asks per download, and only when
+  // the content actually offers subtitles; the thumbnail file is
+  // always written next to the video (Library/History visuals and
+  // players rely on it). Jobs created without a preview (queue
+  // restore, listings) use these defaults.
   const base = {
-    subsMode: cfg.subsMode, thumbMode: cfg.thumbMode,
+    subsMode: 'separate', thumbMode: 'separate',
     rateLimitKb: cfg.rateLimitKb || 0,
   };
   if (!input || input.useAccount !== false) Object.assign(base, accountOpts(input && input.url) || {});
@@ -381,7 +389,7 @@ async function pump() {
         // retry) pins direct; otherwise the URL's platform policy
         // decides. routePolicy is remembered so the geo-flip below
         // never overrides a platform pinned to the tunnel.
-        j.routePolicy = R.policyOf(cfg.platformRoutes, R.routeIdForUrl(j.url, P.detect));
+        j.routePolicy = R.ROUTE_DEFAULTS[R.routeIdForUrl(j.url, P.detect)] || 'auto';
         j.route = j.forceDirect ? 'direct' : routeArgFor(j.url);
         j.usedProxy = j.route && j.route !== 'direct' ? j.route : '';
         paintJob(j);
@@ -805,25 +813,22 @@ function mountPreview(mount, info, sourceUrl) {
       ${info.streamMatch ? `<div class="status-line warn-line">${esc(T.streamMatchNote)}</div>` : ''}
       <div class="opt-label">${esc(T.quality)}</div>
       <div class="q-list" data-role="qualities"></div>
+      ${((info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) || accountOpts(sourceUrl)) ? `
       <div class="opt-row">
+        ${(info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) ? `
         <label class="opt-field"><span>${esc(T.subtitles)}</span>
           <select data-role="sublang">${subOpts}</select></label>
         <label class="opt-field"><span>${esc(T.subsMode)}</span>
           <select data-role="subsmode">
             <option value="separate">${esc(T.modeSeparate)}</option>
             <option value="disabled">${esc(T.modeDisabled)}</option>
-          </select></label>
-        <label class="opt-field"><span>${esc(T.thumbMode)}</span>
-          <select data-role="thumbmode">
-            <option value="separate">${esc(T.modeSeparate)}</option>
-            <option value="disabled">${esc(T.modeDisabled)}</option>
-          </select></label>
+          </select></label>` : ''}
         ${accountOpts(sourceUrl) ? `<label class="opt-field"><span>${esc(T.sessUse)}</span>
           <select data-role="sessuse">
             <option value="on">${esc(T.sessInherit)}</option>
             <option value="off">${esc(T.sessOff)}</option>
           </select></label>` : ''}
-      </div>
+      </div>` : ''}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
@@ -862,22 +867,17 @@ function mountPreview(mount, info, sourceUrl) {
   for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated);
   qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
 
-  qs('[data-role="subsmode"]', wrap).value = cfg.subsMode;
-  qs('[data-role="thumbmode"]', wrap).value = cfg.thumbMode;
   const subSel = qs('[data-role="sublang"]', wrap);
-  if (cfg.defaultSubLang) {
-    const has = [...subSel.options].some((o) => o.value === cfg.defaultSubLang);
-    if (has) subSel.value = cfg.defaultSubLang;
-  }
+  const subsModeSel = qs('[data-role="subsmode"]', wrap);
   const sessSel = qs('[data-role="sessuse"]', wrap);
   const base = () => ({
     url: info.url || sourceUrl, title: info.title, platform,
-    thumb: info.thumb, subLang: subSel.value || '',
+    thumb: info.thumb, subLang: subSel ? subSel.value || '' : '',
     ...(info.directMap ? { directMap: info.directMap } : {}),
     subLangs: (info.subtitles || []).map((s) => s.lang),
     subAutoLangs: (info.autoSubtitles || []).map((s) => s.lang),
-    subsMode: qs('[data-role="subsmode"]', wrap).value,
-    thumbMode: qs('[data-role="thumbmode"]', wrap).value,
+    subsMode: subsModeSel ? subsModeSel.value : 'separate',
+    thumbMode: 'separate',
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
   });
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
@@ -1241,11 +1241,9 @@ function openPlatform(p) {
   curPlatform = p;
   go('platform');
   renderPfAccount(p);
-  renderPfRoute(p);
-  maybeShowVpnNotice(p);
   qs('#pf-search-section').hidden = p.id !== 'youtube';
-  // Google Play has no account concept (v4.2): its card is hidden;
-  // every other platform keeps its own account card.
+  // Google Play has no account concept: downloads there are always
+  // anonymous, so the connection card is hidden on its page.
   qs('#pf-account-card').hidden = p.id === 'play';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
@@ -1265,21 +1263,33 @@ function openPlatform(p) {
   qs('#pf-url').focus();
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
+/* Connection, two states only (v4.4, owner's order): the platform
+ * page offers exactly «Normal» (no account, no session) and «With
+ * my account» (the in-app login). Which route the traffic takes is
+ * the app's own decision and is not shown as a choice; the card
+ * carries one plain status line instead. The older technical
+ * methods (browser session / cookies file) survive only inside a
+ * collapsed Advanced block, so a stored v4.1-v4.3 setup keeps
+ * working without polluting the primary flow. */
+function connUiState(p) {
+  return A.modeOf(cfg.platformAccounts, p.id) === 'off' ? 'normal' : 'account';
+}
 function renderPfAccount(p) {
-  // The primary account path on every restricted platform is the
-  // in-app login (v4.2, owner's design directive: assume the user
-  // can do nothing technical - and his generalization: it is not
-  // an Instagram-only feature). A first visit with nothing stored
-  // defaults the entry to that mode so the Login button is simply
-  // there; existing entries (off / browser / file) are untouched.
+  // A first visit with nothing stored defaults the entry to the
+  // in-app login so the Login button is simply there; existing
+  // entries (off / browser / file / weblogin) are untouched.
   if (A.WEBLOGIN_PLATFORMS.includes(p.id) && !(cfg.platformAccounts && cfg.platformAccounts[p.id])) {
     cfg.platformAccounts[p.id] = { mode: 'weblogin', browser: 'chrome', cookiesFile: '' };
     K.settingSet('platformAccounts', cfg.platformAccounts);
   }
-  syncWebLoginOption(p);
   const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
-  // modeOf normalises a stored v4.0 'inherit' to the new default 'off'.
-  qs('#pf-account-mode').value = A.modeOf(cfg.platformAccounts, p.id);
+  const state = connUiState(p);
+  qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.conn === state));
+  // The Advanced select mirrors the stored method; 'off' has no
+  // advanced method, so it shows the in-app login (the method that
+  // choosing «With my account» would activate).
+  const stored = A.modeOf(cfg.platformAccounts, p.id);
+  qs('#pf-account-mode').value = stored === 'off' ? 'weblogin' : stored;
   qs('#pf-account-browser').value = entry.browser || 'chrome';
   qs('#pf-cookies-path').textContent = entry.cookiesFile
     ? entry.cookiesFile.split(/[\\/]/).pop()
@@ -1287,28 +1297,13 @@ function renderPfAccount(p) {
   qs('#pf-cookies-path').title = entry.cookiesFile || '';
   renderPfAccountRows();
   renderIgLogin();
-}
-/** The 'weblogin' mode belongs on every restricted platform's
- *  page (Instagram, YouTube, TikTok, X, Pinterest): its option is
- *  inserted as the FIRST choice there and removed everywhere else
- *  (e.g. Google Play, whose account card is hidden anyway). */
-function syncWebLoginOption(p) {
-  const sel = qs('#pf-account-mode');
-  const existing = sel.querySelector('option[value="weblogin"]');
-  if (A.WEBLOGIN_PLATFORMS.includes(p.id) && !existing) {
-    const o = document.createElement('option');
-    o.value = 'weblogin';
-    o.dataset.i18n = 'accountWebLogin';
-    o.textContent = T.accountWebLogin || '';
-    sel.insertBefore(o, sel.firstChild);
-  } else if (!A.WEBLOGIN_PLATFORMS.includes(p.id) && existing) {
-    existing.remove();
-  }
+  renderPfConnState();
 }
 function renderPfAccountRows() {
-  const mode = qs('#pf-account-mode').value;
-  qs('#pf-account-browser-row').hidden = mode !== 'browser';
-  qs('#pf-account-file-row').hidden = mode !== 'file';
+  const mode = A.modeOf(cfg.platformAccounts, curPlatform ? curPlatform.id : '');
+  const adv = qs('#pf-account-mode').value;
+  qs('#pf-account-browser-row').hidden = adv !== 'browser';
+  qs('#pf-account-file-row').hidden = adv !== 'file';
   const ig = qs('#pf-ig-login');
   if (ig) ig.hidden = !(curPlatform && curPlatform.id === 'instagram' && mode === 'weblogin');
   const wl = qs('#pf-wl-login');
@@ -1317,6 +1312,36 @@ function renderPfAccountRows() {
     if (!wl.hidden) renderWlLogin();
   }
 }
+/** Live connection line (v4.4): one plain sentence about the route
+ * right now - secure connection when the app's tunnel is up,
+ * direct otherwise. No policy names, no jargon. Refreshed on
+ * tunnel status events and when a platform page opens. */
+function renderPfConnState() {
+  const el = qs('#pf-conn-state');
+  if (!el || !curPlatform || page !== 'platform') return;
+  el.textContent = net.usingTunnel ? (T.connSecure || '') : (T.connDirect || '');
+}
+qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.addEventListener('click', async () => {
+  if (!curPlatform) return;
+  const prev = (cfg.platformAccounts && cfg.platformAccounts[curPlatform.id]) || {};
+  if (b.dataset.conn === 'normal') {
+    cfg.platformAccounts[curPlatform.id] = { ...prev, mode: 'off' };
+  } else {
+    // «With my account»: the in-app login, unless an advanced
+    // method (browser / file) is already the stored one - that
+    // setup stays in force until changed inside Advanced.
+    const keep = ['browser', 'file'].includes(prev.mode) ? prev.mode : 'weblogin';
+    cfg.platformAccounts[curPlatform.id] = {
+      mode: keep, browser: prev.browser || 'chrome', cookiesFile: prev.cookiesFile || '',
+    };
+  }
+  await K.settingSet('platformAccounts', cfg.platformAccounts);
+  renderPfAccount(curPlatform);
+}));
+qs('#pf-conn-advanced-toggle').addEventListener('click', () => {
+  const box = qs('#pf-conn-advanced');
+  box.hidden = !box.hidden;
+});
 /* ----------------------------------------- Instagram in-app login ----
  * The user logs in on Instagram's own page inside a dedicated app
  * window (main process, its own session); the app never sees the
@@ -1413,7 +1438,7 @@ async function savePfAccount() {
   };
   await K.settingSet('platformAccounts', cfg.platformAccounts);
 }
-qs('#pf-account-mode').addEventListener('change', () => { renderPfAccountRows(); savePfAccount(); });
+qs('#pf-account-mode').addEventListener('change', async () => { await savePfAccount(); if (curPlatform) renderPfAccount(curPlatform); });
 qs('#pf-account-browser').addEventListener('change', savePfAccount);
 qs('#pf-cookies-pick').addEventListener('click', async () => {
   const f = await K.pickCookiesFile();
@@ -1426,79 +1451,6 @@ qs('#pf-cookies-pick').addEventListener('click', async () => {
     renderPfAccount(curPlatform);
   }
 });
-/* ------------------------------------------- platform connection ----
- * Per-platform route policy (v4.1): the select on each platform page
- * writes cfg.platformRoutes; resolution lives in src/routes.js. */
-function renderPfRoute(p) {
-  qs('#pf-route-mode').value = R.policyOf(cfg.platformRoutes, p.id);
-  renderPfRouteState();
-}
-/**
- * Live route state (v4.2): the Connection card also says what route
- * this platform's traffic takes RIGHT NOW - the stored policy
- * resolved against the tunnel's live state, mirroring the main
- * process's own resolution (direct policy -> direct; tunnel policy
- * -> the tunnel, up or down; auto -> the tunnel when it is up,
- * direct otherwise). Refreshed on tunnel status events.
- */
-function pfRouteStateText(p) {
-  const policy = R.policyOf(cfg.platformRoutes, p.id);
-  if (policy === 'direct') return T.routeStateDirect || '';
-  if (policy === 'tunnel') return net.usingTunnel ? (T.routeStateTunnelUp || '') : (T.routeStateTunnelDown || '');
-  return net.usingTunnel ? (T.routeStateTunnelUp || '') : (T.routeStateDirect || '');
-}
-function renderPfRouteState() {
-  const el = qs('#pf-route-state');
-  if (!el || !curPlatform || page !== 'platform') return;
-  el.textContent = ((T.routeCurrent || '') + ' ' + pfRouteStateText(curPlatform)).trim();
-}
-async function savePfRoute() {
-  if (!curPlatform) return;
-  cfg.platformRoutes[curPlatform.id] = qs('#pf-route-mode').value;
-  await K.settingSet('platformRoutes', cfg.platformRoutes);
-  renderPfRouteState();
-  maybeShowVpnNotice(curPlatform);
-}
-qs('#pf-route-mode').addEventListener('change', savePfRoute);
-
-/* ------------------------------------------- VPN-on notice ----------
- * Quiet inline heads-up (v4.1): when a platform's effective route is
- * DIRECT but a system proxy/VPN is on, the user's own proxy - not the
- * app - is what would carry (and slow) the traffic. Detection runs in
- * the main process (Electron session.resolveProxy on a probe session
- * the app never reconfigures), once per platform per app session.
- * Inline only, dismissible, remembered for the session; if detection
- * is unavailable nothing is shown. */
-const PLATFORM_HOME_URLS = {
-  youtube: 'https://www.youtube.com/',
-  pinterest: 'https://www.pinterest.com/',
-  instagram: 'https://www.instagram.com/',
-  tiktok: 'https://www.tiktok.com/',
-  x: 'https://x.com/',
-  play: 'https://play.google.com/',
-};
-const vpnProbeCache = new Map();
-const vpnDismissed = new Set();
-async function maybeShowVpnNotice(p) {
-  const box = qs('#pf-vpn-notice');
-  if (!box) return;
-  box.hidden = true;
-  if (!p || vpnDismissed.has(p.id)) return;
-  if (R.policyOf(cfg.platformRoutes, p.id) !== 'direct') return;
-  const url = PLATFORM_HOME_URLS[p.id];
-  if (!url || !K.systemProxyFor) return;
-  if (!vpnProbeCache.has(p.id)) {
-    try { vpnProbeCache.set(p.id, String(await K.systemProxyFor(url) || '')); }
-    catch (_) { vpnProbeCache.set(p.id, ''); }
-  }
-  if (curPlatform !== p || page !== 'platform') return; // user moved on
-  if (/\bPROXY\b|\bSOCKS/.test(vpnProbeCache.get(p.id))) box.hidden = false;
-}
-qs('#pf-vpn-close').addEventListener('click', () => {
-  if (curPlatform) vpnDismissed.add(curPlatform.id);
-  qs('#pf-vpn-notice').hidden = true;
-});
-
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 qs('#pf-search').addEventListener('click', () => {
   // Search lives inside the YouTube page itself now (v4.1): the
@@ -1593,6 +1545,17 @@ function faviconImg(name) {
   const bundled = siteIconManifest[domain];
   if (bundled) {
     return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" data-stage="bundled" src="assets/site-icons/${esc(bundled)}">`;
+  }
+  // Parent-domain fallback (v4.4): a subdomain the harvest could
+  // not cover (m.example.com, music.example.com) shows its parent
+  // domain's bundled icon instead of depending on the network -
+  // the same brand, offline. Only when a bundled parent exists.
+  const parts = domain.split('.');
+  for (let i = 1; i < parts.length - 1; i++) {
+    const parent = parts.slice(i).join('.');
+    if (siteIconManifest[parent]) {
+      return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" data-stage="bundled" src="assets/site-icons/${esc(siteIconManifest[parent])}">`;
+    }
   }
   return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" src="https://${d}/favicon.ico">`;
 }
@@ -2139,9 +2102,6 @@ async function loadSettingsIntoForm() {
   qs('#s-concurrency').value = cfg.concurrency;
   qs('#s-ratelimit').value = cfg.rateLimitKb;
   qs('#s-quality').value = cfg.defaultQuality;
-  qs('#s-subsmode').value = cfg.subsMode;
-  qs('#s-thumbmode').value = cfg.thumbMode;
-  qs('#s-sublang').value = cfg.defaultSubLang;
   qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
   qs('#s-retryfailed').value = String(cfg.retryFailed || 0);
   qs('#s-sched-enabled').checked = !!cfg.scheduleEnabled;
@@ -2168,9 +2128,6 @@ qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
 bindSetting('#s-quality', 'defaultQuality');
 bindSetting('#s-concurrency', 'concurrency', (v) => Math.min(5, Math.max(1, parseInt(v, 10) || 2)));
 bindSetting('#s-ratelimit', 'rateLimitKb', (v) => Math.max(0, parseInt(v, 10) || 0));
-bindSetting('#s-subsmode', 'subsMode');
-bindSetting('#s-thumbmode', 'thumbMode');
-bindSetting('#s-sublang', 'defaultSubLang');
 qs('#s-clipwatch').addEventListener('change', async (e) => {
   cfg.clipboardWatch = e.target.checked;
   await K.settingSet('clipboardWatch', cfg.clipboardWatch);
@@ -2298,7 +2255,7 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'subsMode', 'thumbMode', 'defaultSubLang', 'clipboardWatch',
+  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'clipboardWatch',
     'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor',
     'accent', 'density', 'startPage', 'thumbSize', 'homeShowPlatforms', 'homeShowSites']) {
     const v = await K.settingGet(key).catch(() => null);
@@ -2306,12 +2263,11 @@ async function loadVersions() {
   }
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
-  const savedRoutes = await K.settingGet('platformRoutes').catch(() => null);
-  if (savedRoutes && typeof savedRoutes === 'object') cfg.platformRoutes = savedRoutes;
-  // v3.2: subtitle/thumbnail embedding was removed - a stored 'embedded'
-  // mode now means 'separate' (files next to the video).
-  if (cfg.subsMode === 'embedded') cfg.subsMode = 'separate';
-  if (cfg.thumbMode === 'embedded') cfg.thumbMode = 'separate';
+  // v4.4: stored platformRoutes and the global subsMode / thumbMode /
+  // defaultSubLang settings are no longer read. Routing is the app's
+  // own decision (src/routes.js defaults) and subtitle/thumbnail
+  // choices live in the download preview only. Stored values are
+  // left in place, unused.
   // v4.1 migration: the global account triple (accountMode /
   // accountBrowser / cookiesFile) and the v3.0 cookiesBrowser key are
   // no longer read - account access is per platform only, and a

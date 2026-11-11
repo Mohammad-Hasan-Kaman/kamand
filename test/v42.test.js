@@ -74,10 +74,13 @@ test('v42 item4: the library page carries the presence note in all languages', (
 });
 
 /* ---------------------------------------------------------- item 5 ------ */
-test('v42 item5: settings has the five designed sections and no network card', () => {
-  for (const key of ['secGeneral', 'secDownloads', 'secSubsThumb', 'secAppearance', 'secAboutCard']) {
+test('v42 item5: settings has the designed sections and no network card', () => {
+  // v4.4 removed the secSubsThumb section at the owner's order
+  // (subtitle/thumbnail choices live in the download preview now).
+  for (const key of ['secGeneral', 'secDownloads', 'secAppearance', 'secAboutCard']) {
     assert.match(indexHtml, new RegExp(`data-i18n="${key}"`), `settings section ${key} present`);
   }
+  assert.doesNotMatch(indexHtml, /id="s-subsmode"|id="s-thumbmode"|id="s-sublang"/, 'global sub/thumb settings removed in v4.4');
   assert.doesNotMatch(indexHtml, /id="page-diagnostics"/, 'diagnostics panel removed');
   assert.doesNotMatch(indexHtml, /secNetwork/, 'global network section removed from settings');
 });
@@ -96,16 +99,11 @@ test('v42 item6: no global connection UI remains; the platform card shows the li
   assert.doesNotMatch(indexHtml, /id="net-chip"/, 'topbar connection chip removed');
   assert.doesNotMatch(indexHtml, /id="s-tunnelmode"/, 'global tunnel setting removed');
   assert.doesNotMatch(appJs, /refreshDiagnostics|renderNetChip/, 'removed renderers stay removed');
-  assert.match(indexHtml, /id="pf-route-state"/, 'platform connection card has the live state line');
-  assert.match(appJs, /function pfRouteStateText\(/, 'route state text is derived from policy + tunnel status');
-  for (const lg of Object.keys(DICTS)) {
-    const d = DICTS[lg];
-    assert.ok(d.routeCurrent && d.routeStateDirect && d.routeStateTunnelUp && d.routeStateTunnelDown, `route state strings ${lg}`);
-  }
-});
-test('v42 item6+directive: auto is framed as the app deciding, in all languages', () => {
-  assert.match(DICTS.fa.routeOptAuto, /برنامه تصمیم می‌گیرد/);
-  assert.match(DICTS.en.routeOptAuto, /the app decides/);
+  // v4.4 supersedes the state line's form: the merged connection
+  // card carries ONE plain line (#pf-conn-state, renderPfConnState)
+  // and no policy-derived route text at all.
+  assert.match(indexHtml, /id="pf-conn-state"/, 'platform connection card has the plain state line');
+  assert.match(appJs, /function renderPfConnState\(/, 'state line derives from the live tunnel status only');
 });
 
 /* ---------------------------------------------------------- item 8 ------ */
@@ -128,7 +126,7 @@ test('v42 item9: the in-app login is wired end to end', () => {
   assert.match(main, /sessionFromCookies/, 'main builds the session from the partition cookies');
   assert.match(main, /igWebSession/, 'the stored web session feeds igSession');
   assert.match(preload, /igLogin/, 'preload exposes the login controls');
-  assert.match(appJs, /syncWebLoginOption/, 'the weblogin option is synced per platform page');
+  assert.match(indexHtml, /<option value="weblogin" data-i18n="accountWebLogin">/, 'the weblogin method is a static option of the advanced select (v4.4)');
   assert.match(appJs, /mode: 'weblogin'/, 'a first visit to a restricted platform defaults to the in-app login');
   assert.match(indexHtml, /id="pf-ig-login"/, 'the login block is on the platform page');
 });

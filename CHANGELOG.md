@@ -4,6 +4,44 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.4.0] - 2026-11-11
+
+From the owner's test of v4.3.0: platform connection was still
+confusing, the global subtitle/thumbnail settings did not belong
+in Settings, and Library/History rows and directory icons still
+did not show images in real use.
+
+### Changed
+
+- **Platform connection is two states now.** Each platform page
+  shows exactly «Normal» (no account, no session) and «With my
+  account» (the in-app login), plus one plain status line about
+  the current connection. The route choice (auto/direct/tunnel)
+  and the VPN notice are gone - routing is the app's own decision
+  again (built-in defaults: the app decides; Aparat direct). The
+  older browser-session / cookies-file methods remain available
+  inside a collapsed «Advanced methods» block, and a setup stored
+  by an earlier version keeps working.
+- **No global subtitle/thumbnail settings.** The Settings section
+  is removed. Subtitle language and placement are chosen in the
+  download preview, and only when the content actually offers
+  subtitles; the thumbnail file is always written next to the
+  video. Stored global values are ignored.
+
+### Fixed
+
+- **Library and History thumbnails in real use.** Rows only had
+  an image when a same-stem thumbnail file happened to sit next
+  to the media. Now a video without one gets a frame grabbed from
+  the video itself with the bundled ffmpeg (cached), so every
+  local video shows a real image. The History folder lookup also
+  stopped requiring the image stem to equal the folder name
+  exactly - yt-dlp truncates file stems, which silently broke it
+  (the owner's own downloads included).
+- **Directory icons offline.** A subdomain without a bundled icon
+  now falls back to its parent domain's bundled icon before any
+  network fetch is attempted.
+
 ## [4.3.0] - 2026-11-10
 
 Two changes, both ordered by the owner: Google Play downloads had

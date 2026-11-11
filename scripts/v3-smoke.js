@@ -128,11 +128,17 @@ async function main() {
   await sleep(500);
   check('platform page opens from the Home tile', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
   check('feature chips on the platform page', await ev('document.querySelectorAll("#pf-head .chip").length>3'));
-  check('v4: per-platform account card', await ev('!!document.querySelector("#pf-account-mode") && !!document.querySelector("#pf-cookies-pick")'));
-  check('v4.2: youtube account modes lead with the in-app login (no inherit)', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
+  check('v4.4: two-state connection control on the platform page', await ev('document.querySelectorAll("#pf-conn-mode .seg-btn").length===2 && !!document.querySelector("#pf-conn-state")'));
+  check('v4.4: account state active by default on youtube (in-app login first)', await ev('document.querySelector(\'#pf-conn-mode .seg-btn[data-conn="account"]\').classList.contains("active")'));
   check('v4.2: youtube login block visible with its button', await ev('!document.querySelector("#pf-wl-login").hidden && !!document.querySelector("#pf-wl-login-btn")'));
-  check('v4.1: per-platform connection card', await ev('!!document.querySelector("#pf-route-mode")'));
-  check('v4.2: connection card shows the live route state', await ev('(document.querySelector("#pf-route-state").textContent||"").length>3'));
+  check('v4.4: no route select remains', await ev('!document.querySelector("#pf-route-mode") && !document.querySelector("#pf-vpn-notice")'));
+  check('v4.4: technical methods are collapsed in the advanced block', await ev('document.querySelector("#pf-conn-advanced").hidden===true && !!document.querySelector("#pf-account-mode")'));
+  await ev(`document.querySelector('#pf-conn-mode .seg-btn[data-conn="normal"]').click()`);
+  await sleep(300);
+  check('v4.4: switching to Normal hides the login block', await ev('document.querySelector("#pf-wl-login").hidden===true && document.querySelector(\'#pf-conn-mode .seg-btn[data-conn="normal"]\').classList.contains("active")'));
+  await ev(`document.querySelector('#pf-conn-mode .seg-btn[data-conn="account"]').click()`);
+  await sleep(300);
+  check('v4.4: switching back to account restores the login block', await ev('!document.querySelector("#pf-wl-login").hidden'));
   check('v4.1: YouTube page contains the search section', await ev('!document.querySelector("#pf-search-section").hidden && !!document.querySelector("#search-input")'));
   check('v4.2: no explore block inside platform pages', await ev('!document.querySelector("#explore-wrap") && !document.querySelector("#explore-grid")'));
   check('v4.2: platform header carries the bundled logo', await ev('!!document.querySelector("#pf-head .platform-logo")'));
@@ -177,9 +183,9 @@ async function main() {
   // login block is visible and the Login button is present.
   await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="instagram"]').click()`);
   await sleep(600);
-  check('v4.2: instagram account modes lead with the in-app login', await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
-  check('v4.2: instagram login block visible with its button', await ev('!document.querySelector("#pf-ig-login").hidden && !!document.querySelector("#pf-ig-login-btn")'));
-  check('v4.2: instagram route state line present', await ev('(document.querySelector("#pf-route-state").textContent||"").length>3'));
+  check('v4.4: instagram account state active with the in-app login', await ev('document.querySelector(\'#pf-conn-mode .seg-btn[data-conn="account"]\').classList.contains("active")'));
+  check('v4.4: instagram login block visible with its button', await ev('!document.querySelector("#pf-ig-login").hidden && !!document.querySelector("#pf-ig-login-btn")'));
+  check('v4.4: instagram connection state line present', await ev('(document.querySelector("#pf-conn-state").textContent||"").length>3'));
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
@@ -188,8 +194,7 @@ async function main() {
   await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="play"]').click()`);
   await sleep(500);
   check('v4.2: google play page opens', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
-  check('v4.2: play page hides the account card', await ev('document.querySelector("#pf-account-card").hidden===true'));
-  check('v4.2: play page keeps the connection card', await ev('!!document.querySelector("#pf-route-mode") && (document.querySelector("#pf-route-state").textContent||"").length>3'));
+  check('v4.4: play page hides the whole connection card (always anonymous)', await ev('document.querySelector("#pf-account-card").hidden===true'));
   // v4.3: the Play page runs the real Google Play protocol - a
   // store link renders the app's card from Play itself (its real
   // name, version and size, with the download button). This is a
@@ -213,7 +218,7 @@ async function main() {
   for (const pid of ['tiktok', 'x', 'pinterest']) {
     await ev(`document.querySelector('#home-platforms .pop-tile[data-platform-id="${pid}"]').click()`);
     await sleep(500);
-    check(`v4.2: ${pid} account modes lead with the in-app login`, await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")==="weblogin,off,browser,file"'), await ev('[...document.querySelectorAll("#pf-account-mode option")].map(o=>o.value).join(",")'));
+    check(`v4.4: ${pid} account state active with the in-app login`, await ev('document.querySelector(\'#pf-conn-mode .seg-btn[data-conn="account"]\').classList.contains("active")'));
     check(`v4.2: ${pid} login block visible with its button`, await ev('!document.querySelector("#pf-wl-login").hidden && !!document.querySelector("#pf-wl-login-btn")'));
     await ev(`document.querySelector('[data-page="home"]').click()`);
     await sleep(300);
@@ -332,7 +337,7 @@ async function main() {
   await sleep(300);
   await ev(`document.querySelector('[data-page="settings"]').click()`);
   await sleep(300);
-  check('no embedded mode option', await ev('![...document.querySelectorAll("#s-subsmode option, #s-thumbmode option")].some(o=>o.value==="embedded")'));
+  check('v4.4: settings carry no global subtitle/thumbnail controls', await ev('!document.querySelector("#s-subsmode") && !document.querySelector("#s-thumbmode") && !document.querySelector("#s-sublang")'));
   check('queue overall hidden when idle', await ev(`(function(){document.querySelector('[data-page="queue"]').click(); return jobs.size === 0 ? document.querySelector("#queue-overall").hidden : true;})()`));
   await shot('v3-settings-dark-fa.png');
   const ytdlp = await ev('document.querySelector("#v-ytdlp").textContent');

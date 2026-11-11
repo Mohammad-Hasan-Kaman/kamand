@@ -1097,6 +1097,32 @@ class YtdlpService extends EventEmitter {
    * ffmpeg (first 15 s, 480 px wide, 12 fps, two-pass palette in one
    * invocation). Resolves { ok, path } or { ok: false, error }.
    */
+  /**
+   * One frame of a local video as a small JPEG (v4.4): Library and
+   * History rows show THIS when no downloaded thumbnail file sits
+   * next to the video, so a local video always has a real image -
+   * independent of any download-time thumbnail choice. Tries a
+   * 3-second seek first, then the first frame (short clips).
+   */
+  frameThumb(filePath, outPath) {
+    return new Promise((resolve) => {
+      const dir = this.ffmpegDir();
+      if (!dir) { resolve({ ok: false, error: 'ffmpeg missing' }); return; }
+      const exe = path.join(dir, 'ffmpeg.exe');
+      const attempt = (ss) => new Promise((res) => {
+        const args = ['-y', '-ss', String(ss), '-i', String(filePath),
+          '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '4', String(outPath)];
+        execFile(exe, args, { windowsHide: true, timeout: 30000 },
+          (err) => res(!err));
+      });
+      (async () => {
+        let ok = await attempt(3);
+        if (!ok) ok = await attempt(0);
+        resolve(ok ? { ok: true, path: outPath } : { ok: false, error: 'frame grab failed' });
+      })();
+    });
+  }
+
   toGif(filePath) {
     return new Promise((resolve) => {
       const dir = this.ffmpegDir();

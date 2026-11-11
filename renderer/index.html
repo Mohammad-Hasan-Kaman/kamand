@@ -107,10 +107,6 @@
             <button class="btn" id="pf-back"><span data-i18n="back"></span></button>
           </div>
           <div id="pf-head"></div>
-          <div class="vpn-notice" id="pf-vpn-notice" hidden>
-            <span data-i18n="vpnNotice"></span>
-            <button class="icon-btn" id="pf-vpn-close" aria-label="close"><span class="btn-ico" data-ico="x"></span></button>
-          </div>
           <div id="pf-search-section" hidden>
             <h3 class="section-h" data-i18n="searchTitle"></h3>
             <div class="search-row">
@@ -130,7 +126,11 @@
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
           <fieldset class="card pf-account" id="pf-account-card">
-            <legend data-i18n="acctForPlatform"></legend>
+            <legend data-i18n="connTitle"></legend>
+            <div class="seg" id="pf-conn-mode">
+              <button class="seg-btn" data-conn="normal" data-i18n="connNormal"></button>
+              <button class="seg-btn" data-conn="account" data-i18n="connAccount"></button>
+            </div>
             <div id="pf-ig-login" hidden>
               <p class="ig-login-state"><span id="pf-ig-state"></span></p>
               <div class="ig-login-actions">
@@ -149,36 +149,29 @@
               <p class="note" id="pf-wl-challenge" data-i18n="webChallengeNote" hidden></p>
               <p class="note" data-i18n="webLoginNote"></p>
             </div>
-            <label class="field"><span data-i18n="accountMode"></span>
-              <select id="pf-account-mode">
-                <option value="off" data-i18n="accountOff"></option>
-                <option value="browser" data-i18n="accountBrowserOpt"></option>
-                <option value="file" data-i18n="accountFileOpt"></option>
-              </select>
-            </label>
-            <label class="field" id="pf-account-browser-row" hidden><span data-i18n="accountBrowserOpt"></span>
-              <select id="pf-account-browser">
-                <option value="chrome">Chrome</option>
-                <option value="edge">Edge</option>
-                <option value="firefox">Firefox</option>
-                <option value="brave">Brave</option>
-              </select>
-            </label>
-            <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileAdv"></span>
-              <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
-              <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
+            <p class="note" id="pf-conn-state"></p>
+            <button class="btn btn-small" id="pf-conn-advanced-toggle" data-i18n="connAdvanced"></button>
+            <div id="pf-conn-advanced" hidden>
+              <label class="field"><span data-i18n="accountMode"></span>
+                <select id="pf-account-mode">
+                  <option value="weblogin" data-i18n="accountWebLogin"></option>
+                  <option value="browser" data-i18n="accountBrowserOpt"></option>
+                  <option value="file" data-i18n="accountFileOpt"></option>
+                </select>
+              </label>
+              <label class="field" id="pf-account-browser-row" hidden><span data-i18n="accountBrowserOpt"></span>
+                <select id="pf-account-browser">
+                  <option value="chrome">Chrome</option>
+                  <option value="edge">Edge</option>
+                  <option value="firefox">Firefox</option>
+                  <option value="brave">Brave</option>
+                </select>
+              </label>
+              <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileAdv"></span>
+                <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
+                <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
+              </div>
             </div>
-          </fieldset>
-          <fieldset class="card pf-account">
-            <legend data-i18n="routeForPlatform"></legend>
-            <label class="field"><span data-i18n="routeMode"></span>
-              <select id="pf-route-mode">
-                <option value="auto" data-i18n="routeOptAuto"></option>
-                <option value="direct" data-i18n="routeOptDirect"></option>
-                <option value="tunnel" data-i18n="routeOptTunnel"></option>
-              </select>
-            </label>
-            <p class="note" id="pf-route-state"></p>
           </fieldset>
           <div class="status-line" id="pf-status" hidden></div>
           <div class="kind-line" id="pf-kind" hidden></div>
@@ -356,25 +349,6 @@
                 <input type="checkbox" id="s-sched-enabled" />
                 <input type="time" id="s-sched-time" />
               </div>
-            </fieldset>
-
-            <fieldset class="card">
-              <legend data-i18n="secSubsThumb"></legend>
-              <label class="field"><span data-i18n="subsMode"></span>
-                <select id="s-subsmode">
-                  <option value="separate" data-i18n="modeSeparate"></option>
-                  <option value="disabled" data-i18n="modeDisabled"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="thumbMode"></span>
-                <select id="s-thumbmode">
-                  <option value="separate" data-i18n="modeSeparate"></option>
-                  <option value="disabled" data-i18n="modeDisabled"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="defaultSubLang"></span>
-                <input type="text" id="s-sublang" spellcheck="false" placeholder="fa" />
-              </label>
             </fieldset>
 
             <fieldset class="card">

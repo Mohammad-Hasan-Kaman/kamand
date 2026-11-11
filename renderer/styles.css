@@ -444,6 +444,13 @@ fieldset.card legend {
 .btn-ico { display: inline-flex; width: 15px; height: 15px; }
 .btn-ico svg { width: 15px; height: 15px; }
 .pf-account { margin-top: 16px; max-width: 520px; }
+/* Two-state connection control (v4.4): the seg fills the card, the
+ * plain status line sits under the login block, and the advanced
+ * methods stay one quiet toggle away. */
+#pf-conn-mode { display: flex; margin-bottom: 12px; }
+#pf-conn-mode .seg-btn { flex: 1; }
+#pf-conn-advanced-toggle { margin-top: 10px; }
+#pf-conn-advanced { margin-top: 10px; }
 /* Popular-platforms strip on Home (v4.1): the five platforms as large
  * tiles with their real logos, above the full sites directory - they
  * replaced the sidebar Platforms group. */
@@ -456,16 +463,6 @@ fieldset.card legend {
 .pop-tile:hover { border-color: var(--border-strong); background: var(--hover); }
 .pop-name { font-weight: 650; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-tile .site-ico { flex: 0 0 auto; }
-/* Inline VPN/proxy heads-up on a platform page (v4.1): quiet, never a
- * modal; dismisses for the session. */
-.vpn-notice {
-  display: flex; align-items: center; gap: 10px;
-  margin: 0 0 14px; padding: 9px 13px;
-  border: 1px solid var(--accent); border-radius: var(--radius-sm);
-  background: var(--bg-raise); color: var(--text); font-size: 13px;
-}
-.vpn-notice[hidden] { display: none; }
-.vpn-notice span { flex: 1; min-width: 0; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 2px solid var(--bg); }
 ::-webkit-scrollbar-track { background: transparent; }

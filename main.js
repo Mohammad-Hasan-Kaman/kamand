@@ -8,6 +8,7 @@ const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, sess
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
+const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
 const { YtdlpService } = require('./src/yt');
@@ -1050,6 +1051,36 @@ ipcMain.handle('library:list', async () => {
   };
   walk(dir, 0);
   out.sort((a, b) => b.mtime - a.mtime);
+  // Frame thumbnails (v4.4): a video with no sidecar image gets a
+  // frame grabbed from the video itself (bundled ffmpeg), cached
+  // under userData/thumbs by path+size+mtime. Library visuals no
+  // longer depend on any download-time thumbnail choice. Small
+  // pool so a large library does not spawn a ffmpeg storm; misses
+  // simply stay thumb-less this time and retry on the next open.
+  try {
+    const cacheDir = path.join(app.getPath('userData'), 'thumbs');
+    const missing = out.filter((f) => f.kind === 'video' && !f.thumb);
+    if (missing.length && yt && yt.frameThumb) {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      let idx = 0;
+      const worker = async () => {
+        while (idx < missing.length) {
+          const f = missing[idx++];
+          try {
+            const key = crypto.createHash('sha1')
+              .update(`${f.path}|${f.size}|${Math.round(f.mtime)}`).digest('hex');
+            const cached = path.join(cacheDir, key + '.jpg');
+            if (!fs.existsSync(cached)) {
+              const r = await yt.frameThumb(f.path, cached);
+              if (!r || !r.ok) continue;
+            }
+            if (fs.existsSync(cached)) f.thumb = media.fileUrl(cached);
+          } catch (_) { /* one bad file must not fail the listing */ }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    }
+  } catch (_) { /* thumbnails are decoration, never fatal */ }
   return { dir, files: out };
 });
 ipcMain.handle('library:delete', async (_e, p) => {
@@ -1063,12 +1094,32 @@ ipcMain.handle('library:delete', async (_e, p) => {
 // Local thumbnail inside a completed download's own folder (history
 // rows prefer it over the stored remote URL, whose signed CDN links
 // expire and whose hosts may be unreachable without the tunnel).
+// v4.4: the loose picker (an image matching any media stem in the
+// folder, or the folder's only image) - yt-dlp truncates file stems,
+// so the exact folder-name match alone missed real thumbnails. If
+// the folder holds a video but no image at all, fall back to a
+// grabbed frame of that video (shared cache with the Library).
 ipcMain.handle('paths:thumbInDir', async (_e, dir) => {
   if (!dir || typeof dir !== 'string') return '';
   try {
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return '';
-    const hit = media.pickFolderThumbName(fs.readdirSync(dir), path.basename(dir));
-    return hit ? media.fileUrl(path.join(dir, hit)) : '';
+    const names = fs.readdirSync(dir);
+    const hit = media.pickFolderThumbLoose(names, path.basename(dir));
+    if (hit) return media.fileUrl(path.join(dir, hit));
+    const video = names.find((n) => ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v']
+      .includes(path.extname(n).toLowerCase()));
+    if (video && yt && yt.frameThumb) {
+      const full = path.join(dir, video);
+      const st = fs.statSync(full);
+      const cacheDir = path.join(app.getPath('userData'), 'thumbs');
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const key = crypto.createHash('sha1')
+        .update(`${full}|${st.size}|${Math.round(st.mtimeMs)}`).digest('hex');
+      const cached = path.join(cacheDir, key + '.jpg');
+      if (!fs.existsSync(cached)) await yt.frameThumb(full, cached);
+      if (fs.existsSync(cached)) return media.fileUrl(cached);
+    }
+    return '';
   } catch (_) { return ''; }
 });
 

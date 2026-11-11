@@ -1,0 +1,97 @@
+'use strict';
+/**
+ * v4.4.0 guards for the owner's v4.3.0 test report:
+ *  1. platform connection is exactly two states (Normal / With my
+ *     account) - no user-facing route choice anywhere;
+ *  2. no global subtitle/thumbnail settings; the preview asks per
+ *     download and only when the content offers subtitles; the
+ *     thumbnail choice is gone from the preview too;
+ *  3. Library/History thumbnails: loose folder matching + a frame
+ *     grabbed from the video itself;
+ *  4. directory icons: bundled parent-domain fallback.
+ */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const appJs = read('renderer/app.js');
+const indexHtml = read('renderer/index.html');
+const mainJs = read('main.js');
+const i18n = require('../src/i18n.js');
+const DICTS = {};
+for (const l of i18n.langs) DICTS[l] = i18n.getI18n(l);
+const media = require('../src/media');
+
+/* ------------------------------------------------------------- 1 ------ */
+test('v44 conn: the two-state segmented control is the platform connection UI', () => {
+  assert.match(indexHtml, /id="pf-conn-mode"/);
+  assert.match(indexHtml, /data-conn="normal"/);
+  assert.match(indexHtml, /data-conn="account"/);
+  assert.match(appJs, /function connUiState\(/);
+  for (const lg of Object.keys(DICTS)) {
+    for (const k of ['connTitle', 'connNormal', 'connAccount', 'connAdvanced', 'connSecure', 'connDirect']) {
+      assert.ok(DICTS[lg][k], `${k} present in ${lg}`);
+    }
+  }
+});
+
+test('v44 conn: no route choice or VPN notice remains in the UI', () => {
+  assert.doesNotMatch(indexHtml, /pf-route-mode|pf-vpn-notice|routeForPlatform/);
+  assert.doesNotMatch(appJs, /#pf-route-mode|maybeShowVpnNotice|renderPfRouteState/);
+  assert.match(appJs, /R\.ROUTE_DEFAULTS\[id\] \|\| 'auto'/, 'routing resolves from built-in defaults');
+});
+
+test('v44 conn: technical account methods live only in the collapsed advanced block', () => {
+  assert.match(indexHtml, /id="pf-conn-advanced" hidden/);
+  assert.match(indexHtml, /id="pf-conn-advanced-toggle"/);
+  const advAt = indexHtml.indexOf('id="pf-conn-advanced"');
+  const modeAt = indexHtml.indexOf('id="pf-account-mode"');
+  assert.ok(modeAt > advAt, 'the method select sits inside the advanced block');
+});
+
+/* ------------------------------------------------------------- 2 ------ */
+test('v44 settings: global subtitle/thumbnail settings are gone', () => {
+  assert.doesNotMatch(indexHtml, /id="s-subsmode"|id="s-thumbmode"|id="s-sublang"|secSubsThumb/);
+  assert.doesNotMatch(appJs, /#s-subsmode|#s-thumbmode|#s-sublang/);
+  assert.doesNotMatch(appJs, /cfg\.subsMode|cfg\.thumbMode|cfg\.defaultSubLang/);
+});
+
+test('v44 preview: subtitle choice only when subtitles exist; no thumbnail choice', () => {
+  assert.doesNotMatch(appJs, /data-role="thumbmode"/);
+  assert.match(appJs, /thumbMode: 'separate'/, 'jobs always write the thumbnail file');
+  assert.match(appJs, /info\.subtitles && info\.subtitles\.length/, 'subtitle block gated on real subtitles');
+});
+
+/* ------------------------------------------------------------- 3 ------ */
+test('v44 media: loose folder thumb matches a media stem, not the folder name', () => {
+  // The owner's real case: folder keeps "<title> [<id>]", yt-dlp
+  // truncated both file stems.
+  const names = ['حسین طاهری ｜ گر نگاهی به.mp4', 'حسین طاهری ｜ گر نگاهی به.webp'];
+  assert.equal(media.pickFolderThumbLoose(names, 'حسین طاهری ｜ گر نگاهی به ما | Hosein Taheri [g7qttBaXOvo]'),
+    'حسین طاهری ｜ گر نگاهی به.webp');
+});
+
+test('v44 media: loose folder thumb falls back to the only image; exact match still wins', () => {
+  assert.equal(media.pickFolderThumbLoose(['a.mp4', 'cover.jpg'], 'Some Title [x]'), 'cover.jpg');
+  assert.equal(media.pickFolderThumbLoose(['Some Title [x].mp4', 'Some Title [x].webp', 'other.jpg'], 'Some Title [x]'),
+    'Some Title [x].webp');
+  assert.equal(media.pickFolderThumbLoose(['a.mp4', 'b.mkv', 'x.jpg', 'y.jpg'], 'F [z]'), null);
+  assert.equal(media.pickFolderThumbLoose([], 'F'), null);
+});
+
+test('v44 main: library + history use the loose picker and the frame-grab cache', () => {
+  assert.match(mainJs, /pickFolderThumbLoose/);
+  assert.match(mainJs, /frameThumb/);
+  assert.match(mainJs, /path\.join\(app\.getPath\('userData'\), 'thumbs'\)/);
+  const yt = read('src/yt.js');
+  assert.match(yt, /frameThumb\(filePath, outPath\)/);
+});
+
+/* ------------------------------------------------------------- 4 ------ */
+test('v44 icons: faviconImg falls back to a bundled parent domain before the network', () => {
+  assert.match(appJs, /Parent-domain fallback \(v4\.4\)/);
+  assert.match(appJs, /parts\.slice\(i\)\.join\('\.'\)/);
+});
