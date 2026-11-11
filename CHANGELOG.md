@@ -4,6 +4,58 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.5.0] - 2026-11-11
+
+From the owner's test of v4.4.0: directory icons still missing for
+half the sites, History empty again, Settings personalization
+unwanted, the per-site pages cramped and bare, and the clipboard
+toast's button floating far from its text.
+
+### Fixed
+
+- **Directory icons, at the root.** The directory was built from
+  yt-dlp extractor names and each site's domain was guessed from
+  its name (name + ".com") - half the guesses pointed at parked or
+  nonexistent hosts, so no icon could ever load for them. Every
+  entry now carries its REAL domain, extracted from the matching
+  extractor's own URL patterns and test URLs (audit of the full
+  extractor set, with hand-checked overrides for brand hosts), and
+  the packaging harvest bundles icons for those real domains.
+- **History can no longer be wiped by settings.** History lived
+  inside settings.json; a configuration reset (or a torn write of
+  that whole file) took it with everything else. It now lives in
+  its own store (`history.json`, atomic writes, legacy data
+  migrated on first read), and the settings store itself writes
+  atomically too, so a crash mid-write cannot silently reset the
+  whole configuration anymore.
+- **Clipboard toast button** hugs its label again (the label no
+  longer stretches the toast and pushes the button to the far end).
+
+### Removed
+
+- **Settings personalization** (accent presets, density, start
+  page, Home section toggles, list thumbnail size) - removed at
+  the owner's order; the app keeps its built-in accent and rhythm
+  and always starts on Home.
+- **45 directory entries that are not sites**: yt-dlp-internal
+  test extractors, embed/player technology and B2B platforms with
+  no public destination site. Downloads through their URLs still
+  work via the generic extractor; the directory now lists 1,167
+  real sites, every one with a verified domain.
+
+### Changed
+
+- **Connection cards rebuilt roomy.** The cramped fieldset on
+  platform pages is now a spaced card with a header row; site
+  pages (which had nothing but the link box) get the same card.
+- **The live route is stated plainly on every connection card**:
+  a badge and a sentence say whether the app is currently going
+  through your own connection or through Aether.
+- **Site pages show the site's real address** and carry an
+  "Open site" button that opens it in the browser.
+- **Settings shows the app data location** (read-only, with an
+  open-folder button) - visible, never editable.
+
 ## [4.4.0] - 2026-11-11
 
 From the owner's test of v4.3.0: platform connection was still

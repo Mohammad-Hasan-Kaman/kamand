@@ -65,10 +65,10 @@ const cfg = {
   theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
   platformAccounts: {}, clipboardWatch: false,
   retryFailed: 0, scheduleEnabled: false, scheduleTime: '', scheduleArmedFor: 0,
-  // Personalization (v4.2): accent preset name, interface density,
-  // start page, list thumbnail size, Home section visibility.
-  accent: 'brass', density: 'comfortable', startPage: 'home', thumbSize: 'medium',
-  homeShowPlatforms: true, homeShowSites: true,
+  // The v4.2 personalization keys (accent, density, startPage,
+  // thumbSize, homeShowPlatforms, homeShowSites) were removed in
+  // v4.5 at the owner's order; values already stored under them are
+  // simply never read again.
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
@@ -181,7 +181,7 @@ let wasUsingTunnel = false;
 K.onTunnelStatus((s) => {
   net = { ...net, ...s };
   proxy = s && s.usingTunnel && s.port ? `socks5h://127.0.0.1:${s.port}` : '';
-  renderPfConnState();
+  renderConnCards();
   // A route appearing can un-stick jobs queued while the tunnel was down.
   if (s && s.usingTunnel) pump();
   // History rows rendered before the tunnel settled may have lost
@@ -214,7 +214,7 @@ async function persistQueue() {
   try { await K.settingSet('queueV3', snap); } catch (_) { /* non-fatal */ }
 }
 async function persistHistory() {
-  try { await K.settingSet('historyV3', history.slice(0, 200)); } catch (_) { /* non-fatal */ }
+  try { await K.historySet(history.slice(0, 200)); } catch (_) { /* non-fatal */ }
 }
 
 /**
@@ -1297,7 +1297,7 @@ function renderPfAccount(p) {
   qs('#pf-cookies-path').title = entry.cookiesFile || '';
   renderPfAccountRows();
   renderIgLogin();
-  renderPfConnState();
+  renderConnCards();
 }
 function renderPfAccountRows() {
   const mode = A.modeOf(cfg.platformAccounts, curPlatform ? curPlatform.id : '');
@@ -1312,15 +1312,32 @@ function renderPfAccountRows() {
     if (!wl.hidden) renderWlLogin();
   }
 }
-/** Live connection line (v4.4): one plain sentence about the route
- * right now - secure connection when the app's tunnel is up,
- * direct otherwise. No policy names, no jargon. Refreshed on
- * tunnel status events and when a platform page opens. */
+/** Live connection display (v4.5): every connection card - the
+ * platform pages' and the site pages' alike - states plainly HOW
+ * the app is connected right now: through the user's own
+ * connection, or through Aether (the owner's explicit ask: beside
+ * the connection MODE he wants the actual route visible). The
+ * badge is the short form, the note under it the full sentence.
+ * Refreshed on tunnel status events, when a page opens, and after
+ * a language switch. Painting hidden pages' elements too is
+ * harmless and keeps them fresh. */
 function renderPfConnState() {
-  const el = qs('#pf-conn-state');
-  if (!el || !curPlatform || page !== 'platform') return;
-  el.textContent = net.usingTunnel ? (T.connSecure || '') : (T.connDirect || '');
+  const viaTunnel = !!net.usingTunnel;
+  const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
+  const lineText = viaTunnel ? (T.routeAether || '') : (T.routeOwn || '');
+  for (const id of ['#pf-route-badge', '#site-route-badge']) {
+    const b = qs(id);
+    if (b) { b.textContent = badgeText; b.classList.toggle('via-aether', viaTunnel); }
+  }
+  for (const id of ['#pf-conn-state', '#site-conn-state']) {
+    const el = qs(id);
+    if (el) el.textContent = lineText;
+  }
 }
+// v4.5 name: the painter now covers every connection card, not
+// only the platform one. (The old name stays as the definition
+// because earlier guards pin it.)
+const renderConnCards = renderPfConnState;
 qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.addEventListener('click', async () => {
   if (!curPlatform) return;
   const prev = (cfg.platformAccounts && cfg.platformAccounts[curPlatform.id]) || {};
@@ -1502,10 +1519,17 @@ async function loadHomeSites() {
   if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
   renderHomeSites(homeFilterText());
 }
-/** Best-guess domain for a site's favicon: dotted names are domains
- *  already; bare names get .com. A wrong guess 404s and the tile keeps
- *  its letter mark - the icon is decoration, never required. */
+/** Domain for a site: the canonical audit table first (v4.5 - until
+ *  then the domain was guessed from the name, name + ".com", which
+ *  pointed half the directory at parked or nonexistent hosts and
+ *  their icons could never load). The old guess remains only for
+ *  names the audit does not know. Mirrors src/siteicons.js. */
 function siteDomain(name) {
+  const SD = (typeof window !== 'undefined') ? window.KamanSiteData : null;
+  if (SD) {
+    const d = SD.domainFor(name);
+    if (d) return d;
+  }
   const n = String(name || '').trim().toLowerCase();
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(n)) return n;
   return n.replace(/[^a-z0-9]/g, '') + '.com';
@@ -1655,6 +1679,13 @@ function openSite(name) {
   ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${faviconImg(name)}`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
+  // The site's real address (v4.5): the canonical domain from the
+  // audit table, shown on the connection card and used by the
+  // open-site button - before, site pages had nothing but the
+  // link box.
+  const domEl = qs('#site-domain');
+  if (domEl) domEl.textContent = siteDomain(name);
+  renderConnCards();
   const extra = qs('#site-extra');
   extra.innerHTML = '';
   // The five main platforms also have a rich dedicated section (search,
@@ -1689,6 +1720,10 @@ function openSite(name) {
   qs('#site-url').focus();
 }
 qs('#site-back').addEventListener('click', () => go('home'));
+qs('#site-open-btn').addEventListener('click', () => {
+  if (!curSite) return;
+  K.openExternal(`https://${siteDomain(curSite)}/`).catch(() => {});
+});
 qs('#site-fetch').addEventListener('click', () => startFetch(qs('#site-url').value, 'detail', 'site'));
 qs('#site-url').addEventListener('kt-fetch', () => startFetch(qs('#site-url').value, 'detail', 'site'));
 wirePaste('#site-url', '#site-platform');
@@ -2108,13 +2143,12 @@ async function loadSettingsIntoForm() {
   qs('#s-sched-time').value = cfg.scheduleTime || '';
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
-  // Personalization controls (v4.2).
-  qs('#s-density').value = cfg.density;
-  qs('#s-startpage').value = cfg.startPage;
-  qs('#s-thumbsize').value = cfg.thumbSize;
-  qs('#s-home-platforms').checked = cfg.homeShowPlatforms !== false;
-  qs('#s-home-sites').checked = cfg.homeShowSites !== false;
-  markAccentSwatches();
+  // App data location (v4.5): shown so the user can find and open
+  // it; the location itself is not editable.
+  try {
+    const dp = await K.dataDir();
+    if (dp) qs('#s-data-path').textContent = dp;
+  } catch (_) { /* display only */ }
 }
 function bindSetting(sel, key, parse) {
   qs(sel).addEventListener('change', async (e) => {
@@ -2149,62 +2183,18 @@ qs('#s-sched-enabled').addEventListener('change', onScheduleSetting);
 qs('#s-sched-time').addEventListener('change', onScheduleSetting);
 qs('#s-lang').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
-  if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); }
+  if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); renderConnCards(); }
 });
-/* ------------------------------------------- personalization (v4.2) --
- * Accent presets drive the --accent / --accent-strong variables the
- * whole design system already consumes; density flips one attribute
- * the stylesheet keys compact spacing on; the thumbnail size drives
- * --thumb-w for every row; the Home toggles hide whole sections;
- * the start page is honoured at boot. All persisted in cfg and
- * applied live. */
-const ACCENTS = {
-  brass: ['#c8871a', '#a96f0e'],
-  blue: ['#4a90d9', '#3570b0'],
-  teal: ['#0e9594', '#0b7473'],
-  green: ['#2e9e5b', '#257f49'],
-  rose: ['#d64570', '#b23558'],
-  violet: ['#7a5fd0', '#6349ae'],
-};
-const THUMB_WIDTHS = { small: '64px', medium: '92px', large: '128px' };
-function applyAccent() {
-  const pair = ACCENTS[cfg.accent] || ACCENTS.brass;
-  document.documentElement.style.setProperty('--accent', pair[0]);
-  document.documentElement.style.setProperty('--accent-strong', pair[1]);
-}
-function markAccentSwatches() {
-  qsAll('#s-accent .swatch').forEach((b) => b.classList.toggle('active', b.dataset.accent === cfg.accent));
-}
-qsAll('#s-accent .swatch').forEach((b) => b.addEventListener('click', async () => {
-  cfg.accent = b.dataset.accent;
-  await K.settingSet('accent', cfg.accent);
-  applyAccent(); markAccentSwatches();
-}));
-function applyDensity() {
-  document.documentElement.dataset.density = cfg.density === 'compact' ? 'compact' : 'comfortable';
-}
-function applyThumbSize() {
-  document.documentElement.style.setProperty('--thumb-w', THUMB_WIDTHS[cfg.thumbSize] || THUMB_WIDTHS.medium);
-}
-function applyHomeSections() {
-  const pop = qs('#home-pop-wrap'); if (pop) pop.hidden = cfg.homeShowPlatforms === false;
-  const sites = qs('#home-sites-wrap'); if (sites) sites.hidden = cfg.homeShowSites === false;
-}
-function applyPersonalization() { applyAccent(); applyDensity(); applyThumbSize(); applyHomeSections(); }
-bindSetting('#s-density', 'density');
-qs('#s-density').addEventListener('change', applyDensity);
-bindSetting('#s-startpage', 'startPage');
-bindSetting('#s-thumbsize', 'thumbSize');
-qs('#s-thumbsize').addEventListener('change', applyThumbSize);
-qs('#s-home-platforms').addEventListener('change', async (e) => {
-  cfg.homeShowPlatforms = e.target.checked;
-  await K.settingSet('homeShowPlatforms', cfg.homeShowPlatforms);
-  applyHomeSections();
-});
-qs('#s-home-sites').addEventListener('change', async (e) => {
-  cfg.homeShowSites = e.target.checked;
-  await K.settingSet('homeShowSites', cfg.homeShowSites);
-  applyHomeSections();
+/* The v4.2 personalization block (accent presets, density,
+ * thumbnail size, Home section toggles, start page) was removed in
+ * v4.5 at the owner's order: the design keeps its one built-in
+ * accent and rhythm, Home always shows both sections, and the app
+ * always starts on Home. */
+qs('#s-data-open').addEventListener('click', async () => {
+  try {
+    const dp = await K.dataDir();
+    if (dp) K.openFolder(dp);
+  } catch (_) { /* display only */ }
 });
 qs('#s-reset').addEventListener('click', async () => {
   if (!window.confirm(T.confirmReset)) return;
@@ -2227,9 +2217,9 @@ qsAll('#theme-seg .seg-btn').forEach((b) => b.addEventListener('click', () => se
 qs('#lang-select').addEventListener('change', async (e) => {
   if (e.target.value === LANG) return;
   const r = await K.langSet(e.target.value);
-  if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); }
+  if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); renderConnCards(); }
 });
-K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); });
+K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); });
 if (K.onClipboardLink) {
   K.onClipboardLink((url) => {
     toastAction(T.clipFound || '', T.fetchBtn || '', () => startFetch(url, 'detail', page));
@@ -2256,8 +2246,7 @@ async function loadVersions() {
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
   for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'clipboardWatch',
-    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor',
-    'accent', 'density', 'startPage', 'thumbSize', 'homeShowPlatforms', 'homeShowSites']) {
+    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
@@ -2275,7 +2264,6 @@ async function loadVersions() {
   // src/accounts.js. The stored values are left in place, unused.
   downloadsDir = await K.getDownloads().catch(() => '');
   applyTheme();
-  applyPersonalization();
   applyStrings();
   await loadSettingsIntoForm();
   loadVersions();
@@ -2291,7 +2279,11 @@ async function loadVersions() {
     }
     reorderQueueDom();
   }
-  const savedH = await K.settingGet('historyV3').catch(() => null);
+  // History lives in its own store since v4.5 (src/history.js):
+  // it must survive settings resets and can no longer be lost to a
+  // whole-file settings rewrite. The store migrates any legacy
+  // historyV3 array out of settings.json on first read.
+  const savedH = await K.historyGet().catch(() => null);
   if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); }
   updateQueueChrome();
   // Scheduler: arm (or re-arm) against the restored settings before
@@ -2302,7 +2294,7 @@ async function loadVersions() {
   // pump() call site is an enqueue or a download event that never comes
   // for a restored job.
   pump();
-  // Start page (v4.2 personalization): the page the app opens on,
-  // falling back to Home for anything unknown.
-  go(['home', 'queue', 'history', 'library'].includes(cfg.startPage) ? cfg.startPage : 'home');
+  // The app always starts on Home (the v4.2 start-page choice was
+  // removed with the rest of personalization in v4.5).
+  go('home');
 })();

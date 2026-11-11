@@ -77,21 +77,23 @@ test('v42 item4: the library page carries the presence note in all languages', (
 test('v42 item5: settings has the designed sections and no network card', () => {
   // v4.4 removed the secSubsThumb section at the owner's order
   // (subtitle/thumbnail choices live in the download preview now).
-  for (const key of ['secGeneral', 'secDownloads', 'secAppearance', 'secAboutCard']) {
+  for (const key of ['secGeneral', 'secDownloads', 'secAboutCard']) {
     assert.match(indexHtml, new RegExp(`data-i18n="${key}"`), `settings section ${key} present`);
   }
   assert.doesNotMatch(indexHtml, /id="s-subsmode"|id="s-thumbmode"|id="s-sublang"/, 'global sub/thumb settings removed in v4.4');
   assert.doesNotMatch(indexHtml, /id="page-diagnostics"/, 'diagnostics panel removed');
   assert.doesNotMatch(indexHtml, /secNetwork/, 'global network section removed from settings');
 });
-test('v42 item5: personalization controls exist, persist and apply live', () => {
+test('v42 item5: personalization shipped in v4.2, REMOVED in v4.5 at the owner order', () => {
+  // Superseded: the owner tested v4.4 and ordered the whole
+  // personalization set out ("امکان شخصی سازی برنامه ... حذفش کن").
+  // The live guards for the removal live in test/v45.test.js; this
+  // test now only pins that the v4.2 controls are gone.
   for (const id of ['s-accent', 's-density', 's-startpage', 's-thumbsize', 's-home-platforms', 's-home-sites']) {
-    assert.match(indexHtml, new RegExp(`id="${id}"`), `#${id} present`);
+    assert.doesNotMatch(indexHtml, new RegExp(`id="${id}"`), `#${id} removed in v4.5`);
   }
-  assert.match(appJs, /function applyPersonalization\(\)/, 'personalization applied at boot');
-  assert.match(appJs, /--thumb-w/, 'thumbnail size drives --thumb-w');
-  assert.match(appJs, /ACCENTS/, 'accent presets exist');
-  assert.match(appJs, /cfg\.startPage/, 'start page honoured at boot');
+  assert.doesNotMatch(appJs, /function applyPersonalization\(\)/, 'personalization no longer applied');
+  assert.doesNotMatch(appJs, /const ACCENTS/, 'accent presets removed');
 });
 
 /* ---------------------------------------------------------- item 6 ------ */

@@ -129,6 +129,7 @@ async function main() {
   check('platform page opens from the Home tile', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
   check('feature chips on the platform page', await ev('document.querySelectorAll("#pf-head .chip").length>3'));
   check('v4.4: two-state connection control on the platform page', await ev('document.querySelectorAll("#pf-conn-mode .seg-btn").length===2 && !!document.querySelector("#pf-conn-state")'));
+  check('v4.5: connection card states the live route (badge + sentence)', await ev('(document.querySelector("#pf-route-badge").textContent||"").length>0 && (document.querySelector("#pf-conn-state").textContent||"").length>5'), await ev('document.querySelector("#pf-route-badge").textContent + " / " + document.querySelector("#pf-conn-state").textContent'));
   check('v4.4: account state active by default on youtube (in-app login first)', await ev('document.querySelector(\'#pf-conn-mode .seg-btn[data-conn="account"]\').classList.contains("active")'));
   check('v4.2: youtube login block visible with its button', await ev('!document.querySelector("#pf-wl-login").hidden && !!document.querySelector("#pf-wl-login-btn")'));
   check('v4.4: no route select remains', await ev('!document.querySelector("#pf-route-mode") && !document.querySelector("#pf-vpn-notice")'));
@@ -240,19 +241,13 @@ async function main() {
   check('adult block settings removed', await ev('!document.querySelector("#s-blockadult") && !document.querySelector("#s-blocked")'));
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));
-  // v4.2: settings carries NO global connection control, and the
-  // Appearance section's controls apply live (accent var + density).
+  // v4.2: settings carries NO global connection control.
   check('v4.2: no global tunnel control in settings', await ev('!document.querySelector("#s-tunnelmode")'));
-  check('v4.2: appearance controls present', await ev('!!document.querySelector("#s-accent") && !!document.querySelector("#s-density") && !!document.querySelector("#s-startpage") && !!document.querySelector("#s-thumbsize")'));
-  await ev(`document.querySelector('#s-accent .swatch[data-accent="teal"]').click()`);
-  await sleep(250);
-  check('v4.2: accent swatch drives --accent live', await ev('getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()==="#0e9594"'), await ev('getComputedStyle(document.documentElement).getPropertyValue("--accent")'));
-  await ev(`(function(){const s=document.querySelector('#s-density'); s.value='compact'; s.dispatchEvent(new Event('change'));})()`);
-  await sleep(250);
-  check('v4.2: density compact applies live', await ev('document.documentElement.dataset.density==="compact"'));
-  await ev(`document.querySelector('#s-accent .swatch[data-accent="brass"]').click()`);
-  await ev(`(function(){const s=document.querySelector('#s-density'); s.value='comfortable'; s.dispatchEvent(new Event('change'));})()`);
-  await sleep(200);
+  // v4.5: personalization was removed at the owner's order; the app
+  // data location is shown read-only instead.
+  check('v4.5: personalization controls removed from settings', await ev('!document.querySelector("#s-accent") && !document.querySelector("#s-density") && !document.querySelector("#s-startpage") && !document.querySelector("#s-thumbsize") && !document.querySelector("#s-home-platforms") && !document.querySelector("#s-home-sites")'));
+  check('v4.5: app data location shown in settings', await ev('(document.querySelector("#s-data-path").textContent||"").length>8 && !!document.querySelector("#s-data-open")'), await ev('document.querySelector("#s-data-path").textContent'));
+  check('v4.5: history lives in its own store (bridge answers an array)', await ev('window.kaman.historyGet().then(a=>Array.isArray(a))'));
   // v4.2 item 4: the library page explains it only lists files that
   // are still in the downloads folder.
   await ev(`document.querySelector('[data-page="library"]').click()`);
@@ -280,6 +275,20 @@ async function main() {
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(1800);
   check('home sites grid populated (1000+)', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length>1000'));
+  // v4.5: the directory is the audited set - 1,167 real sites, the
+  // non-site extractors (embed tech, test extractors, B2B) gone,
+  // and tile icons addressed by the site's REAL domain.
+  check('v4.5: directory holds exactly the audited 1167 sites', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length===1167'), await ev('document.querySelectorAll("#home-sites-grid .site-tile").length'));
+  check('v4.5: junk entries are not in the directory', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>["CamtasiaEmbed","brightcove","PeerTube","TestURL","wordpress"].includes(b.dataset.site))'));
+  check('v4.5: tile icons use the canonical domain (ardmediathek.de, not a .com guess)', await ev('(()=>{const b=[...document.querySelectorAll("#home-sites-grid .site-tile")].find(x=>x.dataset.site==="ARDMediathek"); const i=b&&b.querySelector(".site-favicon"); return !!i && i.dataset.domain==="ardmediathek.de";})()'));
+  // v4.5: a site page carries the connection card with the live
+  // route and the site's real address (before, it had only the
+  // link box).
+  await ev(`[...document.querySelectorAll("#home-sites-grid .site-tile")].find(x=>x.dataset.site==="vimeo").click()`);
+  await sleep(400);
+  check('v4.5: site page opens with its connection card + real address', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-conn-card") && document.querySelector("#site-domain").textContent==="vimeo.com" && (document.querySelector("#site-route-badge").textContent||"").length>0'), await ev('document.querySelector("#site-domain").textContent'));
+  await ev(`document.querySelector('#site-back').click()`);
+  await sleep(300);
   check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
   check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
   check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));

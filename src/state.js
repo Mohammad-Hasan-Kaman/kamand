@@ -43,7 +43,13 @@ function load() {
 
 function save() {
   try {
-    fs.writeFileSync(file(), JSON.stringify(data_, null, 2), 'utf8');
+    // Atomic write (v4.5): a crash mid-write used to be able to
+    // truncate settings.json, and the next load's parse failure
+    // silently reset EVERYTHING to {}. Write to a temp file and
+    // rename over the target instead.
+    const tmp = `${file()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data_, null, 2), 'utf8');
+    fs.renameSync(tmp, file());
   } catch (_) { /* non-fatal */ }
 }
 

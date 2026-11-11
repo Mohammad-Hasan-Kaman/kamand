@@ -125,8 +125,11 @@
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
-          <fieldset class="card pf-account" id="pf-account-card">
-            <legend data-i18n="connTitle"></legend>
+          <div class="card conn-card" id="pf-account-card">
+            <div class="conn-head">
+              <span class="card-h" data-i18n="connTitle"></span>
+              <span class="route-badge" id="pf-route-badge"></span>
+            </div>
             <div class="seg" id="pf-conn-mode">
               <button class="seg-btn" data-conn="normal" data-i18n="connNormal"></button>
               <button class="seg-btn" data-conn="account" data-i18n="connAccount"></button>
@@ -150,7 +153,7 @@
               <p class="note" data-i18n="webLoginNote"></p>
             </div>
             <p class="note" id="pf-conn-state"></p>
-            <button class="btn btn-small" id="pf-conn-advanced-toggle" data-i18n="connAdvanced"></button>
+            <button class="btn btn-small conn-adv-toggle" id="pf-conn-advanced-toggle" data-i18n="connAdvanced"></button>
             <div id="pf-conn-advanced" hidden>
               <label class="field"><span data-i18n="accountMode"></span>
                 <select id="pf-account-mode">
@@ -172,7 +175,7 @@
                 <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
               </div>
             </div>
-          </fieldset>
+          </div>
           <div class="status-line" id="pf-status" hidden></div>
           <div class="kind-line" id="pf-kind" hidden></div>
           <div id="pf-listing" class="pf-listing"></div>
@@ -194,6 +197,17 @@
             <input type="text" id="site-url" class="url-input" spellcheck="false" />
             <span class="platform-tag" id="site-platform" hidden></span>
             <button class="btn btn-primary" id="site-fetch" data-i18n="fetchBtn"></button>
+          </div>
+          <div class="card conn-card" id="site-conn-card">
+            <div class="conn-head">
+              <span class="card-h" data-i18n="connTitle"></span>
+              <span class="route-badge" id="site-route-badge"></span>
+            </div>
+            <p class="note" id="site-conn-state"></p>
+            <div class="conn-actions">
+              <button class="btn" id="site-open-btn" data-i18n="openSite"></button>
+              <span class="dir-path" id="site-domain"></span>
+            </div>
           </div>
           <div id="site-extra"></div>
         </section>
@@ -271,53 +285,14 @@
                 <span class="dir-inline"><span class="dir-path" id="s-dir-path">…</span>
                 <button class="btn btn-small" id="s-dir-pick" data-i18n="change"></button></span>
               </label>
+              <div class="field"><span data-i18n="appDataDir"></span>
+                <span class="dir-inline"><span class="dir-path" id="s-data-path">…</span>
+                <button class="btn btn-small" id="s-data-open" data-i18n="openFolder"></button></span>
+              </div>
               <div class="field">
                 <span data-i18n="clipWatch"></span>
                 <input type="checkbox" id="s-clipwatch" />
                 <p class="note" data-i18n="clipWatchHint"></p>
-              </div>
-            </fieldset>
-
-            <fieldset class="card">
-              <legend data-i18n="secAppearance"></legend>
-              <div class="field"><span data-i18n="accentColor"></span>
-                <span class="swatches" id="s-accent">
-                  <button type="button" class="swatch" data-accent="brass" style="--sw:#c8871a" aria-label="brass"></button>
-                  <button type="button" class="swatch" data-accent="blue" style="--sw:#4a90d9" aria-label="blue"></button>
-                  <button type="button" class="swatch" data-accent="teal" style="--sw:#0e9594" aria-label="teal"></button>
-                  <button type="button" class="swatch" data-accent="green" style="--sw:#2e9e5b" aria-label="green"></button>
-                  <button type="button" class="swatch" data-accent="rose" style="--sw:#d64570" aria-label="rose"></button>
-                  <button type="button" class="swatch" data-accent="violet" style="--sw:#7a5fd0" aria-label="violet"></button>
-                </span>
-              </div>
-              <label class="field"><span data-i18n="density"></span>
-                <select id="s-density">
-                  <option value="comfortable" data-i18n="densityComfortable"></option>
-                  <option value="compact" data-i18n="densityCompact"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="startPage"></span>
-                <select id="s-startpage">
-                  <option value="home" data-i18n="navHome"></option>
-                  <option value="queue" data-i18n="navQueue"></option>
-                  <option value="history" data-i18n="navHistory"></option>
-                  <option value="library" data-i18n="navLibrary"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="thumbSize"></span>
-                <select id="s-thumbsize">
-                  <option value="small" data-i18n="thumbSmall"></option>
-                  <option value="medium" data-i18n="thumbMedium"></option>
-                  <option value="large" data-i18n="thumbLarge"></option>
-                </select>
-              </label>
-              <div class="field">
-                <span data-i18n="homeShowPlatforms"></span>
-                <input type="checkbox" id="s-home-platforms" />
-              </div>
-              <div class="field">
-                <span data-i18n="homeShowSites"></span>
-                <input type="checkbox" id="s-home-sites" />
               </div>
             </fieldset>
 
@@ -382,6 +357,7 @@
   </div>
 
   <div class="toasts" id="toasts"></div>
+  <script src="../src/sitedata.js"></script>
   <script src="../src/providers.js"></script>
   <script src="../src/queue.js"></script>
   <script src="../src/accounts.js"></script>

@@ -57,6 +57,14 @@ contextBridge.exposeInMainWorld('kaman', {
   settingGet: (k) => ipcRenderer.invoke('settings:get', k),
   settingSet: (k, v) => ipcRenderer.invoke('settings:set', k, v),
   resetConfig: () => ipcRenderer.invoke('settings:reset'),
+
+  // history (v4.5): dedicated store, separate from settings
+  historyGet: () => ipcRenderer.invoke('history:get'),
+  historySet: (items) => ipcRenderer.invoke('history:set', items),
+
+  // app info (v4.5)
+  dataDir: () => ipcRenderer.invoke('app:dataDir'),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   themeGet: () => ipcRenderer.invoke('theme:get'),
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),
   tunnelModeGet: () => ipcRenderer.invoke('tunnelMode:get'),

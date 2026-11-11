@@ -185,6 +185,15 @@ test('site list: colon-only sites keep their prefix as the site name', () => {
 });
 
 test('site list: lookalikes that are not adult survive', () => {
+  const out = P.cleanSiteList(['AdultSwim', 'Bandcamp']);
+  assert.deepEqual(out, ['AdultSwim', 'Bandcamp']);
+});
+
+test('site list: non-site extractors dropped by the v4.5 audit', () => {
+  // CamtasiaEmbed is embed technology, not a destination site:
+  // the v4.5 canonical-site audit (src/sitedata.js) drops it and
+  // its kind from the directory. Downloads via such URLs still
+  // work through the generic extractor.
   const out = P.cleanSiteList(['AdultSwim', 'Bandcamp', 'CamtasiaEmbed']);
-  assert.deepEqual(out, ['AdultSwim', 'Bandcamp', 'CamtasiaEmbed']);
+  assert.deepEqual(out, ['AdultSwim', 'Bandcamp']);
 });

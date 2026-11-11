@@ -439,15 +439,45 @@ fieldset.card legend {
 }
 .toast.err { border-inline-start-color: var(--err); }
 .toast-action { display: flex; align-items: center; gap: 10px; }
-.toast-action span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The label must NOT stretch (v4.5): with flex:1 the span filled
+ * the whole toast width and pushed the action button to the far
+ * end, far away from its own text - the owner's clipboard-toast
+ * report. The button now hugs the label. */
+.toast-action span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-actions { margin: 2px 0 6px; }
 .btn-ico { display: inline-flex; width: 15px; height: 15px; }
 .btn-ico svg { width: 15px; height: 15px; }
-.pf-account { margin-top: 16px; max-width: 520px; }
-/* Two-state connection control (v4.4): the seg fills the card, the
- * plain status line sits under the login block, and the advanced
- * methods stay one quiet toggle away. */
-#pf-conn-mode { display: flex; margin-bottom: 12px; }
+/* Connection card (v4.5): one roomy card per platform/site page -
+ * the v4.4 fieldset packed the mode control, the login block, the
+ * state line and the advanced methods edge to edge and the owner
+ * called it crammed and ugly. The card is now a spaced column: a
+ * header row carrying the live route badge (own connection vs
+ * Aether), then the two-state mode control, the login block, the
+ * plain-language route sentence, and the advanced methods behind
+ * one quiet toggle. */
+.conn-card {
+  margin-top: 20px; max-width: 560px; padding: 20px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.conn-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.conn-head .card-h { margin-bottom: 0; }
+.route-badge {
+  font-size: 11.5px; line-height: 1; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--border-strong); color: var(--text-dim); white-space: nowrap;
+}
+.route-badge.via-aether { color: var(--accent); border-color: var(--accent); font-weight: 700; }
+.conn-card .note { margin: 0; line-height: 1.8; }
+.conn-actions { display: flex; align-items: center; gap: 12px; }
+.conn-actions .dir-path { direction: ltr; }
+.conn-adv-toggle { align-self: flex-start; }
+#pf-conn-advanced { display: flex; flex-direction: column; gap: 12px; }
+#pf-conn-advanced[hidden] { display: none; }
+#pf-conn-mode { display: flex; }
+#pf-ig-login, #pf-wl-login { border-top: 1px dashed var(--border); padding-top: 14px; }
+#pf-ig-login[hidden], #pf-wl-login[hidden] { display: none; }
+/* Breathing room between the platform/site page blocks (v4.5). */
+[data-page-panel="platform"] .paste-box, [data-page-panel="site"] .paste-box { margin-top: 16px; }
+#site-extra { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 #pf-conn-mode .seg-btn { flex: 1; }
 #pf-conn-advanced-toggle { margin-top: 10px; }
 #pf-conn-advanced { margin-top: 10px; }
@@ -523,17 +553,9 @@ html[dir="rtl"] input[type="number"] {
   text-align: left;
 }
 
-/* Density: compact tightens the rhythm of pages, lists and fields. */
-html[data-density="compact"] .page { padding: 14px 20px 26px; }
-html[data-density="compact"] .list { gap: 5px; }
-html[data-density="compact"] .row-item { padding: 6px 10px; }
-html[data-density="compact"] .field { margin-bottom: 7px; }
-html[data-density="compact"] .settings-grid { gap: 12px; }
-
-/* Accent swatches (Settings > Appearance). */
-.swatches { display: flex; gap: 8px; align-items: center; }
-.swatch { width: 26px; height: 26px; border-radius: 50%; background: var(--sw); border: 2px solid transparent; cursor: pointer; padding: 0; }
-.swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg-elev) inset; }
+/* The v4.2 density mode and accent swatches were removed in v4.5
+ * with the rest of Settings personalization (owner's order): one
+ * built-in accent and rhythm only. */
 
 /* Platform page header: logo chip + name/note block. */
 .pf-title-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

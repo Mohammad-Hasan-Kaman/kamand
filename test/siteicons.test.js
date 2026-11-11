@@ -27,12 +27,20 @@ test('siteDomain: renderer copy cannot drift from the shared one', () => {
   const start = appJs.indexOf('function siteDomain(');
   assert.notEqual(start, -1, 'renderer siteDomain not found');
   const body = appJs.slice(start, appJs.indexOf('\n}', start) + 2);
+  // v4.5: the renderer copy reads the canonical table from its
+  // window global, exactly as in the real page (sitedata.js is
+  // loaded before app.js) - mirror that environment here.
+  global.window = { KamanSiteData: require('../src/sitedata') };
   // eslint-disable-next-line no-eval
   const rendererFn = eval(`(${body.replace(/^function siteDomain/, 'function siteDomain')})`);
   const names = ['youtube', 'Vimeo', 'abc.net.au', 'arte.tv', 'BBC iPlayer',
     'dailymotion', 'x', 'niconico', 'Crunchyroll', 'youku', 'tv.nrk.no', ''];
-  for (const n of names) {
-    assert.equal(rendererFn(n), SI.siteDomain(n), `siteDomain drift on ${JSON.stringify(n)}`);
+  try {
+    for (const n of names) {
+      assert.equal(rendererFn(n), SI.siteDomain(n), `siteDomain drift on ${JSON.stringify(n)}`);
+    }
+  } finally {
+    delete global.window;
   }
 });
 

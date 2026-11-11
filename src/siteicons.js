@@ -21,11 +21,21 @@
 
 const crypto = require('crypto');
 
+let SITEDATA = null;
+try { SITEDATA = require('./sitedata'); } catch (_) { SITEDATA = null; }
+
 /**
- * Best-guess domain for a directory site name: dotted names are
- * domains already; bare names get .com. Mirrors renderer/app.js.
+ * Domain for a directory site name. Since v4.5 the canonical table
+ * (src/sitedata.js, extracted from the extractors' own URLs) answers
+ * first - the old guess (dotted names pass through, bare names get
+ * .com) remains only for names the audit does not know, and for the
+ * harvest, whose inputs are already domains. Mirrors renderer/app.js.
  */
 function siteDomain(name) {
+  if (SITEDATA) {
+    const d = SITEDATA.domainFor(name);
+    if (d) return d;
+  }
   const n = String(name || '').trim().toLowerCase();
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(n)) return n;
   return n.replace(/[^a-z0-9]/g, '') + '.com';

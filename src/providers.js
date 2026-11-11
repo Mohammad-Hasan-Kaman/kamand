@@ -275,11 +275,19 @@ const ADULT_FAMILIES = [
   'nhentai', 'rule34',
 ];
 
+let SITEDATA = null;
+try { SITEDATA = require('./sitedata'); } catch (_) { /* renderer: window global below */ }
+if (!SITEDATA && typeof window !== 'undefined') SITEDATA = window.KamanSiteData;
+
 function cleanSiteList(names) {
   const byKey = new Map();
   const put = (display) => {
     const key = String(display).toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!key || key === 'generic' || ADULT_SITES.includes(key)) return;
+    // v4.5: entries the site audit proved are not destination sites
+    // (yt-dlp-internal test extractors, embed technology, B2B
+    // platforms) never reach the directory.
+    if (SITEDATA && SITEDATA.isDroppedSite(display)) return;
     if (ADULT_FAMILIES.some((f) => key.startsWith(f))) return;
     if (!byKey.has(key)) byKey.set(key, display);
   };

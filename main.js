@@ -213,6 +213,26 @@ ipcMain.handle('settings:reset', () => {
   return true;
 });
 
+// History (v4.5): a dedicated store, independent of the settings
+// file, so resetting the configuration can no longer erase the
+// download history. First read migrates a legacy historyV3 array
+// still sitting in the settings.
+const { createHistoryStore } = require('./src/history');
+const historyStore = createHistoryStore({
+  dir: path.dirname(state.file()),
+  legacyGet: () => state.get('historyV3', null),
+});
+ipcMain.handle('history:get', () => historyStore.get());
+ipcMain.handle('history:set', (_e, items) => historyStore.set(items));
+
+// App data location (v4.5): Settings displays it read-only, with
+// an open-folder button; the location itself never changes.
+ipcMain.handle('app:dataDir', () => path.dirname(state.file()));
+ipcMain.handle('shell:openExternal', (_e, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) { shell.openExternal(url); return true; }
+  return false;
+});
+
 // Theme / tunnel mode
 ipcMain.handle('theme:get', () => state.get('theme', 'dark'));
 ipcMain.handle('theme:set', (_e, theme) => { state.set('theme', theme); return true; });
