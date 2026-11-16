@@ -4,6 +4,50 @@ All notable changes to KamanTube are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [4.6.0] - 2026-11-16
+
+From the owner's test of v4.5.0: Home should open on the services
+people actually use instead of a thousand-tile directory, the
+download manager's useful parts belong in the core rather than in
+Settings, and a web page's files should be downloadable the way
+IDM grabs them.
+
+### Added
+
+- **Page scan.** Paste the address of any web page and the app
+  lists the downloadable files on it - videos, audio, streams and
+  documents, whether linked, embedded in media tags or referenced
+  from the page's scripts. Any one file, a selection, or all of
+  them at once can be queued; a bulk grab lands in one folder named
+  after the page.
+- **Popular services.** Home now shows one curated grid of 24
+  services: the six dedicated platforms (YouTube, Instagram,
+  TikTok, Pinterest, X, Google Play) plus GitHub, Spotify, Apple
+  Music, LinkedIn, Facebook, Vimeo, Twitch, SoundCloud, Aparat,
+  Telegram, Reddit, Dailymotion, Bilibili, VK, Internet Archive,
+  Bandcamp, Rumble and Streamable. Every tile opens that service's
+  own section.
+- **A plain answer for unsupported links.** A pasted link from a
+  site the engine does not know now says so directly, with a
+  button to message the developer about adding the service -
+  instead of a generic failure.
+
+### Changed
+
+- **The sites directory is gone from Home (visually only).** Link
+  support is exactly as wide as before: a link from any site the
+  engine knows still opens that site's own page for the download.
+  Only the thousand-tile grid is removed.
+- **Download management lives in the core now.** Up to 3 downloads
+  run at once, always at full speed, and a failed download retries
+  itself up to 2 times - fixed policy, no knobs.
+
+### Removed
+
+- **The download scheduler** and the Settings fields for
+  concurrency, speed limit and auto-retry. They were settings for
+  their own sake; the behaviour above replaces them.
+
 ## [4.5.0] - 2026-11-11
 
 From the owner's test of v4.4.0: directory icons still missing for

@@ -1,0 +1,50 @@
+'use strict';
+/* v4.6 page scan: harvest downloadable files from a web page. */
+const test = require('node:test');
+const assert = require('node:assert');
+const P = require('../src/pagescan');
+
+const HTML = `<!doctype html><html><head><title>  My Page </title></head><body>
+<video src="media/intro.mp4" controls></video>
+<video controls><source src="/v/clip.webm"></video>
+<audio src="song.mp3"></audio>
+<a href="docs/report.pdf">Report</a>
+<a href="media/intro.mp4">same file again</a>
+<a href="about.html">About</a>
+<img src="photo.jpg">
+<script>var u = "https://cdn.example.com/hidden.mkv";</script>
+<a href="stream/live.m3u8">Live</a>
+</body></html>`;
+
+test('parsePageFiles: media elements, file links, script URLs; no images, no dupes', () => {
+  const r = P.parsePageFiles(HTML, 'https://example.com/dir/page.html');
+  assert.equal(r.title, 'My Page');
+  const urls = r.items.map((i) => i.url);
+  assert.ok(urls.includes('https://example.com/dir/media/intro.mp4'));
+  assert.ok(urls.includes('https://example.com/v/clip.webm'));
+  assert.ok(urls.includes('https://example.com/dir/song.mp3'));
+  assert.ok(urls.includes('https://example.com/dir/docs/report.pdf'));
+  assert.ok(urls.includes('https://cdn.example.com/hidden.mkv'));
+  assert.ok(urls.includes('https://example.com/dir/stream/live.m3u8'));
+  assert.equal(urls.filter((u) => u.endsWith('intro.mp4')).length, 1, 'dedupe by URL');
+  assert.ok(!urls.some((u) => u.endsWith('photo.jpg')), 'plain <img> tags are not files');
+  assert.ok(!urls.some((u) => u.endsWith('about.html')), 'page links are not files');
+  const stream = r.items.find((i) => i.url.endsWith('live.m3u8'));
+  assert.equal(stream.kind, 'stream');
+  const pdf = r.items.find((i) => i.url.endsWith('report.pdf'));
+  assert.equal(pdf.kind, 'file');
+  assert.equal(pdf.name, 'report.pdf');
+});
+
+test('parsePageFiles: empty and garbage input stay safe', () => {
+  assert.deepEqual(P.parsePageFiles('', 'https://x.example/').items, []);
+  assert.deepEqual(P.parsePageFiles('<p>nothing</p>', 'bad url').items, []);
+});
+
+test('scanKindOf: extension families (takes a URL)', () => {
+  assert.equal(P.scanKindOf('https://x.example/a.mp4'), 'video');
+  assert.equal(P.scanKindOf('https://x.example/a.mpd'), 'stream');
+  assert.equal(P.scanKindOf('https://x.example/a.flac'), 'audio');
+  assert.equal(P.scanKindOf('https://x.example/a.zip'), 'file');
+  assert.equal(P.scanKindOf('https://x.example/page.html'), null);
+});

@@ -43,8 +43,8 @@ test('shared src scripts load together in one global scope (browser model)', () 
   }
   const expected = [
     'KamanSiteData', 'KamanProviders', 'KamanQueue', 'KamanAccounts',
-    'KamanRoutes', 'KamanFiles', 'KamanSchedule', 'KamanGplay',
-    'KamanIg', 'KamanGithub',
+    'KamanRoutes', 'KamanFiles', 'KamanGplay',
+    'KamanIg', 'KamanGithub', 'KamanServices', 'KamanPageScan',
   ];
   for (const name of expected) {
     assert.ok(sandbox[name] && typeof sandbox[name] === 'object', `${name} missing after script load`);

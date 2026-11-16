@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "KamanTube",
-  "version": "4.5.0",
+  "version": "4.6.0",
   "description": "KamanTube — Universal Media Downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": " MohammadHasan Kaman",

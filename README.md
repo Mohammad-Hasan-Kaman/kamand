@@ -25,17 +25,15 @@ License     MIT (third-party components keep their own licenses)
 ## Features
 
 - **One queue for every platform** — pause and resume (resumes from the
-  partial `.part` file), cancel, retry, a configurable concurrency limit
-  (1–5 simultaneous downloads, default 2) and an optional global speed
-  limit. The queue and the history survive restarts, and adding the same
-  link and quality twice is refused instead of duplicated. Two
-  download-manager staples are in Settings: a **scheduler** ("Start
-  downloads at" holds the queue until the chosen time, then starts on
-  its own) and **auto-retry** (a failed download re-queues itself up to
-  3 times, with the attempt shown on its row; cancelled downloads never
-  retry). Pasting several links at once enqueues all of them — the
-  first opens, the rest queue with the default settings, and a link
-  that fails becomes a failed queue row instead of vanishing.
+  partial `.part` file), cancel and retry. Download management is part
+  of the core, not a settings page: up to 3 downloads run at once,
+  always at full speed, and a failed download re-queues itself up to
+  2 times on its own (the attempt shows on its row; cancelled
+  downloads never retry). The queue and the history survive restarts,
+  and adding the same link and quality twice is refused instead of
+  duplicated. Pasting several links at once enqueues all of them — the
+  first opens, the rest queue, and a link that fails becomes a failed
+  queue row instead of vanishing.
 - **Real quality lists** — the qualities shown for a video are the formats
   the site actually offers for that video, every one with a size: the
   real filesize, the extractor's approximation, or a bitrate-based
@@ -85,19 +83,25 @@ License     MIT (third-party components keep their own licenses)
   into the downloads folder and the library, no quality picker.
 - **Clipboard link catcher** — optional and off by default: copy a link
   anywhere and the app offers to fetch it, with a button in a toast.
-- **A section per platform, and every supported site** — the five
-  platforms sit on the home page as large tiles with their real logos,
-  in a "Popular platforms" strip above the directory; each tile opens
-  that platform's own page (its link box, its search where the
-  platform has one, its listing loader, its own account card and its
-  own connection setting). The rest of the home page is the directory
-  of everything the engine can download from:
-  the main sites behind yt-dlp's 1,700+ extractors — variant entries
-  folded into their main site, broken and adult entries excluded — as
-  a grid of tiles with the sites' real icons, read live from yt-dlp
-  itself rather than copied from a marketing page, and filtered from
-  the same home input that takes links. Each tile opens that site's
-  own page.
+- **Popular services on Home, every supported site by link** — the
+  home page shows one grid of 24 popular services: the six platforms
+  with dedicated pages (YouTube, Instagram, TikTok, Pinterest, X,
+  Google Play) plus GitHub, Spotify, LinkedIn, Facebook, Vimeo,
+  Twitch, SoundCloud, Aparat, Telegram, Reddit, Dailymotion,
+  Bilibili, VK, Internet Archive, Bandcamp, Rumble, Streamable and
+  Apple Music. Each tile opens that service's own page (its link box,
+  its search where the platform has one, its listing loader, its own
+  account card and its own connection setting). There is no giant
+  site directory to scroll through — but support is just as wide as
+  before: paste a link from any site the engine knows and it opens
+  that site's own page for the download. A link from a site the app
+  does not support yet gets a plain answer saying so, with a button
+  to message the developer about adding it.
+- **Page scan** — give the app the address of any web page and it
+  lists the downloadable files on it: videos, audio, streams and
+  documents linked or embedded in the page. Download one, a
+  selection, or all of them at once into a folder named after the
+  page — a page with a hundred videos queues all hundred.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app, with each file's thumbnail, and convert a
   downloaded video to an animated GIF where it sits.
@@ -116,7 +120,7 @@ License     MIT (third-party components keep their own licenses)
 | X | Video and image posts, profile media, quality selection, audio extraction |
 | Aparat | Watch links resolved through Aparat's own API (yt-dlp's extractor is broken upstream): title, poster, real quality ladder |
 | Spotify / Apple Music | Track links matched to the same track on YouTube via public metadata, then downloaded from there |
-| Other sites | Anything yt-dlp can extract, via the generic provider; the preview warns that results depend on the site |
+| Other sites | Paste a link from any site the engine knows and it opens that site's own page; unsupported sites get a plain "not supported yet" answer with a contact-the-developer button |
 
 ## Smart routing (Aether)
 
@@ -169,8 +173,7 @@ the right choice differs per site:
 - **cookies.txt file:** you point the app at a cookies file you exported
   yourself; the app stores only the file path, never the contents.
 
-Sites outside the five platforms (the directory) get no account access
-at all.
+Sites outside the dedicated platforms get no account access at all.
 
 One consumer of the cookies file is Instagram itself: posts, reels,
 stories and profile pictures are read through Instagram's private

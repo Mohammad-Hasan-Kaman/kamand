@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('kaman', {
   playlist: (url, proxy, opts) => ipcRenderer.invoke('yt:playlist', url, proxy, opts),
   getStreamUrl: (url, proxy, opts, formatId) => ipcRenderer.invoke('yt:getUrl', url, proxy, opts, formatId),
   extractors: () => ipcRenderer.invoke('yt:extractors'),
+  scanPage: (url, proxy) => ipcRenderer.invoke('page:scan', url, proxy),
   siteIcons: () => ipcRenderer.invoke('icons:manifest'),
   download: (job, proxy) => ipcRenderer.invoke('yt:download', job, proxy),
   cancel: (id) => ipcRenderer.invoke('yt:cancel', id),

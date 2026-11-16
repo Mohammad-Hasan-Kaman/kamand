@@ -22,7 +22,8 @@ const A = window.KamanAccounts;
 const R = window.KamanRoutes;
 const FL = window.KamanFiles;
 const GP = window.KamanGplay;
-const SCH = window.KamanSchedule;
+const SV = window.KamanServices;
+const PSC = window.KamanPageScan;
 
 /* ------------------------------------------------------------ icons --- */
 const IC = {
@@ -62,9 +63,15 @@ let proxy = '';
 let net = { state: 'checking', ip: null, country: null, usingTunnel: false, protocol: null };
 let downloadsDir = '';
 const cfg = {
-  theme: 'system', defaultQuality: 'best', concurrency: 2, rateLimitKb: 0,
+  theme: 'system', defaultQuality: 'best',
   platformAccounts: {}, clipboardWatch: false,
-  retryFailed: 0, scheduleEnabled: false, scheduleTime: '', scheduleArmedFor: 0,
+  // Download management is CORE policy since v4.6 (owner's order:
+  // no IDM-style settings in Settings): three downloads at a time,
+  // no speed limit (full speed - aria2 multi-connection on the
+  // direct route, concurrent fragments on the tunnel route) and
+  // two automatic retries for a failed job. Stored values from
+  // older versions are no longer read.
+  concurrency: 3, rateLimitKb: 0, retryFailed: 2,
   // The v4.2 personalization keys (accent, density, startPage,
   // thumbSize, homeShowPlatforms, homeShowSites) were removed in
   // v4.5 at the owner's order; values already stored under them are
@@ -72,7 +79,7 @@ const cfg = {
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -166,7 +173,6 @@ function go(p) {
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
   if (p === 'library') loadLibrary();
-  if (p === 'home') loadHomeSites();
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -312,58 +318,16 @@ function activeCount() {
   return n;
 }
 
-/* ------------------------------------------- start scheduler ------
- * IDM parity (v4.1): while the one-shot scheduler is armed and its
- * target is ahead, the queue holds - jobs stay queued and the Queue
- * header shows when they will start. The time math lives in
- * src/schedule.js; this is only the wiring (arm/fire bookkeeping on
- * a slow tick, the hold check inside pump, the countdown line). */
-function scheduleState() {
-  return { enabled: !!cfg.scheduleEnabled, time: cfg.scheduleTime || '', armedFor: cfg.scheduleArmedFor || 0 };
-}
-function isScheduleHolding() {
-  return SCH && SCH.isHolding(scheduleState(), Date.now());
-}
-function updateScheduleLine() {
-  const line = qs('#queue-schedule-line');
-  if (!line) return;
-  const target = cfg.scheduleArmedFor || 0;
-  if (!isScheduleHolding() || !target || jobs.size === 0) { line.hidden = true; return; }
-  const d = new Date(target);
-  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  const remain = fmtDur(Math.max(0, Math.round((target - Date.now()) / 1000)));
-  line.hidden = false;
-  line.textContent = (T.scheduleStartsIn || '').replace('{time}', remain ? `${hhmm} · ${remain}` : hhmm);
-}
-async function tickSchedule() {
-  if (!SCH) return;
-  const g = SCH.gate(scheduleState(), Date.now());
-  if (g.action === 'arm') {
-    cfg.scheduleArmedFor = g.target;
-    try { await K.settingSet('scheduleArmedFor', g.target); } catch (_) { /* non-fatal */ }
-  } else if (g.action === 'fire') {
-    cfg.scheduleArmedFor = 0;
-    try { await K.settingSet('scheduleArmedFor', 0); } catch (_) { /* non-fatal */ }
-    updateScheduleLine();
-    pump();
-    return;
-  } else if (g.action === 'idle') {
-    // Scheduler off, or its time was cleared: nothing may stay
-    // held. A MANUAL disarm lands here - gate never returns 'fire'
-    // for a disabled schedule, so without this pump the jobs the
-    // gate was holding would sit queued forever (v4.1 live bug).
-    // pump() is idempotent, so the 15 s tick doing this is cheap.
-    pump();
-  }
-  updateScheduleLine();
-}
-setInterval(tickSchedule, 15000);
+/* ------------------------------------------- download core --------
+ * Download management lives in the core, not in Settings (v4.6,
+ * owner's order): the queue's concurrency, the full-speed transfer
+ * policy and the auto-retry count are the fixed values on cfg, the
+ * queue itself (pause / resume / priority / persistence) is the
+ * only management surface, and the old one-shot start scheduler is
+ * removed entirely - a queued job starts when its turn comes. */
 
 let pumping = false;
 async function pump() {
-  // Scheduler hold: nothing starts until the armed time; the tick
-  // fires pump() again when it is reached.
-  if (isScheduleHolding()) { updateScheduleLine(); return; }
   // Re-entrancy guard + batch marking: pump() is called from enqueue,
   // tunnel-up and every terminal download event, and it awaits IPC.
   // Before v3.2 a second call could run while the first was suspended,
@@ -667,7 +631,6 @@ function updateQueueChrome() {
   badge.hidden = open === 0;
   badge.textContent = String(open);
   qs('#queue-empty').style.display = jobs.size === 0 ? '' : 'none';
-  updateScheduleLine();
   updateOverall();
 }
 function updateOverall() {
@@ -1228,12 +1191,26 @@ function renderPopularPlatforms() {
   const box = qs('#home-platforms');
   if (!box) return;
   box.innerHTML = '';
-  for (const p of P.PROVIDERS) {
+  // v4.6: Home shows ONLY the curated popular services (src/
+  // services.js) - the engine's full site directory is gone from
+  // the page. Provider-backed services open their dedicated
+  // platform page; the rest open the shared site page under their
+  // real name and domain. Support stays wider than the grid: a
+  // pasted link from any engine-known site still opens that site's
+  // own page (see homeFetch).
+  for (const svc of SV.SERVICES) {
     const b = document.createElement('button');
     b.className = 'pop-tile';
-    b.dataset.platformId = p.id;
-    b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || p.id)}</span>`;
-    b.addEventListener('click', () => openPlatform(p));
+    b.dataset.serviceId = svc.id;
+    if (svc.provider) {
+      const p = P.getProvider(svc.provider);
+      b.dataset.platformId = p.id;
+      b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || svc.name)}</span>`;
+      b.addEventListener('click', () => openPlatform(p));
+    } else {
+      b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(svc.name))}</span>${faviconImgForDomain(svc.domain)}</span><span class="pop-name">${esc(svc.name)}</span>`;
+      b.addEventListener('click', () => openSite(svc.name, svc.domain));
+    }
     box.appendChild(b);
   }
 }
@@ -1480,12 +1457,12 @@ qs('#pf-list').addEventListener('click', () => {
 });
 
 /* --------------------------------------------------------- sites ------
- * The home page IS the directory (owner's v3.2 call): every site the
- * engine supports - 1,700+ names read live from yt-dlp
- * --list-extractors - as a searchable grid of icon tiles. A tile opens
- * that site's own page: paste a link there, and search too where the
- * platform supports it (YouTube). */
-let sitesCache = null;
+ * The site page survives in v4.6, the directory does not: Home no
+ * longer lists every site the engine supports. A site page opens
+ * for a popular-service tile, or when a pasted link belongs to a
+ * site the engine knows (homeFetch routes it here) - the page is
+ * the site's own section: its link box, its connection card, its
+ * real domain. */
 function siteHue(name) {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
@@ -1510,14 +1487,11 @@ async function loadSiteIcons() {
     if (m && m.icons) siteIconManifest = m.icons;
   } catch (_) { /* no bundle: the live chain carries on */ }
 }
-async function loadHomeSites() {
-  const grid = qs('#home-sites-grid');
-  if (!grid || sitesCache) return;
+async function loadSiteIconsOnce() {
   await loadSiteIcons();
-  try { sitesCache = P.cleanSiteList(await K.extractors()); } catch (_) { sitesCache = []; }
-  const count = qs('#home-sites-count');
-  if (count) count.textContent = sitesCache.length ? sitesCache.length.toLocaleString() : '';
-  renderHomeSites(homeFilterText());
+  // The bundled manifest decides which tiles can skip the network;
+  // repaint the services grid once it is known.
+  renderPopularPlatforms();
 }
 /** Domain for a site: the canonical audit table first (v4.5 - until
  *  then the domain was guessed from the name, name + ".com", which
@@ -1564,7 +1538,11 @@ const SITE_PLATFORM_LOGOS = { youtube: 'youtube', instagram: 'instagram', tiktok
 function faviconImg(name) {
   const plat = SITE_PLATFORM_LOGOS[String(name || '').trim().toLowerCase()];
   if (plat) return platformLogoImg(plat);
-  const domain = siteDomain(name);
+  return faviconImgForDomain(siteDomain(name));
+}
+/** The same fallback chain, addressed by domain directly (the
+ * popular-services grid knows each service's real domain). */
+function faviconImgForDomain(domain) {
   const d = esc(domain);
   const bundled = siteIconManifest[domain];
   if (bundled) {
@@ -1656,35 +1634,24 @@ document.addEventListener('error', (e) => {
     img.remove();
   }
 }, true);
-function renderHomeSites(filter) {
-  const grid = qs('#home-sites-grid');
-  if (!grid || !sitesCache) return;
-  const f = String(filter || '').trim().toLowerCase();
-  const names = f ? sitesCache.filter((n) => n.toLowerCase().includes(f)) : sitesCache;
-  grid.innerHTML = names.slice(0, 2500).map((n) => `<button class="site-tile" data-site="${esc(n)}"><span class="site-ico" style="background:hsl(${siteHue(n)} 42% 30%)"><span class="site-letters">${esc(siteLetters(n))}</span>${faviconImg(n)}</span><span class="site-name">${esc(n)}</span></button>`).join('');
-}
-qs('#home-sites-grid').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-site]');
-  if (b) openSite(b.dataset.site);
-});
-
 let curSite = null;
-function openSite(name) {
+let curSiteDomain = '';
+function openSite(name, domainOverride) {
   curSite = name;
+  // The site's real address: an explicit domain wins (popular
+  // services carry theirs; a routed link's host IS its address),
+  // else the canonical audit table (v4.5), else the old guess.
+  curSiteDomain = domainOverride || siteDomain(name);
   go('site');
   qs('#page-title').textContent = name;
   qs('#site-name').textContent = name;
   const ico = qs('#site-ico');
   ico.classList.remove('fav-shown');
-  ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${faviconImg(name)}`;
+  ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${domainOverride ? faviconImgForDomain(domainOverride) : faviconImg(name)}`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
-  // The site's real address (v4.5): the canonical domain from the
-  // audit table, shown on the connection card and used by the
-  // open-site button - before, site pages had nothing but the
-  // link box.
   const domEl = qs('#site-domain');
-  if (domEl) domEl.textContent = siteDomain(name);
+  if (domEl) domEl.textContent = curSiteDomain;
   renderConnCards();
   const extra = qs('#site-extra');
   extra.innerHTML = '';
@@ -1722,7 +1689,7 @@ function openSite(name) {
 qs('#site-back').addEventListener('click', () => go('home'));
 qs('#site-open-btn').addEventListener('click', () => {
   if (!curSite) return;
-  K.openExternal(`https://${siteDomain(curSite)}/`).catch(() => {});
+  K.openExternal(`https://${curSiteDomain || siteDomain(curSite)}/`).catch(() => {});
 });
 qs('#site-fetch').addEventListener('click', () => startFetch(qs('#site-url').value, 'detail', 'site'));
 qs('#site-url').addEventListener('kt-fetch', () => startFetch(qs('#site-url').value, 'detail', 'site'));
@@ -1742,12 +1709,10 @@ wirePaste('#pf-url', '#pf-platform');
 qs('#pf-url').addEventListener('kt-fetch', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 
 /* ------------------------------------------------- home input -------
- * ONE input on Home (v4.1): it takes a link OR filters the sites
- * directory - the old second search box only duplicated it and
- * crowded the page. URL-looking text goes to the platform tag (and
- * Fetch/Enter as always); anything else live-filters the grid.
- * URL text never re-renders the grid, so pasting a link feels
- * instant (no filtering flicker). */
+ * ONE input on Home: it takes links, nothing else (v4.6 - the
+ * directory it used to filter is gone). While a link is being
+ * typed the tag names the service it belongs to: a popular
+ * service by its own name, another known site by its host. */
 function looksLikeUrl(text) {
   const v = String(text || '').trim();
   if (!v || /\s/.test(v)) return false;
@@ -1757,26 +1722,22 @@ function looksLikeUrl(text) {
 function extractUrls(text) {
   return FL.extractUrls(text);
 }
-function homeFilterText() {
-  const v = qs('#home-url').value;
-  return looksLikeUrl(v) ? '' : v;
-}
-let homeFilterTimer = null;
 qs('#home-url').addEventListener('input', () => {
   const input = qs('#home-url');
   const tag = qs('#home-platform');
   const v = input.value.trim();
-  if (looksLikeUrl(v)) {
-    // A link: show its platform, leave the grid exactly as it is.
-    clearTimeout(homeFilterTimer);
-    const id = P.detect(/^https?:\/\//i.test(v) ? v : 'https://' + v);
-    if (id) { tag.hidden = false; tag.textContent = T[P.getProvider(id).nameKey] || id; }
-    else tag.hidden = true;
+  if (!looksLikeUrl(v)) { tag.hidden = true; return; }
+  const url = /^https?:\/\//i.test(v) ? v : 'https://' + v;
+  const svc = SV.serviceForUrl(url);
+  if (svc) {
+    tag.hidden = false;
+    tag.textContent = svc.provider ? (T[P.getProvider(svc.provider).nameKey] || svc.name) : svc.name;
     return;
   }
-  tag.hidden = true;
-  clearTimeout(homeFilterTimer);
-  homeFilterTimer = setTimeout(() => renderHomeSites(input.value), 120);
+  const id = P.detect(url);
+  if (id && id !== 'web') { tag.hidden = false; tag.textContent = T[P.getProvider(id).nameKey] || id; }
+  else if (SV.isKnownHost(url)) { tag.hidden = false; tag.textContent = SV.svcHostOf(url); }
+  else tag.hidden = true;
 });
 /** A queue row for a batch-pasted link that failed before starting. */
 function enqueueFailedRow(url, message) {
@@ -1805,6 +1766,7 @@ async function enqueueBatch(urls) {
   for (const url of urls) {
     try {
       if (urlBlocked(url)) { enqueueFailedRow(url, T.blockedMsg || ''); continue; }
+      if (!SV.isSupportedUrl(url)) { enqueueFailedRow(url, T.serviceNotAvailable || ''); continue; }
       if (FL.classifyFileUrl(url)) {
         enqueue({ url, title: FL.fileNameFromUrl(url), platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
         added++;
@@ -1866,6 +1828,35 @@ async function homeFetch() {
   let v = raw.trim();
   // A bare domain ("youtube.com/watch?v=...") fetches like a link.
   if (v && !/^https?:\/\//i.test(v) && looksLikeUrl(v)) v = 'https://' + v;
+  if (!v) return;
+  // v4.6 routing (owner's order): a link that belongs to a popular
+  // service opens THAT service's own section first and fetches
+  // there; a link from another site the engine knows opens that
+  // site's own page; a direct file goes straight to its card; and
+  // anything else lands on the detail page, where a failed read is
+  // answered with the not-supported message (startFetch).
+  if (!FL.classifyFileUrl(v) && !urlBlocked(v)) {
+    const svc = SV.serviceForUrl(v);
+    if (svc && svc.provider) {
+      openPlatform(P.getProvider(svc.provider));
+      qs('#pf-url').value = v;
+      startFetch(v, 'detail', 'platform');
+      return;
+    }
+    if (svc) {
+      openSite(svc.name, svc.domain);
+      qs('#site-url').value = v;
+      startFetch(v, 'detail', 'site');
+      return;
+    }
+    if (SV.isKnownHost(v)) {
+      const host = SV.svcHostOf(v);
+      openSite(host, host);
+      qs('#site-url').value = v;
+      startFetch(v, 'detail', 'site');
+      return;
+    }
+  }
   startFetch(v, 'detail', 'home');
 }
 qs('#home-fetch').addEventListener('click', homeFetch);
@@ -1912,6 +1903,33 @@ function friendlyError(raw, url) {
   // instead of leaking engine wording into the UI.
   if (/Cannot read properties|is not a function|is not defined|undefined is not an object/.test(m)) return T.fetchFailed;
   return T.fetchFailed + ' — ' + m.slice(0, 160);
+}
+
+/**
+ * The not-supported answer (v4.6, owner's order): the engine could
+ * not read this link AND its host is not a site the engine knows -
+ * say exactly that, offer the developer contact for adding the
+ * service, and offer the page scan (the page may still carry
+ * plain downloadable files even when no extractor reads it).
+ */
+function mountUnsupported(mount, url) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'preview card';
+  wrap.innerHTML = `
+    <div class="preview-main">
+      <h3 class="preview-title bidi" dir="auto">${esc(url)}</h3>
+      <p class="page-sub">${esc(T.serviceNotAvailable || '')}</p>
+      <div class="preview-actions">
+        <button class="btn btn-primary" data-role="contact">${esc(T.contactDeveloper || '')}</button>
+        <button class="btn" data-role="scan">${esc(T.scanBtn || '')}</button>
+      </div>
+    </div>`;
+  mount.appendChild(wrap);
+  qs('[data-role="contact"]', wrap).addEventListener('click', () => {
+    K.openExternal('https://github.com/Mohammad-Hasan-Kaman/youtube-downloader').catch(() => {});
+  });
+  qs('[data-role="scan"]', wrap).addEventListener('click', () => openScan(url));
 }
 
 let detailFrom = 'home';
@@ -1963,11 +1981,17 @@ async function startFetch(raw, dest, from) {
       : (await tryInfo()) || (await tryPlaylist());
     if (!info) {
       // Both probes came back empty (their errors were swallowed
-      // by tryInfo/tryPlaylist): show the plain localized failure.
-      // Handing a null info to mountPreview would deref it and
-      // leak a raw "Cannot read properties of null" into the
-      // status line (v4.1 Instagram live-test bug).
+      // by tryInfo/tryPlaylist). A host the engine does not know
+      // gets the not-supported answer; a known host keeps the
+      // plain localized failure. (Handing a null info to
+      // mountPreview would deref it and leak a raw "Cannot read
+      // properties of null" into the status line - v4.1 bug.)
       mount.innerHTML = '';
+      if (!SV.isSupportedUrl(url)) {
+        status.hidden = true;
+        mountUnsupported(mount, url);
+        return;
+      }
       status.hidden = false; status.className = 'status-line err';
       status.textContent = T.fetchFailed;
       return;
@@ -1976,9 +2000,139 @@ async function startFetch(raw, dest, from) {
     mountPreview(mount, info, url);
   } catch (e) {
     mount.innerHTML = '';
+    if (!SV.isSupportedUrl(url) && /unsupported url/i.test(String(e && e.message || ''))) {
+      status.hidden = true;
+      mountUnsupported(mount, url);
+      return;
+    }
     status.hidden = false; status.className = 'status-line err';
     status.textContent = friendlyError(e && e.message, url);
   }
+}
+
+/* --------------------------------------------------- page scan ------
+ * The web-page grabber (v4.6): give a page address, the main
+ * process fetches it and src/pagescan.js lists every downloadable
+ * file on it - videos, audio, streams, documents. The list is a
+ * checklist like a playlist's: download any pick, a selection, or
+ * everything at once (a page with 100 videos queues all 100).
+ * Picks land together in one folder named after the page, so a
+ * grabbed page stays one bundle in the downloads folder. */
+function openScan(url) {
+  go('scan');
+  if (url) qs('#scan-url').value = url;
+  qs('#page-title').textContent = T.scanTitle || '';
+  if (url && /^https?:\/\//i.test(url)) runScan();
+  else qs('#scan-url').focus();
+}
+qs('#scan-back').addEventListener('click', () => go('home'));
+qs('#home-scan-btn').addEventListener('click', () => {
+  const v = qs('#home-url').value.trim();
+  openScan(/^https?:\/\//i.test(v) ? v : '');
+});
+qs('#scan-go').addEventListener('click', runScan);
+qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
+
+async function runScan() {
+  const url = qs('#scan-url').value.trim();
+  const status = qs('#scan-status');
+  const mount = qs('#scan-results');
+  mount.innerHTML = '';
+  if (!/^https?:\/\//i.test(url)) {
+    status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
+    return;
+  }
+  if (urlBlocked(url)) {
+    status.hidden = false; status.className = 'status-line err'; status.textContent = T.blockedMsg;
+    return;
+  }
+  status.hidden = false; status.className = 'status-line'; status.textContent = T.scanRunning;
+  try {
+    const r = await K.scanPage(url, routeArgFor(url));
+    const items = (r && r.items) || [];
+    if (!items.length) {
+      status.hidden = false; status.className = 'status-line'; status.textContent = T.scanNone;
+      return;
+    }
+    status.hidden = false; status.className = 'status-line';
+    status.textContent = (T.scanFound || '{n}').replace('{n}', items.length);
+    mountScanResults(mount, r, url);
+  } catch (e) {
+    status.hidden = false; status.className = 'status-line err';
+    status.textContent = /blocked-by-user-list/.test(String(e && e.message || '')) ? T.blockedMsg : T.scanFailed;
+  }
+}
+
+function mountScanResults(mount, r, pageUrl) {
+  const items = r.items || [];
+  const wrap = document.createElement('div');
+  const host = SV.svcHostOf(pageUrl) || pageUrl;
+  wrap.innerHTML = `
+    <div class="pl-head card">
+      <div>
+        <div class="pl-head-title bidi" dir="auto">${esc(r.title || host)}</div>
+        <div class="preview-meta"><span class="kind-badge">${esc(host)}</span>
+        <span>${items.length} ${esc(T.items)}</span></div>
+      </div>
+    </div>
+    <div class="pl-toolbar">
+      <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
+      <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
+      <span class="grow"></span>
+      <button class="btn" data-role="alldl">${esc(T.downloadAll)}</button>
+      <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
+    </div>
+    <div class="list" data-role="entries"></div>`;
+  mount.appendChild(wrap);
+  const list = qs('[data-role="entries"]', wrap);
+  const kindLabel = (k) => ({
+    video: T.typeVideo, audio: T.typeAudio, image: T.typeImage,
+    file: T.typeFile, stream: T.kindStream,
+  })[k] || k;
+  items.forEach((it, i) => {
+    const row = document.createElement('label');
+    row.className = 'row-item check-line';
+    row.innerHTML = `
+      <input type="checkbox" checked data-i="${i}">
+      <span class="row-main">
+        <span class="row-title bidi" dir="auto" title="${esc(it.url)}">${esc(it.name)}</span>
+        <span class="row-meta"><span class="kind-badge">${esc(kindLabel(it.kind))}</span><span class="mono">${esc(it.ext || '')}</span></span>
+      </span>`;
+    list.appendChild(row);
+  });
+  const boxes = () => qsAll('input[type="checkbox"]', list);
+  qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
+  qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  const downloadPicks = (picks) => {
+    if (!picks.length) return;
+    const folderName = FL.sanitizeFileName(r.title || host) || host;
+    const dir = picks.length > 1
+      ? downloadsDir.replace(/[\\/]+$/, '') + '\\' + folderName
+      : '';
+    let n = 0;
+    for (const it of picks) {
+      if (it.kind === 'stream') {
+        enqueue({
+          url: it.url, title: it.name, platform: 'web', kind: 'video',
+          formatId: 'best', formatLabel: T.qualityBest,
+          ...(dir ? { outDir: dir } : {}),
+        });
+      } else {
+        enqueue({
+          url: it.url, title: it.name, platform: 'web', kind: 'file',
+          formatId: 'file', formatLabel: kindLabel(it.kind),
+          fileName: it.name,
+          ...(dir ? { outDir: dir } : {}),
+        });
+      }
+      n++;
+    }
+    if (n) { toast(T.addedToQueue); go('queue'); }
+  };
+  qs('[data-role="go"]', wrap).addEventListener('click', () => {
+    downloadPicks(boxes().filter((b) => b.checked).map((b) => items[Number(b.dataset.i)]));
+  });
+  qs('[data-role="alldl"]', wrap).addEventListener('click', () => downloadPicks(items));
 }
 
 /* -------------------------------------------------------- search ------ */
@@ -2134,13 +2288,8 @@ qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
 
 /* ------------------------------------------------------ settings ------ */
 async function loadSettingsIntoForm() {
-  qs('#s-concurrency').value = cfg.concurrency;
-  qs('#s-ratelimit').value = cfg.rateLimitKb;
   qs('#s-quality').value = cfg.defaultQuality;
   qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
-  qs('#s-retryfailed').value = String(cfg.retryFailed || 0);
-  qs('#s-sched-enabled').checked = !!cfg.scheduleEnabled;
-  qs('#s-sched-time').value = cfg.scheduleTime || '';
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
   // App data location (v4.5): shown so the user can find and open
@@ -2160,27 +2309,14 @@ function bindSetting(sel, key, parse) {
 bindSetting('#s-theme', 'theme');
 qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
 bindSetting('#s-quality', 'defaultQuality');
-bindSetting('#s-concurrency', 'concurrency', (v) => Math.min(5, Math.max(1, parseInt(v, 10) || 2)));
-bindSetting('#s-ratelimit', 'rateLimitKb', (v) => Math.max(0, parseInt(v, 10) || 0));
 qs('#s-clipwatch').addEventListener('change', async (e) => {
   cfg.clipboardWatch = e.target.checked;
   await K.settingSet('clipboardWatch', cfg.clipboardWatch);
 });
-bindSetting('#s-retryfailed', 'retryFailed', (v) => Math.min(3, Math.max(0, parseInt(v, 10) || 0)));
-// Scheduler: changing the switch or the time re-derives the armed
-// target on the next tick (and right away, so the Queue line and
-// the hold react without waiting 15 s).
-async function onScheduleSetting() {
-  cfg.scheduleEnabled = qs('#s-sched-enabled').checked;
-  cfg.scheduleTime = qs('#s-sched-time').value || '';
-  cfg.scheduleArmedFor = 0;
-  await K.settingSet('scheduleEnabled', cfg.scheduleEnabled);
-  await K.settingSet('scheduleTime', cfg.scheduleTime);
-  await K.settingSet('scheduleArmedFor', 0);
-  tickSchedule();
-}
-qs('#s-sched-enabled').addEventListener('change', onScheduleSetting);
-qs('#s-sched-time').addEventListener('change', onScheduleSetting);
+// v4.6: the IDM-style download settings that used to live here
+// (concurrency, speed limit, retry count, the start scheduler)
+// are gone from Settings - the values are core policy on cfg and
+// the scheduler is removed. See the download-core note above pump().
 qs('#s-lang').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); renderConnCards(); }
@@ -2245,8 +2381,7 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'concurrency', 'rateLimitKb', 'clipboardWatch',
-    'retryFailed', 'scheduleEnabled', 'scheduleTime', 'scheduleArmedFor']) {
+  for (const key of ['defaultQuality', 'clipboardWatch']) {
     const v = await K.settingGet(key).catch(() => null);
     if (v !== null && v !== undefined) cfg[key] = v;
   }
@@ -2265,6 +2400,7 @@ async function loadVersions() {
   downloadsDir = await K.getDownloads().catch(() => '');
   applyTheme();
   applyStrings();
+  loadSiteIconsOnce();
   await loadSettingsIntoForm();
   loadVersions();
   // restore queue + history
@@ -2286,9 +2422,6 @@ async function loadVersions() {
   const savedH = await K.historyGet().catch(() => null);
   if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); }
   updateQueueChrome();
-  // Scheduler: arm (or re-arm) against the restored settings before
-  // the first pump, so a scheduled start survives a restart.
-  await tickSchedule();
   // Start whatever the restore brought back: without this, jobs persisted
   // as 'queued' sat in the queue forever after a restart - every other
   // pump() call site is an enqueue or a download event that never comes

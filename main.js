@@ -21,6 +21,7 @@ const playclient = require('./src/gplayapi');
 const ig = require('./src/ig');
 const weblogin = require('./src/weblogin');
 const github = require('./src/github');
+const pagescan = require('./src/pagescan');
 const state = require('./src/state');
 
 let win = null;
@@ -957,6 +958,41 @@ ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
+
+/**
+ * Web-page file scan (v4.6): fetch a page's HTML through the app
+ * session (which follows the tunnel proxy rules like the other
+ * main-process fetches) and list the downloadable files it carries
+ * (src/pagescan.js). A URL that IS a file answers with itself as
+ * the single item. Blocked hosts are refused here too - the scan
+ * must not become a side door around the built-in filter.
+ */
+ipcMain.handle('page:scan', async (_e, url, proxy) => {
+  assertNotBlocked(url);
+  await settleRoute(proxy);
+  const directKind = pagescan.scanKindOf(url);
+  if (directKind) {
+    return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
+  }
+  const res = await sessionFetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      Accept: 'text/html,application/xhtml+xml',
+    },
+  });
+  if (!res.ok) throw new Error('page-scan-failed');
+  const ctype = String(res.headers.get('content-type') || '');
+  if (!/text\/html|xhtml/i.test(ctype)) {
+    // Not a page at all: a media/binary response is itself the
+    // file to grab; anything else has nothing to list.
+    if (/^(video|audio)\//i.test(ctype) || /^application\/octet-stream/i.test(ctype)) {
+      return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: 'file', ext: pagescan.scanExtOf(url) }] };
+    }
+    throw new Error('page-scan-failed');
+  }
+  const html = (await res.text()).slice(0, 8 * 1024 * 1024);
+  return pagescan.parsePageFiles(html, url);
+});
 
 // Bundled site icons (v4.3): scripts/harvest-icons.js collects a
 // real icon per directory site at packaging time into
