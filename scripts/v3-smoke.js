@@ -124,6 +124,9 @@ async function main() {
   // v4.2 item 3: in an RTL language, text inputs compute rtl +
   // right-aligned from the one central rule.
   check('v4.2: home input is rtl in fa', await ev('(function(){const s=getComputedStyle(document.querySelector("#home-url")); return s.direction==="rtl" && s.textAlign==="right";})()'));
+  // v4.6 (owner's test note): in the Persian UI the paste-box Go
+  // button sits on the RIGHT of its row, not the far left.
+  check('v4.6: fa paste-box button is on the right side', await ev(`(function(){const b=document.querySelector('#home-fetch').getBoundingClientRect(); const i=document.querySelector('#home-url').getBoundingClientRect(); return b.left > i.left && b.right > i.right;})()`));
 
   // feature chips live on each platform's own page head (v4); the
   // YouTube page hosts its own search at the TOP (v4.2 - the stray
@@ -357,7 +360,12 @@ async function main() {
   await shot('v33-detail-subs.png');
   await ev(`document.querySelector('#detail-back').click()`);
   await sleep(300);
-  check('detail back returns home', await ev('!!document.querySelector("[data-page-panel=home].active")'));
+  // v4.6: a platform link fetched from Home routes INTO that
+  // platform's section (owner's order), so detail-back returns to
+  // the platform page, not to Home.
+  check('v4.6: detail back returns to the platform section', await ev('!!document.querySelector("[data-page-panel=platform].active")'));
+  await ev(`document.querySelector('[data-page="home"]').click()`);
+  await sleep(300);
 
   // v4.2 item 1 regression: a history row whose folder holds a
   // CORRUPT local thumbnail must fall back to its working remote

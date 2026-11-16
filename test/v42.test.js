@@ -67,6 +67,13 @@ test('v42 item3: input direction is one central CSS rule keyed on html[dir=rtl]'
   assert.match(styles, /input\[type="time"\]/, 'time inputs keep LTR');
 });
 
+/* v4.6 (owner's test note): in fa/ar the action button of an input
+ * row sits on the RIGHT, not the far left - one central rule. */
+test('v46: RTL input rows put the action button on the right', () => {
+  assert.match(styles, /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row \{\s*flex-direction: row-reverse;/,
+    'paste-box and search-row must reverse under RTL so the button lands on the right');
+});
+
 /* ---------------------------------------------------------- item 4 ------ */
 test('v42 item4: the library page carries the presence note in all languages', () => {
   assert.match(indexHtml, /data-i18n="libraryNote"/, 'library page must render the note');

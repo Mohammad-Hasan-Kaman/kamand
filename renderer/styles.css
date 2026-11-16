@@ -553,6 +553,19 @@ html[dir="rtl"] input[type="number"] {
   text-align: left;
 }
 
+/* Button side in RTL (owner's test note, 2026-11-16): in the
+ * Persian and Arabic UI the action button of an input row - Go,
+ * Fetch, Search - must sit on the RIGHT, where reading starts,
+ * not at the far left where the plain RTL flex flow drops the
+ * DOM-last button. row-reverse under dir=rtl lays the row out
+ * left-to-right, which puts the button at the right edge and the
+ * input on its left; the input's own text direction is governed
+ * by the rules above, not by the row order. LTR is untouched. */
+html[dir="rtl"] .paste-box,
+html[dir="rtl"] .search-row {
+  flex-direction: row-reverse;
+}
+
 /* The v4.2 density mode and accent swatches were removed in v4.5
  * with the rest of Settings personalization (owner's order): one
  * built-in accent and rhythm only. */
