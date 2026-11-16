@@ -26,15 +26,24 @@ function faviconFn() {
   return appJs.slice(start, appJs.indexOf('\n}', start));
 }
 
+/* v4.6: the chain markup moved into faviconImgForDomain(domain) -
+ * faviconImg(name) resolves the name (platform logo or site domain)
+ * and delegates. Chain assertions read the domain function. */
+function faviconDomainFn() {
+  const start = appJs.indexOf('function faviconImgForDomain(');
+  assert.notEqual(start, -1, 'faviconImgForDomain() not found in renderer/app.js');
+  return appJs.slice(start, appJs.indexOf('\n}', start));
+}
+
 test('favicon img starts pending, points at the site itself, carries its domain', () => {
-  const fn = faviconFn();
+  const fn = faviconDomainFn();
   assert.match(fn, /class="site-favicon fav-pending"/, 'img must carry fav-pending');
   assert.match(fn, /src="https:\/\/\$\{d\}\/favicon\.ico"/, 'chain must start at the site itself');
   assert.match(fn, /data-domain="\$\{d\}"/, 'img must carry data-domain for the DDG step');
 });
 
 test('favicon markup has no CSP-blocked inline handlers', () => {
-  const fn = faviconFn();
+  const fn = faviconDomainFn();
   assert.doesNotMatch(fn, /onload=/, 'inline onload is blocked by CSP - reveal must be a JS listener');
   assert.doesNotMatch(fn, /onerror=/, 'inline onerror is blocked by CSP - chain must be a JS listener');
 });
@@ -55,16 +64,18 @@ test('favicon chain + reveal are wired as capture-phase document listeners', () 
  * live chain instead of ending it. Directory entries that are main
  * platforms reuse their bundled platform logo. */
 test('favicon chain: bundled icon first, live chain as its fallback (v4.3)', () => {
-  const fn = faviconFn();
-  assert.match(fn, /siteIconManifest\[domain\]/, 'faviconImg must consult the bundled manifest');
+  const fn = faviconDomainFn();
+  assert.match(fn, /siteIconManifest\[domain\]/, 'faviconImgForDomain must consult the bundled manifest');
   assert.match(fn, /data-stage="bundled"/, 'bundled imgs must carry the bundled stage');
   assert.match(fn, /src="assets\/site-icons\/\$\{esc\(bundled\)\}"/, 'bundled imgs must point at the local file');
-  assert.match(fn, /SITE_PLATFORM_LOGOS/, 'main platforms in the directory must reuse their bundled logo');
+  assert.match(faviconFn(), /SITE_PLATFORM_LOGOS/, 'main platforms in the directory must reuse their bundled logo');
+  assert.match(faviconFn(), /faviconImgForDomain\(siteDomain\(name\)\)/,
+    'faviconImg must delegate plain sites to the domain chain');
   assert.match(appJs, /img\.dataset\.stage === 'bundled'/,
     'the error listener must step a failed bundled icon into the live chain');
   assert.match(appJs, /await K\.siteIcons\(\)/, 'the manifest must load through the IPC bridge');
   assert.match(appJs, /await loadSiteIcons\(\);/,
-    'the directory must load the manifest before its first render');
+    'the icon manifest must load before the services grid repaints');
 });
 
 test('row thumbs carry no inline onerror and start pending (v4.0.1 sibling fix)', () => {

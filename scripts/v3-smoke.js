@@ -10,9 +10,12 @@
  * (dark/light/system), live language switch fa/en/de with dir flip,
  * RTL input direction, the v4.2 history-thumb fallback chain, the
  * Instagram in-app login card, tunnel + version IPC. v4.3 adds:
- * bundled site-icon samples across the directory grid (fav-ok end
- * state) and a live Google Play protocol card check. Captures one
- * screenshot per state into outDir.
+ * bundled site-icon samples (fav-ok end state) and a live Google
+ * Play protocol card check. v4.6: Home shows ONLY the 24 popular
+ * services (the sites directory is gone visually), the scheduler
+ * and the IDM-style settings are gone (download management lives
+ * in the core), and a Scan page harvests a web page's files.
+ * Captures one screenshot per state into outDir.
  */
 const fs = require('fs');
 const path = require('path');
@@ -61,13 +64,14 @@ async function main() {
   check('preload bridge (window.kaman)', await ev('!!window.kaman'));
   check('providers registry', await ev('!!window.KamanProviders && window.KamanProviders.detect("https://www.tiktok.com/@x/video/1")==="tiktok"'));
   check('queue registry (v3.1 regression)', await ev('!!window.KamanQueue && typeof window.KamanQueue.takeNext==="function"'));
-  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===9'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
+  check('panels mounted', await ev('document.querySelectorAll("[data-page-panel]").length===10'), await ev('String(document.querySelectorAll("[data-page-panel]").length)'));
   check('v3.3: new/playlists pages are gone', await ev('!document.querySelector("[data-page-panel=new]") && !document.querySelector("[data-page-panel=playlists]") && !document.querySelector("[data-page=new]") && !document.querySelector("[data-page=playlists]")'));
   check('v4: platforms overview page/nav gone', await ev('!document.querySelector("[data-page-panel=platforms]") && !document.querySelector("[data-page=platforms]")'));
   check('v4.1: no sidebar search entry or platforms group', await ev('!document.querySelector("[data-page=search]") && !document.querySelector("[data-page-panel=search]") && !document.querySelector("#nav-platforms")'));
   check('v4.2: diagnostics page and topbar chip are gone', await ev('!document.querySelector("[data-page-panel=diagnostics]") && !document.querySelector("[data-page=diagnostics]") && !document.querySelector("#net-chip")'));
-  check('v4.2: six popular-platform tiles on Home (incl. Google Play)', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===6 && !!document.querySelector(\'#home-platforms .pop-tile[data-platform-id="play"]\')'));
-  check('v4.2: popular tiles use the bundled local logos', await ev('[...document.querySelectorAll("#home-platforms .pop-tile")].every(b=>{const i=b.querySelector(".platform-logo"); return !!i && (i.getAttribute("src")||"").includes("assets/platforms/");})'));
+  check('v4.6: Home shows exactly the 24 popular services', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===24 && !!document.querySelector(\'#home-platforms .pop-tile[data-service-id="github"]\') && !!document.querySelector(\'#home-platforms .pop-tile[data-service-id="spotify"]\') && !!document.querySelector(\'#home-platforms .pop-tile[data-service-id="linkedin"]\')'), await ev('String(document.querySelectorAll("#home-platforms .pop-tile").length)'));
+  check('v4.6: no sites directory on Home (visual removal)', await ev('!document.querySelector("#home-sites-grid") && !document.querySelector("#home-sites-wrap")'));
+  check('v4.6: the six platform tiles keep the bundled local logos', await ev('[...document.querySelectorAll("#home-platforms .pop-tile[data-platform-id]")].length===6 && [...document.querySelectorAll("#home-platforms .pop-tile[data-platform-id]")].every(b=>{const i=b.querySelector(".platform-logo"); return !!i && (i.getAttribute("src")||"").includes("assets/platforms/");})'));
   check('v4: theme buttons are SVG icons', await ev('document.querySelectorAll("#theme-seg .seg-btn svg").length===3'));
 
   for (const p of ['queue', 'history', 'library', 'settings', 'about', 'home']) {
@@ -232,12 +236,12 @@ async function main() {
   await sleep(400);
   check('v4.1: settings has no account card', await ev('!document.querySelector("#s-account-mode") && !document.querySelector("#s-cookies-pick")'));
   check('v4.1: settings rows use the aligned grid', await ev('getComputedStyle(document.querySelector("fieldset.card .field")).display==="grid"'));
-  // v4.1 parity: scheduler + auto-retry controls exist; the URL
-  // routing helpers of the Play / Instagram / GitHub cards and the
-  // queue's retry planner are reachable through the window globals.
-  check('v4.1 parity: scheduler controls present', await ev('!!document.querySelector("#s-sched-enabled") && !!document.querySelector("#s-sched-time")'));
-  check('v4.1 parity: retry control present', await ev('!!document.querySelector("#s-retryfailed")'));
-  check('v4.1 parity: routing + retry helpers reachable', await ev('!!(window.KamanSchedule && KamanSchedule.nextStart && window.KamanQueue.retryPlan && window.KamanGplay.playPackageId("https://play.google.com/store/apps/details?id=com.whatsapp")==="com.whatsapp" && window.KamanIg.classifyIgUrl("https://www.instagram.com/p/C9bFlDJv0uH/") && window.KamanGithub.parseReleaseUrl("https://github.com/a/b/releases/tag/v1"))'));
+  // v4.6: the scheduler and every IDM-style download setting are
+  // GONE from Settings - concurrency, max speed and auto-retry are
+  // fixed policy inside the download core. The services registry,
+  // the page scanner and the card routing helpers stay reachable.
+  check('v4.6: no scheduler or IDM settings remain', await ev('!document.querySelector("#s-sched-enabled") && !document.querySelector("#s-sched-time") && !document.querySelector("#s-concurrency") && !document.querySelector("#s-ratelimit") && !document.querySelector("#s-retryfailed") && !document.querySelector("#queue-schedule-line")'));
+  check('v4.6: scheduler module is gone, services + scanner reachable', await ev('!!(window.KamanServices && window.KamanPageScan && !window.KamanSchedule && window.KamanQueue.retryPlan && window.KamanGplay.playPackageId("https://play.google.com/store/apps/details?id=com.whatsapp")==="com.whatsapp" && window.KamanIg.classifyIgUrl("https://www.instagram.com/p/C9bFlDJv0uH/") && window.KamanGithub.parseReleaseUrl("https://github.com/a/b/releases/tag/v1"))'));
   check('adult block settings removed', await ev('!document.querySelector("#s-blockadult") && !document.querySelector("#s-blocked")'));
   const blocked = await ev(`window.kaman.info('https://www.pornhub.com/video/123','',null).then(()=>'NOT-BLOCKED').catch(e=>String(e&&e.message||e))`);
   check('adult site blocked in main', /blocked-by-user-list/.test(String(blocked)), String(blocked).slice(0, 60));
@@ -267,70 +271,47 @@ async function main() {
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
 
-  // v3.2: the home page is the sites directory (searchable icon tiles);
-  // a tile opens the site's own page; embedding options are gone; the
-  // queue overall bar stays hidden while the queue is idle.
-  // v3.3: the directory holds main sites only (no variants, no broken,
-  // no adult), tiles carry favicons, and Recent sits above the grid.
+  // v4.6: Home is ONLY the popular-services grid. The directory is
+  // gone visually; a service tile opens its own section (platform
+  // page or site page), the home input routes links, and the Scan
+  // page is reachable from Home.
   await ev(`document.querySelector('[data-page="home"]').click()`);
-  await sleep(1800);
-  check('home sites grid populated (1000+)', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length>1000'));
-  // v4.5: the directory is the audited set - 1,167 real sites, the
-  // non-site extractors (embed tech, test extractors, B2B) gone,
-  // and tile icons addressed by the site's REAL domain.
-  check('v4.5: directory holds exactly the audited 1167 sites', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length===1167'), await ev('document.querySelectorAll("#home-sites-grid .site-tile").length'));
-  check('v4.5: junk entries are not in the directory', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>["CamtasiaEmbed","brightcove","PeerTube","TestURL","wordpress"].includes(b.dataset.site))'));
-  check('v4.5: tile icons use the canonical domain (ardmediathek.de, not a .com guess)', await ev('(()=>{const b=[...document.querySelectorAll("#home-sites-grid .site-tile")].find(x=>x.dataset.site==="ARDMediathek"); const i=b&&b.querySelector(".site-favicon"); return !!i && i.dataset.domain==="ardmediathek.de";})()'));
-  // v4.5: a site page carries the connection card with the live
-  // route and the site's real address (before, it had only the
-  // link box).
-  await ev(`[...document.querySelectorAll("#home-sites-grid .site-tile")].find(x=>x.dataset.site==="vimeo").click()`);
+  await sleep(1200);
+  check('v4.6: 24 service tiles, none adult, none a variant', await ev('document.querySelectorAll("#home-platforms .pop-tile").length===24 && ![...document.querySelectorAll("#home-platforms .pop-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.serviceId||""))'));
+  check('v4.6: service tiles carry favicons or letters', await ev('[...document.querySelectorAll("#home-platforms .pop-tile")].every(b=>!!b.querySelector(".site-favicon,.platform-logo,.site-letters"))'));
+  // A site-service tile (Vimeo) opens the site page, which carries
+  // the connection card and the site's real address.
+  await ev(`document.querySelector('#home-platforms .pop-tile[data-service-id="vimeo"]').click()`);
   await sleep(400);
-  check('v4.5: site page opens with its connection card + real address', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-conn-card") && document.querySelector("#site-domain").textContent==="vimeo.com" && (document.querySelector("#site-route-badge").textContent||"").length>0'), await ev('document.querySelector("#site-domain").textContent'));
+  check('v4.6: vimeo tile opens its site page with connection card + real address', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-conn-card") && !!document.querySelector("#site-url") && document.querySelector("#site-domain").textContent==="vimeo.com" && (document.querySelector("#site-route-badge").textContent||"").length>0'), await ev('document.querySelector("#site-domain").textContent'));
   await ev(`document.querySelector('#site-back').click()`);
   await sleep(300);
-  check('no variant tiles (no colon names)', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>b.dataset.site.includes(":"))'));
-  check('no adult tiles', await ev('![...document.querySelectorAll("#home-sites-grid .site-tile")].some(b=>/pornhub|youporn|xhamster|xvideos|xnxx|redtube|cam4|spankbang|chaturbate/i.test(b.dataset.site))'));
-  check('tiles carry favicons', await ev('!!document.querySelector("#home-sites-grid .site-tile .site-favicon")'));
-  // With the chain actually running (v4.0.1), a tile's img may already
-  // have advanced to DDG or been removed by the time this runs - the
-  // invariant is that any surviving favicon img sits on a chain step.
-  // (That the chain STARTS at the site itself is pinned by the
-  // faviconImg markup unit test.)
-  check('v4.3: favicon imgs sit on a chain step (bundled, own favicon or DDG)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon,.platform-logo'); if(!i) return true; const s=i.getAttribute('src')||''; return s.startsWith('assets/') || s.endsWith('/favicon.ico') || s.startsWith('https://icons.duckduckgo.com/ip3/');})`));
-  // v4.3: bundled site icons. Tiles whose domain the packaging
-  // harvest covered carry data-stage="bundled" and must END in the
-  // loaded state (fav-ok, real pixels, letters hidden) - sampled
-  // across the whole alphabet of the grid, obscure sites included.
-  // A build without a bundle (a dev run before the harvest) skips
-  // with an info line instead of failing.
+  check('v4.6: site back returns home', await ev('!!document.querySelector("[data-page-panel=home].active")'));
+  // Bundled site icons still back the service tiles: a bundled img
+  // must end loaded (fav-ok, letters hidden). A build without a
+  // bundle skips with an info line instead of failing.
   const iconCount = await ev('window.kaman.siteIcons().then(m=>Object.keys((m&&m.icons)||{}).length).catch(()=>0)');
   console.log('info  bundled site icons in manifest:', iconCount);
   if (iconCount > 0) {
-    const sample = await ev(`(async()=>{const tiles=[...document.querySelectorAll('#home-sites-grid .site-tile')]; const bundled=tiles.filter(b=>{const i=b.querySelector('.site-favicon'); return i && i.dataset.stage==='bundled';}); const picks=[]; for(let k=0;k<8&&bundled.length;k++) picks.push(bundled[Math.floor(k*bundled.length/8)]); const seen=[...new Set(picks)]; for(const t of seen){t.scrollIntoView({block:'center'}); await new Promise(r=>setTimeout(r,350));} await new Promise(r=>setTimeout(r,800)); const bad=seen.filter(t=>{const i=t.querySelector('.site-favicon'); return !i || !i.classList.contains('fav-ok') || !i.naturalWidth || !t.querySelector('.site-ico').classList.contains('fav-shown');}); return {tested:seen.length, bad:bad.map(t=>t.dataset.site), coverage:bundled.length+'/'+tiles.length};})()`);
-    check('v4.3: sampled bundled tiles end loaded (fav-ok, letters hidden)', sample.tested >= 5 && sample.bad.length === 0, JSON.stringify(sample));
-    const covParts = String(sample.coverage).split('/');
-    check('v4.3: most directory tiles carry a bundled icon', Number(covParts[0]) / Math.max(1, Number(covParts[1])) > 0.5, 'coverage ' + sample.coverage);
-    await shot('v43-sites-icons.png');
+    const sample = await ev(`(async()=>{const tiles=[...document.querySelectorAll('#home-platforms .pop-tile')]; const bundled=tiles.filter(b=>{const i=b.querySelector('.site-favicon'); return i && i.dataset.stage==='bundled';}); for(const t of bundled){t.scrollIntoView({block:'center'}); await new Promise(r=>setTimeout(r,200));} await new Promise(r=>setTimeout(r,800)); const bad=bundled.filter(t=>{const i=t.querySelector('.site-favicon'); return !i || !i.classList.contains('fav-ok') || !i.naturalWidth;}); return {tested:bundled.length, bad:bad.map(t=>t.dataset.serviceId)};})()`);
+    check('v4.6: bundled service icons end loaded', sample.tested >= 3 && sample.bad.length === 0, JSON.stringify(sample));
+    await shot('v46-services-icons.png');
   } else {
-    check('v4.3: bundled site icons (no bundle in this build)', true, 'manifest empty - dev run before the harvest');
+    check('v4.6: bundled service icons (no bundle in this build)', true, 'manifest empty - dev run before the harvest');
   }
-  check('v4.0.1: pending favicons invisible (no broken glyph)', await ev(`[...document.querySelectorAll('#home-sites-grid .site-favicon')].every(i=>i.classList.contains('fav-ok')||getComputedStyle(i).opacity==='0')`));
-  check('v4.1: a loaded favicon hides the tile letters', await ev(`[...document.querySelectorAll('#home-sites-grid .site-tile')].every(b=>{const i=b.querySelector('.site-favicon.fav-ok'); if(!i) return true; const l=b.querySelector('.site-letters'); return !l || getComputedStyle(l).visibility==='hidden';})`));
-  // v4.1: ONE home input - the separate sites-filter box is gone;
-  // plain text filters the grid, a URL leaves the grid alone.
-  check('v4.1: no second sites-filter input', await ev('!document.querySelector("#home-sites-filter")'));
-  const tilesAll = await ev('document.querySelectorAll("#home-sites-grid .site-tile").length');
-  await ev(`(function(){const i=document.querySelector('#home-url'); i.value='younow'; i.dispatchEvent(new Event('input'));})()`);
-  await sleep(600);
-  const tilesFiltered = await ev('document.querySelectorAll("#home-sites-grid .site-tile").length');
-  check('v4.1: typing a name in the home input filters the grid', tilesFiltered > 0 && tilesFiltered < tilesAll, tilesAll + ' -> ' + tilesFiltered);
-  await ev(`(function(){const i=document.querySelector('#home-url'); i.value='https://www.youtube.com/watch?v=dQw4w9WgXcQ'; i.dispatchEvent(new Event('input'));})()`);
+  // ONE home input: a URL shows its service tag; the Scan page
+  // opens from its Home button with its address box.
+  await ev(`(function(){const i=document.querySelector('#home-url'); i.value='https://github.com/Mohammad-Hasan-Kaman/kaman-ai-translator/releases'; i.dispatchEvent(new Event('input'));})()`);
   await sleep(300);
-  check('v4.1: URL text leaves the grid untouched', await ev('document.querySelectorAll("#home-sites-grid .site-tile").length') === tilesFiltered);
-  check('v4.1: URL text shows the platform tag', await ev('!document.querySelector("#home-platform").hidden'));
+  check('v4.6: a GitHub link shows the service tag on Home', await ev('!document.querySelector("#home-platform").hidden && (document.querySelector("#home-platform").textContent||"").includes("GitHub")'), await ev('document.querySelector("#home-platform").textContent'));
   await ev(`(function(){const i=document.querySelector('#home-url'); i.value=''; i.dispatchEvent(new Event('input'));})()`);
-  await sleep(600);
+  await sleep(300);
+  await ev(`document.querySelector('#home-scan-btn').click()`);
+  await sleep(400);
+  check('v4.6: scan page opens with its address box', await ev('!!document.querySelector("[data-page-panel=scan].active") && !!document.querySelector("#scan-url") && !!document.querySelector("#scan-go")'));
+  await shot('v46-scan-page.png');
+  await ev(`document.querySelector('#scan-back').click()`);
+  await sleep(300);
   check('v4: no Recent section on Home, history button instead', await ev('!document.querySelector("#home-recent-wrap") && !!document.querySelector("#home-history-btn")'));
   await ev(`document.querySelector('#home-history-btn').click()`);
   await sleep(300);
@@ -338,12 +319,6 @@ async function main() {
   await ev(`document.querySelector('[data-page="home"]').click()`);
   await sleep(300);
   check('lang select present', await ev('!!document.querySelector("#lang-select")'));
-  await ev(`document.querySelector('[data-site="youtube"]').click()`);
-  await sleep(500);
-  check('site page opens', await ev('!!document.querySelector("[data-page-panel=site].active") && !!document.querySelector("#site-url")'));
-  check('youtube site page has search', await ev('!!document.querySelector("#site-search-input")'));
-  await ev(`document.querySelector('#site-back').click()`);
-  await sleep(300);
   await ev(`document.querySelector('[data-page="settings"]').click()`);
   await sleep(300);
   check('v4.4: settings carry no global subtitle/thumbnail controls', await ev('!document.querySelector("#s-subsmode") && !document.querySelector("#s-thumbmode") && !document.querySelector("#s-sublang")'));

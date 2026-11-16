@@ -18,16 +18,15 @@ function fnBody(signature) {
   return appJs.slice(start, appJs.indexOf('\n}', start));
 }
 
-/* F1 - scheduler disarm: gate returns 'idle' for a disabled
- * schedule and never 'fire', so tickSchedule must pump on idle or
- * jobs held by the gate stay queued forever. */
-test('F1: tickSchedule pumps when the gate goes idle (manual disarm releases the queue)', () => {
-  const body = fnBody('async function tickSchedule()');
-  assert.match(body, /g\.action === 'idle'/, 'tickSchedule must handle the idle outcome');
-  const idleAt = body.indexOf("g.action === 'idle'");
-  assert.ok(body.indexOf('pump();', idleAt) > idleAt,
-    'the idle branch must call pump() so held jobs flow after a disarm');
-  assert.match(body, /g\.action === 'fire'[\s\S]*?pump\(\);/, 'the fire branch still pumps');
+/* F1 - the start scheduler is REMOVED (v4.6, owner's order: it
+ * was useless as a setting and as a feature). The guard now pins
+ * its absence: no tick, no gate in pump, no Settings wiring - a
+ * queued job starts when its turn comes, nothing holds it. */
+test('F1: no scheduler remains in the renderer (v4.6 core policy)', () => {
+  assert.doesNotMatch(appJs, /tickSchedule|isScheduleHolding|KamanSchedule|s-sched/,
+    'scheduler wiring must stay out of renderer/app.js');
+  const body = fnBody('async function pump()');
+  assert.doesNotMatch(body, /[Ss]chedule/, 'pump must not consult a schedule');
 });
 
 /* F2b - detail page: when both info probes come back empty the
