@@ -26,7 +26,6 @@
         <button class="nav-btn" data-page="home"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
         <div class="nav-group" data-i18n="groupLibrary"></div>
         <button class="nav-btn" data-page="queue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
-        <button class="nav-btn" data-page="history"><span class="nav-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
         <button class="nav-btn" data-page="library"><span class="nav-ico" data-ico="library"></span><span data-i18n="navLibrary"></span></button>
         <div class="nav-group" data-i18n="groupSystem"></div>
         <button class="nav-btn" data-page="settings"><span class="nav-ico" data-ico="settings"></span><span data-i18n="navSettings"></span></button>
@@ -248,32 +247,36 @@
           <div class="empty" id="queue-empty" data-i18n="queueEmpty"></div>
         </section>
 
-        <!-- ======== HISTORY ======== -->
-        <section class="page" data-page-panel="history">
-          <div class="row-between">
-            <span class="grow"></span>
-            <button class="btn btn-small" id="history-clear" data-i18n="clearHistory"></button>
-          </div>
-          <div class="list" id="history-list"></div>
-          <div class="empty" id="history-empty" data-i18n="historyEmpty"></div>
-        </section>
-
-        <!-- ======== LIBRARY ======== -->
+        <!-- ======== LIBRARY (files + history, one section since v4.7) ======== -->
         <section class="page" data-page-panel="library">
-          <div class="search-row">
-            <input type="text" id="lib-search" class="url-input" spellcheck="false" />
-            <div class="seg" id="lib-filter">
-              <button class="seg-btn active" data-lib-kind="all" data-i18n="allTypes"></button>
-              <button class="seg-btn" data-lib-kind="video" data-i18n="typeVideo"></button>
-              <button class="seg-btn" data-lib-kind="audio" data-i18n="typeAudio"></button>
-              <button class="seg-btn" data-lib-kind="image" data-i18n="typeImage"></button>
-              <button class="seg-btn" data-lib-kind="file" data-i18n="typeFile"></button>
-            </div>
-            <button class="btn" id="lib-refresh" data-i18n="refresh"></button>
+          <div class="seg lib-tabs" id="lib-tabs" role="group">
+            <button class="seg-btn active" data-lib-tab="files" data-i18n="navLibrary"></button>
+            <button class="seg-btn" data-lib-tab="history" data-i18n="navHistory"></button>
           </div>
-          <p class="page-sub" data-i18n="libraryNote"></p>
-          <div class="list" id="library-list"></div>
-          <div class="empty" id="library-empty" data-i18n="libraryEmpty" hidden></div>
+          <div id="lib-view-files">
+            <div class="search-row">
+              <input type="text" id="lib-search" class="url-input" spellcheck="false" />
+              <div class="seg" id="lib-filter">
+                <button class="seg-btn active" data-lib-kind="all" data-i18n="allTypes"></button>
+                <button class="seg-btn" data-lib-kind="video" data-i18n="typeVideo"></button>
+                <button class="seg-btn" data-lib-kind="audio" data-i18n="typeAudio"></button>
+                <button class="seg-btn" data-lib-kind="image" data-i18n="typeImage"></button>
+                <button class="seg-btn" data-lib-kind="file" data-i18n="typeFile"></button>
+              </div>
+              <button class="btn" id="lib-refresh" data-i18n="refresh"></button>
+            </div>
+            <p class="page-sub" data-i18n="libraryNote"></p>
+            <div class="list" id="library-list"></div>
+            <div class="empty" id="library-empty" data-i18n="libraryEmpty" hidden></div>
+          </div>
+          <div id="lib-view-history" hidden>
+            <div class="row-between">
+              <span class="grow"></span>
+              <button class="btn btn-small" id="history-clear" data-i18n="clearHistory"></button>
+            </div>
+            <div class="list" id="history-list"></div>
+            <div class="empty" id="history-empty" data-i18n="historyEmpty"></div>
+          </div>
         </section>
 
         <!-- ======== SETTINGS ======== -->

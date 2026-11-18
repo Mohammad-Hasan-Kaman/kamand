@@ -1,8 +1,9 @@
 'use strict';
 /**
  * KamanTube v4 - renderer.
- * Pages: home, platform, site, detail, queue, history, library,
- * settings, about (v4.2: the Diagnostics page and the topbar
+ * Pages: home, platform, site, detail, queue, library (downloaded
+ * files and history in one section since v4.7), settings, about
+ * (v4.2: the Diagnostics page and the topbar
  * connection chip are gone - connection state lives on each
  * platform page; v4.1: no sidebar Search page and no sidebar
  * Platforms group - YouTube search lives inside the YouTube
@@ -85,7 +86,7 @@ const cfg = {
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -178,7 +179,7 @@ function go(p) {
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
-  if (p === 'library') loadLibrary();
+  if (p === 'library') setLibTab(libTab);
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -740,7 +741,7 @@ qs('#history-clear').addEventListener('click', () => {
   history.length = 0;
   persistHistory(); renderHistory();
 });
-qs('#home-history-btn').addEventListener('click', () => go('history'));
+qs('#home-history-btn').addEventListener('click', () => { go('library'); setLibTab('history'); });
 
 /* ------------------------------------------------------- preview ------ */
 /**
@@ -2267,6 +2268,24 @@ async function loadListing(rawUrl, mount, status, kindLine) {
 }
 
 /* ------------------------------------------------------- library ------ */
+/* Downloaded files and History are ONE section since v4.7
+ * (owner's order): a single nav item, with a segmented toggle
+ * inside the page between the files on disk and the download
+ * history. Both views keep their own markup and renderers; the
+ * toggle only switches which one is visible and refreshes it. */
+let libTab = 'files';
+function setLibTab(tab) {
+  libTab = tab === 'history' ? 'history' : 'files';
+  qsAll('#lib-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.libTab === libTab));
+  const fv = qs('#lib-view-files');
+  const hv = qs('#lib-view-history');
+  if (fv) fv.hidden = libTab !== 'files';
+  if (hv) hv.hidden = libTab !== 'history';
+  if (libTab === 'files') loadLibrary();
+  else renderHistory();
+}
+qsAll('#lib-tabs .seg-btn').forEach((b) => b.addEventListener('click', () => setLibTab(b.dataset.libTab)));
+
 let libFiles = [];
 let libKind = 'all';
 async function loadLibrary() {
