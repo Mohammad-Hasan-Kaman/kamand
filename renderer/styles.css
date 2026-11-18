@@ -484,6 +484,12 @@ fieldset.card legend {
 .pf-quality-row[hidden] { display: none; }
 /* Library/History segmented toggle (v4.7): one section, two views. */
 .lib-tabs { margin-bottom: 16px; }
+/* Page-scan card on Home (v4.7): the scan is a titled card with
+ * its action on the side, not a small button under the paste box. */
+.scan-card { display: flex; align-items: center; gap: 16px; margin-top: 18px; }
+.scan-card-main { flex: 1; min-width: 0; }
+.scan-card .note { margin: 0; }
+.scan-card .btn { flex: 0 0 auto; }
 #site-extra { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 #pf-conn-mode .seg-btn { flex: 1; }
 #pf-conn-advanced-toggle { margin-top: 10px; }

@@ -2070,7 +2070,10 @@ function openScan(url) {
   else qs('#scan-url').focus();
 }
 qs('#scan-back').addEventListener('click', () => go('home'));
-qs('#home-scan-btn').addEventListener('click', () => {
+// The scan opens from its Home card (v4.7; the small button under
+// the paste box is gone). A page address already typed on Home
+// rides along, as it did with the old button.
+qs('#home-scan-open').addEventListener('click', () => {
   const v = qs('#home-url').value.trim();
   openScan(/^https?:\/\//i.test(v) ? v : '');
 });
