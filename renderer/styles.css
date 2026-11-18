@@ -138,7 +138,7 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
 .net-state { font-size: 12px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lang-select {
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  padding: 7px 8px; font-size: 12.5px; line-height: 1.5; color: var(--text); font-family: var(--font);
+  padding: 7px 8px; font-size: 12.5px; line-height: 1.7; color: var(--text); font-family: var(--font);
 }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
 .seg-btn {
@@ -184,9 +184,18 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
 .icon-btn:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
 .icon-btn svg { width: 15px; height: 15px; }
 
-.url-input, input[type="text"], input[type="number"], select, textarea {
+/* Input text must never clip (v4.7, owner's photo report): the
+ * rule used to set no line-height, so the field's content box was
+ * sized by the first font in the stack while Persian/Arabic
+ * glyphs fell back to fonts with much taller ascent/descent -
+ * the text sank into the box and its lower half was cut off.
+ * An explicit generous line-height plus taller padding makes the
+ * content box fit the tallest font in the stack, in every
+ * language and direction, for every field at once. */
+.url-input, input[type="text"], input[type="search"], input[type="number"], select, textarea {
   background: var(--input-bg); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13.5px;
+  border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13.5px;
+  line-height: 1.7;
   outline: none; min-width: 0;
 }
 textarea { font-family: var(--font-mono); font-size: 12.5px; direction: ltr; text-align: left; resize: vertical; width: 100%; }
@@ -557,6 +566,16 @@ html[dir="rtl"] input:not([type]),
 html[dir="rtl"] textarea {
   direction: rtl;
   text-align: right;
+}
+/* RTL scripts carry the tallest glyphs in the font stack
+ * (deep descenders, stacked marks): their fields get the most
+ * vertical room of all (v4.7 clipping fix). */
+html[dir="rtl"] input[type="text"],
+html[dir="rtl"] input[type="search"],
+html[dir="rtl"] input:not([type]),
+html[dir="rtl"] select,
+html[dir="rtl"] textarea {
+  line-height: 2;
 }
 html[dir="rtl"] input.mono,
 html[dir="rtl"] input[dir="ltr"],
