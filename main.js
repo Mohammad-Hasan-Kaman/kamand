@@ -27,48 +27,73 @@ const state = require('./src/state');
 let win = null;
 let tunnel = null;
 let yt = null;
+let isDevRun = false;
+let watchdogTimer = null;
+let retryTimer = null;
+let monitorTimer = null;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
+  // Another instance owns the app. Quit WITHOUT registering the
+  // ready work below: until v4.7 this process still ran the whole
+  // startup (its own window, tunnel and child processes) on its
+  // way out, which raced the real instance for the tunnel port
+  // and the app data folder.
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (win) {
+    // The stored window may be gone (closed while a login window
+    // kept the process alive): calling methods on a destroyed
+    // window throws, and the relaunch looked dead. Recreate the
+    // window instead when there is none.
+    if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.focus();
+    } else if (app.isReady()) {
+      createWindow(isDevRun);
     }
   });
-}
 
-app.whenReady().then(() => {
-  const isDev = !!process.env.KAMANTUBE_DEV;
-  const resourcesDir = process.resourcesPath || path.join(__dirname, 'vendor');
-  const vendorDir = isDev
-    ? path.join(__dirname, 'vendor')
-    : path.join(resourcesDir, 'vendor');
+  app.whenReady().then(() => {
+    isDevRun = !!process.env.KAMANTUBE_DEV;
+    const resourcesDir = process.resourcesPath || path.join(__dirname, 'vendor');
+    const vendorDir = isDevRun
+      ? path.join(__dirname, 'vendor')
+      : path.join(resourcesDir, 'vendor');
 
-  yt = new YtdlpService(vendorDir);
-  tunnel = new SmartRoutingManager(vendorDir);
+    yt = new YtdlpService(vendorDir);
+    tunnel = new SmartRoutingManager(vendorDir);
 
-  tunnel.on('status', (s) => {
-    if (win) win.webContents.send('tunnel:status', s);
-    applySessionProxy();
+    tunnel.on('status', (s) => {
+      if (win && !win.isDestroyed()) win.webContents.send('tunnel:status', s);
+      applySessionProxy();
+    });
+    tunnel.on('log', (msg) => win && !win.isDestroyed() && win.webContents.send('tunnel:log', msg));
+
+    yt.on('event', (e) => win && !win.isDestroyed() && win.webContents.send('yt:event', e));
+
+    createWindow(isDevRun);
+    initWebLogins();
+    syncClipboardWatch();
+    // Warm up connection in background once the UI is up
+    setTimeout(() => { tunnel.ensure().catch(() => {}); }, 800);
+
+    // Watchdog: if the tunnel dies mid-download, reconnect automatically.
+    watchdogTimer = setInterval(() => watchTunnel(), 15000);
+    // Reconnect loop: if the tunnel is needed but down, keep trying (no lock).
+    retryTimer = setInterval(() => { tryTunnelAgain(); }, 30000);
+    // Connection monitor (v4.7): the connection is re-checked
+    // continuously, not only at startup. If the user's own
+    // connection or VPN drops or changes, refresh() re-detects the
+    // egress and re-evaluates the route; the status event it emits
+    // updates every connection card in the UI.
+    monitorTimer = setInterval(() => {
+      if (tunnel && typeof tunnel.refresh === 'function') {
+        tunnel.refresh().catch(() => {});
+      }
+    }, 45000);
   });
-  tunnel.on('log', (msg) => win && win.webContents.send('tunnel:log', msg));
-
-  yt.on('event', (e) => win && win.webContents.send('yt:event', e));
-
-  createWindow(isDev);
-  initWebLogins();
-  syncClipboardWatch();
-  // Warm up connection in background once the UI is up
-  setTimeout(() => { tunnel.ensure().catch(() => {}); }, 800);
-
-  // Watchdog: if the tunnel dies mid-download, reconnect automatically.
-  setInterval(() => watchTunnel(), 15000);
-  // Reconnect loop: if the tunnel is needed but down, keep trying (no lock).
-  setInterval(() => { tryTunnelAgain(); }, 30000);
-});
+}
 
 let tunnelCheckBusy = false;
 async function watchTunnel() {
@@ -146,14 +171,56 @@ function syncClipboardWatch() {
   }
 }
 
+let splashWin = null;
+
+/**
+ * Startup splash (v4.7): a small window shown the moment the app
+ * launches and closed the moment the main window is ready, so a
+ * slow start (engine warm-up, connection check) never looks like
+ * a hang. It is a self-contained page; the palette, direction and
+ * loading word of the user's language ride in as query parameters.
+ */
+function showSplash() {
+  if (splashWin && !splashWin.isDestroyed()) return splashWin;
+  const lang = state.get('language', 'fa');
+  const strings = getI18n(lang);
+  const theme = state.get('theme', 'dark') === 'light' ? 'light' : 'dark';
+  splashWin = new BrowserWindow({
+    width: 340,
+    height: 250,
+    frame: false,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: theme === 'light' ? '#f4f1ea' : '#101216',
+    icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  splashWin.on('closed', () => { splashWin = null; });
+  const q = new URLSearchParams({
+    theme,
+    dir: isRtl(lang) ? 'rtl' : 'ltr',
+    t: strings.appLoading || 'Loading',
+  });
+  splashWin.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { search: q.toString() });
+  return splashWin;
+}
+
+function closeSplash() {
+  if (splashWin && !splashWin.isDestroyed()) splashWin.close();
+  splashWin = null;
+}
+
 function createWindow(isDev) {
-  const i18n = getI18n(state.get('language'));
+  showSplash();
 
   win = new BrowserWindow({
     width: 1250,
     height: 820,
     minWidth: 860,
     minHeight: 640,
+    show: false,
     title: 'KamanTube',
     icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
     backgroundColor: '#0b0e17',
@@ -167,9 +234,33 @@ function createWindow(isDev) {
   });
   win.setMenuBarVisibility(false);
 
+  // The main window appears only when its first frame is ready;
+  // the splash hands over at that moment. The timeout is the
+  // safety net: a page that never signals ready must not leave
+  // the splash (or a hidden main window) up forever.
+  let handedOver = false;
+  const handOver = () => {
+    if (handedOver) return;
+    handedOver = true;
+    closeSplash();
+    if (win && !win.isDestroyed()) win.show();
+  };
+  win.once('ready-to-show', handOver);
+  setTimeout(handOver, 15000);
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  win.on('closed', () => {
+    // The main window owns the login windows: if one of them is
+    // still open it must not keep the process alive on its own.
+    // Until v4.7 a leftover login window held the single-instance
+    // lock with no UI anywhere - the app was running but
+    // invisible, and every relaunch just nudged that ghost.
+    closeLoginWindows();
+    win = null;
   });
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -1193,7 +1284,44 @@ ipcMain.handle('shell:show', async (_e, p) => {
   return true;
 });
 
-app.on('window-all-closed', () => {
+/**
+ * Close every auxiliary login window (Instagram + the yt-dlp
+ * platforms) and stop their poll timers. Called when the main
+ * window closes and again on quit.
+ */
+function closeLoginWindows() {
+  if (igLoginWin && !igLoginWin.isDestroyed()) igLoginWin.close();
+  if (igLoginTimer) { clearInterval(igLoginTimer); igLoginTimer = null; }
+  for (const w of wlWins.values()) {
+    if (w && !w.isDestroyed()) w.close();
+  }
+  for (const t of wlTimers.values()) clearInterval(t);
+  wlTimers.clear();
+}
+
+/**
+ * Full shutdown (v4.7): quitting must leave nothing behind.
+ * Before this existed, quitting only stopped the tunnel: yt-dlp /
+ * aria2 / curl children kept running as orphans (holding output
+ * files and the data folder), and the watchdog / retry /
+ * clipboard intervals were never cleared. The next launch then
+ * collided with the leftovers, which is the close-then-reopen
+ * hang the owner reported.
+ */
+let shuttingDown = false;
+app.on('before-quit', () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const t of [watchdogTimer, retryTimer, monitorTimer]) {
+    if (t) clearInterval(t);
+  }
+  watchdogTimer = retryTimer = monitorTimer = null;
+  if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
+  closeLoginWindows();
+  if (yt && typeof yt.killAll === 'function') yt.killAll();
   if (tunnel) tunnel.stop();
+});
+
+app.on('window-all-closed', () => {
   app.quit();
 });

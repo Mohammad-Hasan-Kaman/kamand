@@ -12,6 +12,17 @@
  * plainly ("not supported yet - message the developer") instead of
  * a dressed-up generic failure.
  *
+ * v4.7 pruning (owner's order): the grid keeps only genuinely
+ * mainstream services - 16 tiles. Vimeo, Dailymotion, Bilibili,
+ * VK, Internet Archive, Bandcamp, Rumble and Streamable lost
+ * their tiles (declined, single-region, or niche services);
+ * LinkedIn and Aparat stay by the owner's explicit call. Losing
+ * a tile is not losing support: isKnownHost() below still knows
+ * every one of those hosts (through the canonical site table,
+ * and for VK through PRUNED_HOSTS, since VK was only ever known
+ * via its tile), so a pasted link keeps opening its own site
+ * page exactly as before.
+ *
  * This module is the knowledge behind both halves:
  *   SERVICES          the curated tiles (order = Home grid order);
  *   serviceForUrl()   the popular service a URL belongs to, if any;
@@ -44,20 +55,20 @@ const SERVICES = [
   { id: 'applemusic', name: 'Apple Music', domain: 'music.apple.com', hosts: ['music.apple.com'] },
   { id: 'linkedin', name: 'LinkedIn', domain: 'linkedin.com', hosts: ['linkedin.com'] },
   { id: 'facebook', name: 'Facebook', domain: 'facebook.com', hosts: ['facebook.com', 'fb.watch'] },
-  { id: 'vimeo', name: 'Vimeo', domain: 'vimeo.com', hosts: ['vimeo.com'] },
   { id: 'twitch', name: 'Twitch', domain: 'twitch.tv', hosts: ['twitch.tv'] },
   { id: 'soundcloud', name: 'SoundCloud', domain: 'soundcloud.com', hosts: ['soundcloud.com'] },
   { id: 'aparat', name: 'Aparat', domain: 'aparat.com', hosts: ['aparat.com'] },
   { id: 'telegram', name: 'Telegram', domain: 't.me', hosts: ['t.me', 'telegram.me'] },
   { id: 'reddit', name: 'Reddit', domain: 'reddit.com', hosts: ['reddit.com', 'redd.it'] },
-  { id: 'dailymotion', name: 'Dailymotion', domain: 'dailymotion.com', hosts: ['dailymotion.com', 'dai.ly'] },
-  { id: 'bilibili', name: 'Bilibili', domain: 'bilibili.com', hosts: ['bilibili.com', 'bilibili.tv', 'b23.tv'] },
-  { id: 'vk', name: 'VK', domain: 'vk.com', hosts: ['vk.com', 'vkvideo.ru', 'vk.ru'] },
-  { id: 'archive', name: 'Internet Archive', domain: 'archive.org', hosts: ['archive.org'] },
-  { id: 'bandcamp', name: 'Bandcamp', domain: 'bandcamp.com', hosts: ['bandcamp.com'] },
-  { id: 'rumble', name: 'Rumble', domain: 'rumble.com', hosts: ['rumble.com'] },
-  { id: 'streamable', name: 'Streamable', domain: 'streamable.com', hosts: ['streamable.com'] },
 ];
+
+/**
+ * Hosts of services pruned from the Home grid in v4.7 that the
+ * canonical site table does not cover: they stay engine-known
+ * (a pasted link still opens the site page), they just have no
+ * tile. The other pruned services resolve through the table.
+ */
+const PRUNED_HOSTS = ['vk.com', 'vkvideo.ru', 'vk.ru'];
 
 function svcHostOf(url) {
   try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
@@ -132,6 +143,7 @@ function isKnownHost(url) {
   const h = svcHostOf(url);
   if (!h) return false;
   if (serviceForUrl(url)) return true;
+  if (PRUNED_HOSTS.some((d) => svcHostMatches(h, d))) return true;
   const pr = svcProviders();
   if (pr && pr.PROVIDERS.some((p) => pr.canHandle(p, url))) return true;
   const set = knownDomains();
@@ -177,7 +189,7 @@ function isSupportedUrl(url) {
 }
 
 const serviceApi = {
-  SERVICES, serviceForUrl, serviceById, serviceHosts,
+  SERVICES, PRUNED_HOSTS, serviceForUrl, serviceById, serviceHosts,
   isKnownHost, isDirectFileUrl, isSupportedUrl, svcHostOf, svcHostMatches,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = serviceApi;

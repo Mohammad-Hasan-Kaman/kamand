@@ -4,16 +4,38 @@ const test = require('node:test');
 const assert = require('node:assert');
 const S = require('../src/services');
 
-test('catalogue: 24 services, unique ids, providers first', () => {
-  assert.equal(S.SERVICES.length, 24);
+test('catalogue: 16 services, unique ids, providers first', () => {
+  assert.equal(S.SERVICES.length, 16);
   const ids = new Set(S.SERVICES.map((s) => s.id));
-  assert.equal(ids.size, 24);
+  assert.equal(ids.size, 16);
   for (const s of S.SERVICES) {
     assert.ok(s.name && s.domain, `service ${s.id} needs name+domain`);
   }
   assert.deepEqual(
     S.SERVICES.filter((s) => s.provider).map((s) => s.id),
     ['youtube', 'instagram', 'tiktok', 'pinterest', 'x', 'play']);
+});
+
+test('catalogue v4.7: only mainstream tiles; LinkedIn and Aparat stay (owner call)', () => {
+  const ids = S.SERVICES.map((s) => s.id);
+  for (const keep of ['linkedin', 'aparat', 'github', 'spotify', 'applemusic',
+    'facebook', 'twitch', 'soundcloud', 'telegram', 'reddit']) {
+    assert.ok(ids.includes(keep), `${keep} must keep its tile`);
+  }
+  for (const gone of ['vimeo', 'dailymotion', 'bilibili', 'vk',
+    'archive', 'bandcamp', 'rumble', 'streamable']) {
+    assert.ok(!ids.includes(gone), `${gone} tile pruned in v4.7`);
+    assert.equal(S.serviceById(gone), null);
+  }
+  // Pruned is not unsupported: a pasted link from a pruned host
+  // is still engine-known and still opens its own site page.
+  for (const url of ['https://vimeo.com/123', 'https://www.dailymotion.com/video/x',
+    'https://www.bilibili.com/video/BV1', 'https://vk.com/video1',
+    'https://archive.org/details/x', 'https://bandcamp.com/track/x',
+    'https://rumble.com/x', 'https://streamable.com/x']) {
+    assert.equal(S.isKnownHost(url), true, `${url} stays supported`);
+    assert.equal(S.serviceForUrl(url), null, `${url} has no tile anymore`);
+  }
 });
 
 test('serviceForUrl: popular hosts resolve, subdomains included', () => {

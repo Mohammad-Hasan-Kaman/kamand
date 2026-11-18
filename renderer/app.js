@@ -1,8 +1,9 @@
 'use strict';
 /**
  * KamanTube v4 - renderer.
- * Pages: home, platform, site, detail, queue, history, library,
- * settings, about (v4.2: the Diagnostics page and the topbar
+ * Pages: home, platform, site, detail, queue, library (downloaded
+ * files and history in one section since v4.7), settings, about
+ * (v4.2: the Diagnostics page and the topbar
  * connection chip are gone - connection state lives on each
  * platform page; v4.1: no sidebar Search page and no sidebar
  * Platforms group - YouTube search lives inside the YouTube
@@ -63,7 +64,13 @@ let proxy = '';
 let net = { state: 'checking', ip: null, country: null, usingTunnel: false, protocol: null };
 let downloadsDir = '';
 const cfg = {
-  theme: 'system', defaultQuality: 'best',
+  theme: 'system',
+  // Quality is per platform and per download since v4.7 (owner's
+  // order): there is no global quality setting. platformQuality
+  // maps a platform id to the height cap the user last chose on
+  // that platform's own page or in a download preview; the preview
+  // still asks per item, pre-selecting this cap.
+  platformQuality: {},
   platformAccounts: {}, clipboardWatch: false,
   // Download management is CORE policy since v4.6 (owner's order:
   // no IDM-style settings in Settings): three downloads at a time,
@@ -79,7 +86,7 @@ const cfg = {
 };
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
-const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', history: 'navHistory', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
+const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
 
 const fmtBytes = (kb) => {
   if (!kb || kb <= 0) return '';
@@ -172,7 +179,7 @@ function go(p) {
   qsAll('[data-page-panel]').forEach((s) => s.classList.toggle('active', s.dataset.pagePanel === p));
   qs('#page-title').textContent = T[NAV_KEYS[p]] || '';
   qs('#pages').scrollTop = 0;
-  if (p === 'library') loadLibrary();
+  if (p === 'library') setLibTab(libTab);
 }
 qsAll('.nav-btn').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
@@ -248,6 +255,20 @@ function accountOpts(url) {
 function routeArgFor(url) {
   const id = R.routeIdForUrl(url, P.detect);
   return R.routeArg(R.ROUTE_DEFAULTS[id] || 'auto', proxy);
+}
+/** The remembered quality cap (max height) for one platform, 0 = best. */
+function qualityCapFor(platform) {
+  const v = cfg.platformQuality && cfg.platformQuality[platform];
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** Remember a quality choice for one platform (0 clears the cap). */
+async function rememberQuality(platform, cap) {
+  if (!platform) return;
+  if (!cfg.platformQuality || typeof cfg.platformQuality !== 'object') cfg.platformQuality = {};
+  if (cap > 0) cfg.platformQuality[platform] = cap;
+  else delete cfg.platformQuality[platform];
+  try { await K.settingSet('platformQuality', cfg.platformQuality); } catch (_) { /* non-fatal */ }
 }
 function jobOptions(input) {
   // Subtitle/thumbnail placement is not a global setting anymore
@@ -720,7 +741,7 @@ qs('#history-clear').addEventListener('click', () => {
   history.length = 0;
   persistHistory(); renderHistory();
 });
-qs('#home-history-btn').addEventListener('click', () => go('history'));
+qs('#home-history-btn').addEventListener('click', () => { go('library'); setLibTab('history'); });
 
 /* ------------------------------------------------------- preview ------ */
 /**
@@ -808,7 +829,7 @@ function mountPreview(mount, info, sourceUrl) {
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
   let chosen = { formatId: 'best', label: bestLabel };
-  const mkQ = (formatId, label, size, estimated) => {
+  const mkQ = (formatId, label, size, estimated, height) => {
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
     // Sizes the extractor only estimated (bitrate x duration, no
@@ -818,16 +839,19 @@ function mountPreview(mount, info, sourceUrl) {
       chosen = { formatId, label };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
       b.classList.add('selected');
+      // The pick is this download's choice AND the platform's
+      // remembered default for next time (v4.7).
+      rememberQuality(platform, height || 0);
     });
     qList.appendChild(b);
   };
-  mkQ('best', bestLabel, 0);
-  if (cfg.defaultQuality !== 'best') {
-    const want = Number(cfg.defaultQuality);
-    const near = quals.filter((q) => q.height <= want).sort((a, b) => b.height - a.height)[0] || quals[0];
+  mkQ('best', bestLabel, 0, false, 0);
+  const cap = qualityCapFor(platform);
+  if (cap > 0) {
+    const near = quals.filter((q) => q.height <= cap).sort((a, b) => b.height - a.height)[0] || quals[0];
     if (near) chosen = { formatId: near.formatId, label: near.height + 'p' };
   }
-  for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated);
+  for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated, q.height);
   qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
 
   const subSel = qs('[data-role="sublang"]', wrap);
@@ -959,6 +983,13 @@ function mountPlaylist(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
+  // The playlist quality starts from this platform's remembered
+  // cap (v4.7); choosing here updates that memory.
+  const plQ = qs('[data-role="quality"]', wrap);
+  const plCap = qualityCapFor(platform);
+  if (plQ && plCap > 0 && [...plQ.options].some((o) => o.value === String(plCap))) {
+    plQ.value = String(plCap);
+  }
   const list = qs('[data-role="entries"]', wrap);
   for (const e of info.entries || []) {
     const row = document.createElement('label');
@@ -977,6 +1008,7 @@ function mountPlaylist(mount, info, sourceUrl) {
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
+    rememberQuality(platform, mh);
     let n = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
@@ -1232,6 +1264,15 @@ function openPlatform(p) {
     <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>
     ${chips ? `<div class="feat-chips">${chips}</div>` : ''}`;
   qs('#pf-url').value = '';
+  // Per-platform quality (v4.7): the platform's remembered cap
+  // lives on its own page. Google Play serves one fixed file set,
+  // so it has no quality choice.
+  const pfq = qs('#pf-quality');
+  if (pfq) {
+    qs('#pf-quality-row').hidden = p.id === 'play';
+    const cap = qualityCapFor(p.id);
+    pfq.value = cap > 0 ? String(cap) : '';
+  }
   qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
   qs('#pf-list').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
   qs('#pf-status').hidden = true;
@@ -1444,6 +1485,9 @@ qs('#pf-cookies-pick').addEventListener('click', async () => {
     await K.settingSet('platformAccounts', cfg.platformAccounts);
     renderPfAccount(curPlatform);
   }
+});
+qs('#pf-quality').addEventListener('change', (e) => {
+  if (curPlatform) rememberQuality(curPlatform.id, Number(e.target.value) || 0);
 });
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 qs('#pf-search').addEventListener('click', () => {
@@ -1778,7 +1822,7 @@ async function enqueueBatch(urls) {
         enqueue({
           url, title: info.title, platform, thumb: info.thumb, kind: 'video',
           formatId: 'best', formatLabel: T.qualityBest,
-          maxHeight: /^\d+$/.test(String(cfg.defaultQuality)) ? Number(cfg.defaultQuality) : 0,
+          maxHeight: qualityCapFor(platform),
           ...(info.directMap ? { directMap: info.directMap } : {}),
         });
         added++;
@@ -2026,7 +2070,10 @@ function openScan(url) {
   else qs('#scan-url').focus();
 }
 qs('#scan-back').addEventListener('click', () => go('home'));
-qs('#home-scan-btn').addEventListener('click', () => {
+// The scan opens from its Home card (v4.7; the small button under
+// the paste box is gone). A page address already typed on Home
+// rides along, as it did with the old button.
+qs('#home-scan-open').addEventListener('click', () => {
   const v = qs('#home-url').value.trim();
   openScan(/^https?:\/\//i.test(v) ? v : '');
 });
@@ -2224,6 +2271,24 @@ async function loadListing(rawUrl, mount, status, kindLine) {
 }
 
 /* ------------------------------------------------------- library ------ */
+/* Downloaded files and History are ONE section since v4.7
+ * (owner's order): a single nav item, with a segmented toggle
+ * inside the page between the files on disk and the download
+ * history. Both views keep their own markup and renderers; the
+ * toggle only switches which one is visible and refreshes it. */
+let libTab = 'files';
+function setLibTab(tab) {
+  libTab = tab === 'history' ? 'history' : 'files';
+  qsAll('#lib-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.libTab === libTab));
+  const fv = qs('#lib-view-files');
+  const hv = qs('#lib-view-history');
+  if (fv) fv.hidden = libTab !== 'files';
+  if (hv) hv.hidden = libTab !== 'history';
+  if (libTab === 'files') loadLibrary();
+  else renderHistory();
+}
+qsAll('#lib-tabs .seg-btn').forEach((b) => b.addEventListener('click', () => setLibTab(b.dataset.libTab)));
+
 let libFiles = [];
 let libKind = 'all';
 async function loadLibrary() {
@@ -2288,7 +2353,6 @@ qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
 
 /* ------------------------------------------------------ settings ------ */
 async function loadSettingsIntoForm() {
-  qs('#s-quality').value = cfg.defaultQuality;
   qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
@@ -2308,7 +2372,11 @@ function bindSetting(sel, key, parse) {
 }
 bindSetting('#s-theme', 'theme');
 qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
-bindSetting('#s-quality', 'defaultQuality');
+// v4.7: the Downloads section (the global quality select) is
+// gone from Settings at the owner's order - quality is chosen
+// per platform on its page and per download in the preview. A
+// stored defaultQuality from older versions is simply never
+// read again.
 qs('#s-clipwatch').addEventListener('change', async (e) => {
   cfg.clipboardWatch = e.target.checked;
   await K.settingSet('clipboardWatch', cfg.clipboardWatch);
@@ -2381,10 +2449,10 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  for (const key of ['defaultQuality', 'clipboardWatch']) {
-    const v = await K.settingGet(key).catch(() => null);
-    if (v !== null && v !== undefined) cfg[key] = v;
-  }
+  const vClip = await K.settingGet('clipboardWatch').catch(() => null);
+  if (vClip !== null && vClip !== undefined) cfg.clipboardWatch = vClip;
+  const savedQuality = await K.settingGet('platformQuality').catch(() => null);
+  if (savedQuality && typeof savedQuality === 'object') cfg.platformQuality = savedQuality;
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   // v4.4: stored platformRoutes and the global subsMode / thumbMode /
