@@ -78,6 +78,8 @@ class TunnelManager extends EventEmitter {
     this.recipeKey = null;
     this.ensureRunning = false;
     this._ensurePromise = null;
+    this._refreshing = false;
+    this._refreshPromise = null;
     this._rejecting = false;
     this._lastconnNames = null;
   }
@@ -428,6 +430,87 @@ class TunnelManager extends EventEmitter {
       this.emitStatus({ state: 'error' });
     } finally {
       this.ensureRunning = false;
+    }
+  }
+
+  /* -------------------------------------------------- live monitoring */
+
+  /**
+   * Continuous connection monitoring (v4.7): until now the egress
+   * was detected once at startup, so a VPN dropping or a network
+   * change afterwards went unnoticed until a restart. refresh()
+   * re-detects the egress and re-evaluates the route:
+   *  - detection fails        -> the app reports offline;
+   *  - tunnel no longer needed (the user's VPN came up, or they
+   *    left the blocked network) -> our tunnel is taken down (an
+   *    adopted one is only un-used, never killed) and traffic
+   *    goes direct;
+   *  - tunnel newly needed (the VPN dropped) -> ensure() brings
+   *    it up, no restart;
+   *  - tunnel up but the road underneath changed -> the route is
+   *    verified end to end; a dead route is rebuilt, a live one
+   *    just refreshes the exit identity the UI shows.
+   * Every transition emits a status event, which is what updates
+   * the connection cards and the renderer's route snapshot.
+   * Overlapping calls share one run, like ensure().
+   */
+  refresh() {
+    if (this.ensureRunning) return this._ensurePromise || Promise.resolve();
+    if (this._refreshing) return this._refreshPromise || Promise.resolve();
+    this._refreshing = true;
+    this._refreshPromise = this._refreshRun();
+    return this._refreshPromise;
+  }
+
+  async _refreshRun() {
+    try {
+      const info = await this.detectIp();
+      if (!info) {
+        if (this.isActive) {
+          this.isActive = false;
+          this.emitStatus({ state: 'offline' });
+        }
+        return;
+      }
+      const changed = info.ip !== this.lastIp
+        || (info.country || null) !== (this.lastCountry || null);
+      const wasActive = this.isActive;
+      this.lastIp = info.ip;
+      this.lastCountry = info.country;
+      this.isActive = true;
+
+      const tunnelMode = state.get('tunnelMode', 'auto');
+      const needsTunnel = tunnelMode !== 'direct'
+        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'forced');
+
+      if (!needsTunnel) {
+        if (this.proc) this._killProc();
+        if (this.usingTunnel || changed || !wasActive) {
+          this.usingTunnel = false;
+          this.protocolLabel = null;
+          this.exitIp = null;
+          this.exitCountry = null;
+          if (!this.proc) this.port = 0;
+          this.emitStatus(); // state: 'direct'
+        }
+        return;
+      }
+      if (!this.usingTunnel) {
+        await this.ensure();
+        return;
+      }
+      if (changed) {
+        const ok = this.port ? await this.verifyProxy(this.proxyUrl(), 12000) : false;
+        if (!ok) {
+          this.stop();
+          await this.ensure();
+          return;
+        }
+        await this._fetchExitIp();
+        this.emitStatus();
+      }
+    } finally {
+      this._refreshing = false;
     }
   }
 
