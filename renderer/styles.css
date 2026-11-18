@@ -477,6 +477,11 @@ fieldset.card legend {
 #pf-ig-login[hidden], #pf-wl-login[hidden] { display: none; }
 /* Breathing room between the platform/site page blocks (v4.5). */
 [data-page-panel="platform"] .paste-box, [data-page-panel="site"] .paste-box { margin-top: 16px; }
+/* Per-platform quality row (v4.7): the platform's remembered
+ * quality cap sits under its link box, in the preview's own
+ * field styling - no separate Settings entry exists anymore. */
+.pf-quality-row { margin-top: 14px; }
+.pf-quality-row[hidden] { display: none; }
 #site-extra { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 #pf-conn-mode .seg-btn { flex: 1; }
 #pf-conn-advanced-toggle { margin-top: 10px; }

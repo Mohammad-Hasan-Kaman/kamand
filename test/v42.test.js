@@ -84,9 +84,14 @@ test('v42 item4: the library page carries the presence note in all languages', (
 test('v42 item5: settings has the designed sections and no network card', () => {
   // v4.4 removed the secSubsThumb section at the owner's order
   // (subtitle/thumbnail choices live in the download preview now).
-  for (const key of ['secGeneral', 'secDownloads', 'secAboutCard']) {
+  // v4.7 removed the secDownloads section the same way (quality
+  // lives per platform and per download now); the live guards for
+  // the new shape are in test/v47.test.js.
+  for (const key of ['secGeneral', 'secAboutCard']) {
     assert.match(indexHtml, new RegExp(`data-i18n="${key}"`), `settings section ${key} present`);
   }
+  assert.doesNotMatch(indexHtml, /data-i18n="secDownloads"/, 'downloads section removed in v4.7');
+  assert.doesNotMatch(indexHtml, /id="s-quality"/, 'global quality select removed in v4.7');
   assert.doesNotMatch(indexHtml, /id="s-subsmode"|id="s-thumbmode"|id="s-sublang"/, 'global sub/thumb settings removed in v4.4');
   assert.doesNotMatch(indexHtml, /id="page-diagnostics"/, 'diagnostics panel removed');
   assert.doesNotMatch(indexHtml, /secNetwork/, 'global network section removed from settings');

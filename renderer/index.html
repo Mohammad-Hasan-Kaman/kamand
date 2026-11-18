@@ -129,6 +129,17 @@
             <span class="platform-tag" id="pf-platform" hidden></span>
             <button class="btn btn-primary" id="pf-fetch" data-i18n="fetchBtn"></button>
           </div>
+          <div class="pf-quality-row" id="pf-quality-row">
+            <label class="opt-field"><span data-i18n="quality"></span>
+              <select id="pf-quality">
+                <option value="" data-i18n="qualityBest"></option>
+                <option value="2160">2160p</option><option value="1440">1440p</option>
+                <option value="1080">1080p</option><option value="720">720p</option>
+                <option value="480">480p</option><option value="360">360p</option>
+                <option value="240">240p</option><option value="144">144p</option>
+              </select>
+            </label>
+          </div>
           <div class="pf-actions">
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
@@ -301,20 +312,6 @@
                 <input type="checkbox" id="s-clipwatch" />
                 <p class="note" data-i18n="clipWatchHint"></p>
               </div>
-            </fieldset>
-
-            <fieldset class="card">
-              <legend data-i18n="secDownloads"></legend>
-              <label class="field"><span data-i18n="defaultQuality"></span>
-                <select id="s-quality">
-                  <option value="best" data-i18n="qualityBest"></option>
-                  <option value="2160">2160p</option><option value="1440">1440p</option>
-                  <option value="1080">1080p</option><option value="720">720p</option>
-                  <option value="480">480p</option><option value="360">360p</option>
-                  <option value="240">240p</option><option value="144">144p</option>
-                </select>
-              </label>
-              <p class="note" data-i18n="downloadsCoreNote"></p>
             </fieldset>
 
             <fieldset class="card">
