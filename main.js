@@ -171,14 +171,56 @@ function syncClipboardWatch() {
   }
 }
 
+let splashWin = null;
+
+/**
+ * Startup splash (v4.7): a small window shown the moment the app
+ * launches and closed the moment the main window is ready, so a
+ * slow start (engine warm-up, connection check) never looks like
+ * a hang. It is a self-contained page; the palette, direction and
+ * loading word of the user's language ride in as query parameters.
+ */
+function showSplash() {
+  if (splashWin && !splashWin.isDestroyed()) return splashWin;
+  const lang = state.get('language', 'fa');
+  const strings = getI18n(lang);
+  const theme = state.get('theme', 'dark') === 'light' ? 'light' : 'dark';
+  splashWin = new BrowserWindow({
+    width: 340,
+    height: 250,
+    frame: false,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: theme === 'light' ? '#f4f1ea' : '#101216',
+    icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  splashWin.on('closed', () => { splashWin = null; });
+  const q = new URLSearchParams({
+    theme,
+    dir: isRtl(lang) ? 'rtl' : 'ltr',
+    t: strings.appLoading || 'Loading',
+  });
+  splashWin.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { search: q.toString() });
+  return splashWin;
+}
+
+function closeSplash() {
+  if (splashWin && !splashWin.isDestroyed()) splashWin.close();
+  splashWin = null;
+}
+
 function createWindow(isDev) {
-  const i18n = getI18n(state.get('language'));
+  showSplash();
 
   win = new BrowserWindow({
     width: 1250,
     height: 820,
     minWidth: 860,
     minHeight: 640,
+    show: false,
     title: 'KamanTube',
     icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
     backgroundColor: '#0b0e17',
@@ -191,6 +233,20 @@ function createWindow(isDev) {
     },
   });
   win.setMenuBarVisibility(false);
+
+  // The main window appears only when its first frame is ready;
+  // the splash hands over at that moment. The timeout is the
+  // safety net: a page that never signals ready must not leave
+  // the splash (or a hidden main window) up forever.
+  let handedOver = false;
+  const handOver = () => {
+    if (handedOver) return;
+    handedOver = true;
+    closeSplash();
+    if (win && !win.isDestroyed()) win.show();
+  };
+  win.once('ready-to-show', handOver);
+  setTimeout(handOver, 15000);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
