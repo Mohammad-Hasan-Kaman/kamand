@@ -1152,18 +1152,38 @@ class YtdlpService extends EventEmitter {
   /** Whether the bundled ffmpeg is available (merge / embed steps). */
   hasFfmpeg() { return !!this.ffmpegDir(); }
 
+  /** Kill one tracked child (process tree on Windows). */
+  _killChild(c) {
+    if (!c) return;
+    if (c.pid) {
+      const { spawn: sp } = require('child_process');
+      try { sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { c.kill('SIGTERM'); }
+    } else if (typeof c.kill === 'function') {
+      c.kill();
+    }
+  }
+
   cancel(id) {
     const c = this._jobs.get(id);
     if (c) {
-      const { spawn: sp } = require('child_process');
-      if (c.pid) {
-        try { sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { c.kill('SIGTERM'); }
-      } else if (typeof c.kill === 'function') {
-        c.kill();
-      }
+      this._killChild(c);
       this._jobs.delete(id);
       this.emit('event', { id, type: 'canceled' });
     }
+  }
+
+  /**
+   * App shutdown (v4.7): kill every in-flight child (yt-dlp,
+   * aria2, curl, and the direct-download request handles) so no
+   * orphan process survives the app. Until this existed, quitting
+   * mid-download left the engine's processes running: they held
+   * the output files and the app data folder, and the next launch
+   * collided with them. No events are emitted - the renderer is
+   * going away.
+   */
+  killAll() {
+    for (const c of this._jobs.values()) this._killChild(c);
+    this._jobs.clear();
   }
 }
 
