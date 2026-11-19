@@ -798,7 +798,8 @@ function mountPreview(mount, info, sourceUrl) {
       <div class="opt-label">${esc(T.quality)}</div>
       <div class="q-list" data-role="qualities"></div>
       ${((info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) || accountOpts(sourceUrl)) ? `
-      <div class="opt-row">
+      <button class="btn btn-small more-opts-toggle" data-role="moreopts">${esc(T.moreOptions)}</button>
+      <div class="opt-row" data-role="optrow" hidden>
         ${(info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) ? `
         <label class="opt-field"><span>${esc(T.subtitles)}</span>
           <select data-role="sublang">${subOpts}</select></label>
@@ -820,6 +821,18 @@ function mountPreview(mount, info, sourceUrl) {
       </div>
     </div>`;
   mount.appendChild(wrap);
+
+  // Secondary options (subtitles, session use) start collapsed
+  // behind one toggle (v4.8 declutter); the selects keep their
+  // values while hidden, and the download handler reads them at
+  // click time either way.
+  const moreBtn = qs('[data-role="moreopts"]', wrap);
+  if (moreBtn) {
+    moreBtn.addEventListener('click', () => {
+      const row = qs('[data-role="optrow"]', wrap);
+      if (row) row.hidden = !row.hidden;
+    });
+  }
 
   // quality options: best + audio are always real; heights come from the extractor
   const qList = qs('[data-role="qualities"]', wrap);
@@ -1329,6 +1342,11 @@ function renderPfAccountRows() {
     wl.hidden = !(curPlatform && curPlatform.id !== 'instagram' && mode === 'weblogin');
     if (!wl.hidden) renderWlLogin();
   }
+  // If a login block applies to this platform, the connection
+  // details start open (v4.8) - a login button the user cannot see
+  // is worse than a taller card. The toggle still closes it.
+  const more = qs('#pf-conn-more');
+  if (more && ((ig && !ig.hidden) || (wl && !wl.hidden))) more.hidden = false;
 }
 /** Live connection display (v4.5): every connection card - the
  * platform pages' and the site pages' alike - states plainly HOW
@@ -1375,6 +1393,14 @@ qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.addEventListener('click', async
 }));
 qs('#pf-conn-advanced-toggle').addEventListener('click', () => {
   const box = qs('#pf-conn-advanced');
+  box.hidden = !box.hidden;
+});
+/* Connection details toggle (v4.8): the platform page's connection
+ * card is a slim bar by default; everything beyond the state line
+ * lives in #pf-conn-more. renderPfAccountRows opens it on its own
+ * when a login block applies to the platform being viewed. */
+qs('#pf-conn-toggle').addEventListener('click', () => {
+  const box = qs('#pf-conn-more');
   box.hidden = !box.hidden;
 });
 /* ----------------------------------------- Instagram in-app login ----

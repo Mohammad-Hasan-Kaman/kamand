@@ -336,7 +336,10 @@ textarea {
 .platform-card:hover { border-color: var(--border-strong); background: var(--hover); }
 .sites-card { width: 100%; margin-top: 12px; text-align: start; cursor: pointer; }
 .pf-title { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.pf-actions { display: flex; gap: 8px; margin-top: 12px; }
+.pf-actions { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.pf-actions-spacer { flex: 1 1 auto; }
+.pf-quality-field { flex-direction: row; align-items: center; gap: 8px; }
+.pf-quality-field select { min-width: 128px; }
 .sites-head { display: flex; align-items: baseline; gap: 10px; }
 .sites-count { color: var(--text-faint); font-size: 12px; font-family: var(--font-mono); }
 .sites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 12px; }
@@ -540,6 +543,9 @@ fieldset.card legend {
 .conn-adv-toggle { align-self: flex-start; }
 #pf-conn-advanced { display: flex; flex-direction: column; gap: 12px; }
 #pf-conn-advanced[hidden] { display: none; }
+/* The collapsible connection details container (v4.8). */
+#pf-conn-more { display: flex; flex-direction: column; gap: 14px; }
+#pf-conn-more[hidden] { display: none; }
 #pf-conn-mode { display: flex; }
 #pf-ig-login, #pf-wl-login { border-top: 1px dashed var(--border); padding-top: 14px; }
 #pf-ig-login[hidden], #pf-wl-login[hidden] { display: none; }
@@ -548,8 +554,9 @@ fieldset.card legend {
 /* Per-platform quality row (v4.7): the platform's remembered
  * quality cap sits under its link box, in the preview's own
  * field styling - no separate Settings entry exists anymore. */
-.pf-quality-row { margin-top: 14px; }
-.pf-quality-row[hidden] { display: none; }
+/* The detail page's secondary options toggle (v4.8). */
+.more-opts-toggle { margin-top: 12px; }
+.opt-row[hidden] { display: none; }
 /* Library/History segmented toggle (v4.7): one section, two views. */
 .lib-tabs { margin-bottom: 16px; }
 /* Page-scan card on Home (v4.7): the scan is a titled card with

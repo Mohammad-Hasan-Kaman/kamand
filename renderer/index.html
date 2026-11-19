@@ -134,8 +134,10 @@
             <span class="platform-tag" id="pf-platform" hidden></span>
             <button class="btn btn-primary" id="pf-fetch" data-i18n="fetchBtn"></button>
           </div>
-          <div class="pf-quality-row" id="pf-quality-row">
-            <label class="opt-field"><span data-i18n="quality"></span>
+          <!-- v4.8: quality lives in the same slim toolbar as the
+               page's other actions, not on its own row. -->
+          <div class="pf-actions">
+            <label class="opt-field pf-quality-field"><span data-i18n="quality"></span>
               <select id="pf-quality">
                 <option value="" data-i18n="qualityBest"></option>
                 <option value="2160">2160p</option><option value="1440">1440p</option>
@@ -144,16 +146,24 @@
                 <option value="240">240p</option><option value="144">144p</option>
               </select>
             </label>
-          </div>
-          <div class="pf-actions">
+            <span class="pf-actions-spacer"></span>
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
+          <!-- v4.8: the connection card is a slim bar - state and
+               route on one line; the mode switch, the login blocks
+               and the advanced account options live behind the
+               details toggle (auto-opened when a login block applies
+               to the platform being viewed). -->
           <div class="card conn-card" id="pf-account-card">
             <div class="conn-head">
               <span class="card-h" data-i18n="connTitle"></span>
               <span class="route-badge" id="pf-route-badge"></span>
+              <span class="pf-actions-spacer"></span>
+              <button class="btn btn-small" id="pf-conn-toggle" data-i18n="connDetails"></button>
             </div>
+            <p class="note" id="pf-conn-state"></p>
+            <div id="pf-conn-more" hidden>
             <div class="seg" id="pf-conn-mode">
               <button class="seg-btn" data-conn="normal" data-i18n="connNormal"></button>
               <button class="seg-btn" data-conn="account" data-i18n="connAccount"></button>
@@ -176,7 +186,6 @@
               <p class="note" id="pf-wl-challenge" data-i18n="webChallengeNote" hidden></p>
               <p class="note" data-i18n="webLoginNote"></p>
             </div>
-            <p class="note" id="pf-conn-state"></p>
             <button class="btn btn-small conn-adv-toggle" id="pf-conn-advanced-toggle" data-i18n="connAdvanced"></button>
             <div id="pf-conn-advanced" hidden>
               <label class="field"><span data-i18n="accountMode"></span>
@@ -198,6 +207,7 @@
                 <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
                 <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
               </div>
+            </div>
             </div>
           </div>
           <div class="status-line" id="pf-status" hidden></div>
