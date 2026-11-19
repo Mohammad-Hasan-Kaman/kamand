@@ -2104,6 +2104,14 @@ qs('#home-scan-open').addEventListener('click', () => {
   openScan(/^https?:\/\//i.test(v) ? v : '');
 });
 qs('#scan-go').addEventListener('click', runScan);
+qs('#scan-login-btn').addEventListener('click', async () => {
+  const url = qs('#scan-url').value.trim();
+  const btn = qs('#scan-login-btn');
+  btn.disabled = true;
+  try { await K.scanLogin(url); } catch (_) { /* window gone */ }
+  btn.disabled = false;
+  runScan();
+});
 qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
 
 async function runScan() {
@@ -2111,6 +2119,7 @@ async function runScan() {
   const status = qs('#scan-status');
   const mount = qs('#scan-results');
   mount.innerHTML = '';
+  qs('#scan-login-row').hidden = true;
   if (!/^https?:\/\//i.test(url)) {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
     return;
@@ -2123,6 +2132,14 @@ async function runScan() {
   try {
     const r = await K.scanPage(url, routeArgFor(url));
     const items = (r && r.items) || [];
+    if (!items.length && r && r.needsLogin) {
+      // The page answered with its login screen (v4.8): offer the
+      // in-app login on the site itself; when that window closes
+      // the scan runs again on the now-logged-in session.
+      status.hidden = false; status.className = 'status-line'; status.textContent = T.scanLoginNeeded;
+      qs('#scan-login-row').hidden = false;
+      return;
+    }
     if (!items.length) {
       status.hidden = false; status.className = 'status-line'; status.textContent = T.scanNone;
       return;

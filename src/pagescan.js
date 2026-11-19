@@ -112,9 +112,41 @@ function parsePageFiles(html, pageUrl) {
   return { title, items: items.slice(0, 500) };
 }
 
+/**
+ * Links worth FOLLOWING one level (v4.8): course platforms (the
+ * owner's report was a Moodle section page) never link to files
+ * directly - a section page links to an activity page
+ * (/mod/resource/view.php?id=...) and only that page names or
+ * redirects to the real file (pluginfile.php/...). Returns the
+ * de-duplicated absolute URLs, same host only, capped at 12.
+ */
+const FOLLOW_PATHS = [
+  /\/mod\/resource\/view\.php$/i,
+  /\/mod\/folder\/view\.php$/i,
+];
+function parseFollowLinks(html, pageUrl) {
+  const text = String(html || '');
+  let host = '';
+  try { host = new URL(String(pageUrl || '')).host; } catch (_) { return []; }
+  const seen = new Set();
+  const out = [];
+  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']/gi)) {
+    const url = scanResolve(m[1], pageUrl);
+    if (!url || seen.has(url)) continue;
+    let u;
+    try { u = new URL(url); } catch (_) { continue; }
+    if (u.host !== host) continue;
+    if (!FOLLOW_PATHS.some((re) => re.test(u.pathname))) continue;
+    seen.add(url);
+    out.push(url);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
-  scanKindOf, scanExtOf, scanNameOf, parsePageFiles,
+  scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

@@ -48,3 +48,33 @@ test('scanKindOf: extension families (takes a URL)', () => {
   assert.equal(P.scanKindOf('https://x.example/a.zip'), 'file');
   assert.equal(P.scanKindOf('https://x.example/page.html'), null);
 });
+
+/* v4.8: course-platform pages (the owner's Moodle report) link to
+ * activity pages, not to files - the scan follows those one level. */
+const MOODLE_SECTION = `<!doctype html><html><head><title>Section</title></head><body>
+<a href="https://training.example.com/mod/resource/view.php?id=101">Lecture 1 video</a>
+<a href="/mod/resource/view.php?id=102">Slides</a>
+<a href="/mod/folder/view.php?id=103">All files</a>
+<a href="/mod/forum/view.php?id=104">Forum (not a file activity)</a>
+<a href="https://other.example.com/mod/resource/view.php?id=105">Foreign host</a>
+<a href="/mod/resource/view.php?id=101">duplicate</a>
+</body></html>`;
+
+test('parseFollowLinks: Moodle resource/folder activities, same host, deduped', () => {
+  const links = P.parseFollowLinks(MOODLE_SECTION, 'https://training.example.com/course/section.php?id=1221');
+  assert.deepEqual(links, [
+    'https://training.example.com/mod/resource/view.php?id=101',
+    'https://training.example.com/mod/resource/view.php?id=102',
+    'https://training.example.com/mod/folder/view.php?id=103',
+  ]);
+});
+
+test('parsePageFiles: a followed Moodle activity page names the pluginfile', () => {
+  const activity = `<html><body>
+    <a href="https://training.example.com/pluginfile.php/55/mod_resource/content/0/lecture-1.mp4">Download</a>
+    </body></html>`;
+  const r = P.parsePageFiles(activity, 'https://training.example.com/mod/resource/view.php?id=101');
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].kind, 'video');
+  assert.equal(r.items[0].name, 'lecture-1.mp4');
+});

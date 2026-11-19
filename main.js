@@ -1096,6 +1096,63 @@ ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
  * the single item. Blocked hosts are refused here too - the scan
  * must not become a side door around the built-in filter.
  */
+/* Page scan (v4.8 rework). The v4.6 scan fetched the page with a
+ * plain HTTP request: no JavaScript, and no login on the target
+ * site - so a course page (the owner's report: a Moodle section
+ * page) answered with its login screen, which names no files, and
+ * the scan reported "no downloadable file found". The scan now
+ * renders the page in a real (hidden) browser window on a
+ * persistent scan session: scripts run, redirects settle, and a
+ * login done once on the site itself is remembered, exactly like
+ * the platform logins. Activity links (a Moodle section links to
+ * /mod/resource/view.php, not to the file) are followed one level
+ * through the same session. */
+const SCAN_UA = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml',
+};
+
+function scanSession() {
+  const ses = session.fromPartition('persist:pagescan');
+  const rules = tunnel && tunnel.usingTunnel ? `socks5://127.0.0.1:${tunnel.port}` : '';
+  ses.setProxy({
+    mode: rules ? 'fixed_servers' : 'direct',
+    proxyRules: rules,
+    proxyBypassRules: '<local>',
+  }).catch(() => {});
+  return ses;
+}
+
+async function renderPageForScan(ses, url) {
+  const w = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 900,
+    webPreferences: {
+      session: ses, sandbox: true, contextIsolation: true,
+      backgroundThrottling: false,
+    },
+  });
+  try {
+    await Promise.race([
+      w.loadURL(url).catch(() => {}),
+      new Promise((r) => setTimeout(r, 30000)),
+    ]);
+    // A short settle for scripts that fill the page after load.
+    await new Promise((r) => setTimeout(r, 700));
+    const finalUrl = w.webContents.getURL();
+    const html = await w.webContents.executeJavaScript(
+      'document.documentElement ? document.documentElement.outerHTML : ""', true
+    ).catch(() => '');
+    const hasPassword = await w.webContents.executeJavaScript(
+      '!!document.querySelector("input[type=\\"password\\"]")', true
+    ).catch(() => false);
+    return { html: String(html || ''), finalUrl, hasPassword: !!hasPassword };
+  } finally {
+    if (!w.isDestroyed()) w.destroy();
+  }
+}
+
 ipcMain.handle('page:scan', async (_e, url, proxy) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
@@ -1103,24 +1160,86 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
   if (directKind) {
     return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
   }
-  const res = await sessionFetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-      Accept: 'text/html,application/xhtml+xml',
-    },
-  });
-  if (!res.ok) throw new Error('page-scan-failed');
-  const ctype = String(res.headers.get('content-type') || '');
-  if (!/text\/html|xhtml/i.test(ctype)) {
-    // Not a page at all: a media/binary response is itself the
-    // file to grab; anything else has nothing to list.
-    if (/^(video|audio)\//i.test(ctype) || /^application\/octet-stream/i.test(ctype)) {
-      return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: 'file', ext: pagescan.scanExtOf(url) }] };
+  const ses = scanSession();
+  // Probe on the scan session first: a non-page response is itself
+  // the file to grab (the v4.6 behaviour); an HTML response warms
+  // the session's cookies for the render below.
+  let probeHtml = '';
+  let probeUrl = url;
+  try {
+    const res = await ses.fetch(url, { headers: SCAN_UA });
+    probeUrl = res.url || url;
+    if (!res.ok) throw new Error('page-scan-failed');
+    const ctype = String(res.headers.get('content-type') || '');
+    if (!/text\/html|xhtml/i.test(ctype)) {
+      if (/^(video|audio)\//i.test(ctype) || /^application\/octet-stream/i.test(ctype) || /^application\/pdf/i.test(ctype)) {
+        return { title: '', items: [{ url: probeUrl, name: pagescan.scanNameOf(probeUrl), kind: 'file', ext: pagescan.scanExtOf(probeUrl) }] };
+      }
+      throw new Error('page-scan-failed');
     }
-    throw new Error('page-scan-failed');
+    probeHtml = (await res.text()).slice(0, 8 * 1024 * 1024);
+  } catch (e) {
+    if (e && e.message === 'page-scan-failed') throw e;
+    /* a failed probe still leaves the render its chance */
   }
-  const html = (await res.text()).slice(0, 8 * 1024 * 1024);
-  return pagescan.parsePageFiles(html, url);
+  let rendered = null;
+  try { rendered = await renderPageForScan(ses, url); } catch (_) { rendered = null; }
+  const html = (rendered && rendered.html) || probeHtml;
+  const finalUrl = (rendered && rendered.finalUrl) || probeUrl;
+  if (!html) throw new Error('page-scan-failed');
+  const parsed = pagescan.parsePageFiles(html, finalUrl);
+  const items = parsed.items.slice();
+  const seen = new Set(items.map((i) => i.url));
+  // Follow activity links one level: the activity page names the
+  // file, or itself redirects to it (the fetch follows redirects,
+  // so res.url is the real file address then).
+  for (const link of pagescan.parseFollowLinks(html, finalUrl).slice(0, 8)) {
+    try {
+      const r = await ses.fetch(link, { headers: SCAN_UA });
+      if (!r.ok) continue;
+      const ct = String(r.headers.get('content-type') || '');
+      const furl = r.url || link;
+      if (/text\/html|xhtml/i.test(ct)) {
+        const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
+        for (const it of pagescan.parsePageFiles(fh, furl).items) {
+          if (!seen.has(it.url)) { seen.add(it.url); items.push(it); }
+        }
+      } else if (!seen.has(furl)) {
+        seen.add(furl);
+        items.push({ url: furl, name: pagescan.scanNameOf(furl), kind: pagescan.scanKindOf(furl) || 'file', ext: pagescan.scanExtOf(furl) });
+      }
+    } catch (_) { /* one dead activity must not sink the scan */ }
+  }
+  let loginPath = false;
+  try { loginPath = /\/login|\/signin|\/auth\b/i.test(new URL(finalUrl).pathname); } catch (_) { /* keep false */ }
+  const needsLogin = items.length === 0
+    && (loginPath || (rendered && rendered.hasPassword) || /type\s*=\s*["']password["']/i.test(html));
+  return { title: parsed.title, items, needsLogin: !!needsLogin };
+});
+
+let scanLoginWin = null;
+ipcMain.handle('page:scan-login', async (_e, url) => {
+  assertNotBlocked(url);
+  if (scanLoginWin && !scanLoginWin.isDestroyed()) {
+    scanLoginWin.focus();
+    return true;
+  }
+  let host = 'KamanTube';
+  try { host = new URL(url).host || host; } catch (_) { /* keep default */ }
+  scanLoginWin = new BrowserWindow({
+    width: 1020,
+    height: 780,
+    title: host,
+    autoHideMenuBar: true,
+    webPreferences: { session: scanSession(), sandbox: true, contextIsolation: true },
+  });
+  // The promise resolves when the window closes: the renderer
+  // then rescans, with the session now logged in.
+  const closed = new Promise((resolve) => {
+    scanLoginWin.on('closed', () => { scanLoginWin = null; resolve(true); });
+  });
+  scanLoginWin.loadURL(url).catch(() => {});
+  return closed;
 });
 
 // Bundled site icons (v4.3): scripts/harvest-icons.js collects a
