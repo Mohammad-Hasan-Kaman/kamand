@@ -68,10 +68,14 @@ test('v42 item3: input direction is one central CSS rule keyed on html[dir=rtl]'
 });
 
 /* v4.6 (owner's test note): in fa/ar the action button of an input
- * row sits on the RIGHT, not the far left - one central rule. */
-test('v46: RTL input rows put the action button on the right', () => {
-  assert.match(styles, /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row \{\s*flex-direction: row-reverse;/,
-    'paste-box and search-row must reverse under RTL so the button lands on the right');
+ * row sat on the RIGHT via row-reverse. SUPERSEDED in v4.8 by the
+ * owner's 2026-11-19 report: the buttons must sit on the LEFT, in
+ * front of the box - natural flex flow (no reversal) does that. */
+test('v48: RTL input rows keep natural flow so buttons land on the left', () => {
+  assert.doesNotMatch(styles, /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row \{\s*flex-direction: row-reverse;/,
+    'paste-box and search-row must NOT reverse under RTL (v4.8 owner report)');
+  assert.match(styles, /\.lib-toolbar \{ flex-wrap: wrap;/,
+    'the library toolbar wraps instead of sliding behind the search box');
 });
 
 /* ---------------------------------------------------------- item 4 ------ */

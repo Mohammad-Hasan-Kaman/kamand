@@ -93,7 +93,9 @@ test('v47 splash: shown at launch, main window hidden until ready', () => {
   assert.match(mainJs, /function showSplash\(\)/, 'main creates the splash');
   assert.match(mainJs, /appLoading/, 'the loading word is localized');
   assert.match(mainJs, /show: false,\s*\n\s*title: 'KamanTube'/, 'main window starts hidden');
-  assert.match(mainJs, /win\.once\('ready-to-show', handOver\)/, 'hand-over on ready-to-show');
+  assert.match(mainJs, /win\.once\('ready-to-show', \(\) => \{ mainReady = true; tryHandOver\(\); \}\)/, 'hand-over is gated on ready-to-show');
+  assert.match(mainJs, /const MIN_SPLASH_MS = 1200;/, 'the splash has a minimum on-screen time (v4.8: it raced its own first paint in v4.7)');
+  assert.match(mainJs, /splashPaintedAt/, 'the minimum is counted from the splash\u2019s own first paint');
   assert.match(mainJs, /setTimeout\(handOver, 15000\)/, 'hand-over has a safety timeout');
   for (const lang of i18n.langs) {
     assert.ok(i18n.getI18n(lang).appLoading, `${lang}.appLoading present`);
@@ -182,11 +184,13 @@ test('v47 scan: a Home card with a plain name; the paste-box button is gone', ()
 
 /* -------------------------------------------------------------- item 9 -- */
 
-test('v47 inputs: the shared field rule carries an explicit line-height', () => {
+test('v48 inputs: fixed field height and the bundled font (was v47 line-height)', () => {
   const rule = styles.match(/\.url-input, input\[type="text"\][^{]*\{([^}]*)\}/);
   assert.ok(rule, 'shared input rule found');
-  assert.match(rule[1], /line-height: 1\.7;/, 'fields size their content box explicitly');
-  assert.match(rule[1], /padding: 10px 12px;/, 'fields have taller padding');
-  assert.match(styles, /html\[dir="rtl"\] input\[type="text"\],\s*\nhtml\[dir="rtl"\] input\[type="search"\],\s*\nhtml\[dir="rtl"\] input:not\(\[type\]\),\s*\nhtml\[dir="rtl"\] select,\s*\nhtml\[dir="rtl"\] textarea \{\s*\n\s*line-height: 2;/,
-    'RTL fields get the tallest line-height');
+  assert.match(rule[1], /height: 42px;/, 'single-line fields have a fixed height, so text and placeholder center vertically');
+  assert.match(styles, /@font-face \{\s*\n\s*font-family: "Vazirmatn";\s*\n\s*src: url\("assets\/fonts\/Vazirmatn-Regular\.woff2"\)/,
+    'Vazirmatn is bundled and loaded, not just named in the stack');
+  assert.ok(fs.existsSync(path.join(ROOT, 'renderer', 'assets', 'fonts', 'Vazirmatn-Regular.woff2')), 'regular font file ships');
+  assert.ok(fs.existsSync(path.join(ROOT, 'renderer', 'assets', 'fonts', 'Vazirmatn-Bold.woff2')), 'bold font file ships');
+  assert.doesNotMatch(styles, /line-height: 2;/, 'the v4.7 RTL line-height inflation is gone');
 });

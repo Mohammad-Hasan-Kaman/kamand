@@ -213,7 +213,20 @@ function closeSplash() {
 }
 
 function createWindow(isDev) {
+  // Splash timing (v4.8): the v4.7 hand-over raced the splash's own
+  // first paint - the main window loads from local disk so fast that
+  // it fired ready-to-show and closed the splash before the splash
+  // had painted a single frame, and the owner reported the splash
+  // simply never appears. The hand-over now waits until the splash
+  // has been ON SCREEN for a minimum time (counted from its own
+  // ready-to-show; from window creation if it never paints).
+  const MIN_SPLASH_MS = 1200;
+  const splashCreatedAt = Date.now();
+  let splashPaintedAt = 0;
   showSplash();
+  if (splashWin && !splashWin.isDestroyed()) {
+    splashWin.once('ready-to-show', () => { splashPaintedAt = Date.now(); });
+  }
 
   win = new BrowserWindow({
     width: 1250,
@@ -234,18 +247,26 @@ function createWindow(isDev) {
   });
   win.setMenuBarVisibility(false);
 
-  // The main window appears only when its first frame is ready;
-  // the splash hands over at that moment. The timeout is the
-  // safety net: a page that never signals ready must not leave
+  // The main window appears only when its first frame is ready AND
+  // the splash has had its minimum on-screen time; the timeout is
+  // the safety net: a page that never signals ready must not leave
   // the splash (or a hidden main window) up forever.
   let handedOver = false;
+  let mainReady = false;
   const handOver = () => {
     if (handedOver) return;
     handedOver = true;
     closeSplash();
     if (win && !win.isDestroyed()) win.show();
   };
-  win.once('ready-to-show', handOver);
+  const tryHandOver = () => {
+    if (handedOver || !mainReady) return;
+    const since = Date.now() - (splashPaintedAt || splashCreatedAt);
+    const wait = MIN_SPLASH_MS - since;
+    if (wait > 0) { setTimeout(tryHandOver, wait); return; }
+    handOver();
+  };
+  win.once('ready-to-show', () => { mainReady = true; tryHandOver(); });
   setTimeout(handOver, 15000);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
