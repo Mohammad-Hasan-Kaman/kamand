@@ -97,3 +97,29 @@ test('F4: terminalErrorText maps Play failures to the localized notes', () => {
   assert.match(appJs, /j\.error = terminalErrorText\(j, String\(e\.message \|\| ''\)\);/,
     'the queue terminal-error path must use terminalErrorText');
 });
+
+/* F5 - RTL anchoring of row text (v4.9, owner's report: the error
+ * message and the failed status read as sitting on the LEFT in the
+ * Persian UI). Titles carried dir="auto", which flips a title's
+ * whole element to LTR whenever the name is Latin, so text-align:
+ * start (.bidi) landed on the left. Titles now inherit the app
+ * language's direction and .bidi plaintext orders the text itself.
+ * The queue error line is a .row-err block, not a flex .row-meta,
+ * and the status leads the meta row in both queue and history. */
+test('F5: titles inherit app direction, error is a block, status leads', () => {
+  assert.doesNotMatch(appJs, /dir="auto"/,
+    'no title may flip its element direction with dir="auto"');
+  const q = fnBody('function renderQueueItem(');
+  assert.match(q, /class="row-err bidi" data-f="err"/,
+    'the queue error line must be the .row-err block');
+  assert.ok(q.indexOf('data-f="status"') < q.indexOf('kind-badge'),
+    'the status must precede the kind badge in the queue meta row');
+  const h = fnBody('function historyRow(');
+  assert.ok(h.indexOf('class="status') < h.indexOf('kind-badge'),
+    'the status must precede the kind badge in the history meta row');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+  assert.match(css, /\.row-err \{ color: var\(--err\)/,
+    'styles.css must define the .row-err block');
+  assert.doesNotMatch(css, /\.bidi \{[^}]*unicode-bidi/,
+    '.bidi must not flip a line to its content direction (owner: anchor follows the app language)');
+});

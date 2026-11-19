@@ -534,17 +534,17 @@ function renderQueueItem(j) {
   el.innerHTML = `
     ${j.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(j.thumb)}" alt="" loading="lazy">` : ''}
     <div class="row-main">
-      <div class="row-title bidi" dir="auto" title="${esc(j.title)}">${esc(j.title)}</div>
+      <div class="row-title bidi" title="${esc(j.title)}">${esc(j.title)}</div>
       <div class="row-meta">
-        <span class="kind-badge">${esc(T[P.getProvider(j.platform).nameKey] || j.platform)}</span>
         <span class="status" data-f="status"></span>
+        <span class="kind-badge">${esc(T[P.getProvider(j.platform).nameKey] || j.platform)}</span>
         <span class="mono" data-f="pct"></span>
         <span data-f="sizes"></span>
         <span data-f="speed"></span>
         <span data-f="eta"></span>
       </div>
       <div class="bar"><div class="bar-fill" data-f="fill"></div></div>
-      <div class="row-meta" data-f="err" style="color:var(--err)"></div>
+      <div class="row-err bidi" data-f="err"></div>
     </div>
     <div class="row-actions" data-f="actions"></div>`;
   list.appendChild(el);
@@ -700,10 +700,10 @@ function historyRow(h) {
   el.innerHTML = `
     ${h.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(h.thumb)}" alt="" loading="lazy">` : ''}
     <div class="row-main">
-      <div class="row-title bidi" dir="auto" title="${esc(h.title)}">${esc(h.title)}</div>
+      <div class="row-title bidi" title="${esc(h.title)}">${esc(h.title)}</div>
       <div class="row-meta">
-        <span class="kind-badge">${esc(T[P.getProvider(h.platform || 'web').nameKey] || '')}</span>
         <span class="status ${h.status === 'done' ? 'done' : 'failed'}">${h.status === 'done' ? (T.statusDone || '') : (T.statusFailed || '')}</span>
+        <span class="kind-badge">${esc(T[P.getProvider(h.platform || 'web').nameKey] || '')}</span>
         <span>${esc(new Date(h.when).toLocaleString(LANG === 'fa' ? 'fa-IR' : LANG))}</span>
       </div>
     </div>
@@ -804,7 +804,7 @@ function mountPreview(mount, info, sourceUrl) {
   wrap.innerHTML = `
     <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
-      <h3 class="preview-title bidi" dir="auto">${esc(info.title)}</h3>
+      <h3 class="preview-title bidi">${esc(info.title)}</h3>
       <div class="preview-meta">
         <span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
@@ -943,7 +943,7 @@ function mountFile(mount, url) {
   wrap.className = 'preview card';
   wrap.innerHTML = `
     <div class="preview-main">
-      <h3 class="preview-title bidi" dir="auto">${esc(name)}</h3>
+      <h3 class="preview-title bidi">${esc(name)}</h3>
       <div class="preview-meta"><span class="kind-badge">${esc(T.typeFile || '')}</span></div>
       <p class="page-sub">${esc(T.fileDownloadNote || '')}</p>
       <div class="preview-actions">
@@ -966,7 +966,7 @@ function mountImage(mount, info, sourceUrl) {
   wrap.innerHTML = `
     <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
-      <h3 class="preview-title bidi" dir="auto">${esc(info.title)}</h3>
+      <h3 class="preview-title bidi">${esc(info.title)}</h3>
       <div class="preview-meta">
         <span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
         <span class="kind-badge">${esc(T.typeImage)}</span>
@@ -997,7 +997,7 @@ function mountPlaylist(mount, info, sourceUrl) {
     <div class="pl-head card">
       ${firstThumb ? `<img src="${esc(firstThumb)}" alt="">` : ''}
       <div>
-        <div class="pl-head-title bidi" dir="auto">${esc(info.title || T.playlistBadge)}</div>
+        <div class="pl-head-title bidi">${esc(info.title || T.playlistBadge)}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
         <span>${(info.entries || []).length} ${esc(T.items)}</span></div>
       </div>
@@ -1032,7 +1032,7 @@ function mountPlaylist(mount, info, sourceUrl) {
       <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(e.title)}" data-thumb="${esc(e.thumb || '')}">
       ${e.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
-        <span class="row-title bidi" dir="auto">${esc(e.title)}</span>
+        <span class="row-title bidi">${esc(e.title)}</span>
         <span class="row-meta">${e.uploader ? `<span>${esc(e.uploader)}</span>` : ''}${e.duration ? `<span>${fmtDur(e.duration)}</span>` : ''}</span>
       </span>`;
     list.appendChild(row);
@@ -1076,7 +1076,7 @@ function mountPlay(mount, info, sourceUrl) {
   const multi = files.length > 1;
   wrap.innerHTML = `
     <div class="preview-main">
-      <h3 class="preview-title bidi" dir="auto">${esc(info.title || info.pkg)}</h3>
+      <h3 class="preview-title bidi">${esc(info.title || info.pkg)}</h3>
       <div class="preview-meta">
         <span class="kind-badge">${esc(T.playBadge || '')}</span>
         <span class="mono" dir="ltr">${esc(info.pkg)}</span>
@@ -1084,7 +1084,7 @@ function mountPlay(mount, info, sourceUrl) {
         ${info.totalSize ? `<span>${esc(fmtBytes(info.totalSize / 1024))}</span>` : ''}
         ${multi ? `<span>${files.length} ${esc(T.playParts || '')}</span>` : ''}
       </div>
-      ${info.developer ? `<div class="preview-meta"><span class="bidi" dir="auto">${esc(info.developer)}</span></div>` : ''}
+      ${info.developer ? `<div class="preview-meta"><span class="bidi">${esc(info.developer)}</span></div>` : ''}
       ${info.icon ? `<img class="play-icon" src="${esc(info.icon)}" alt="">` : ''}
       <p class="page-sub">${esc(T.playApkNote || '')}</p>
       ${multi ? `<p class="page-sub">${esc(T.playPartsNote || '')}</p>` : ''}
@@ -1134,7 +1134,7 @@ function mountIg(mount, info, sourceUrl) {
     <div class="pl-head card">
       ${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}
       <div>
-        <div class="pl-head-title bidi" dir="auto">${esc(info.title || info.uploader || 'Instagram')}</div>
+        <div class="pl-head-title bidi">${esc(info.title || info.uploader || 'Instagram')}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
       </div>
@@ -1157,7 +1157,7 @@ function mountIg(mount, info, sourceUrl) {
       <input type="checkbox" checked data-i="${i}">
       ${item.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(item.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
-        <span class="row-title bidi" dir="auto">${esc(info.uploader || 'instagram')} · ${i + 1}</span>
+        <span class="row-title bidi">${esc(info.uploader || 'instagram')} · ${i + 1}</span>
         <span class="row-meta"><span>${esc(kindLabel || '')}</span>${dims ? `<span class="mono">${dims}</span>` : ''}</span>
       </span>`;
     list.appendChild(row);
@@ -1200,7 +1200,7 @@ function mountGithub(mount, info, sourceUrl) {
   wrap.innerHTML = `
     <div class="pl-head card">
       <div>
-        <div class="pl-head-title bidi" dir="auto">${esc(info.name || info.title)}</div>
+        <div class="pl-head-title bidi">${esc(info.name || info.title)}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T.ghFiles || '')}</span>
         <span class="mono" dir="ltr">${esc(info.title)}</span>${info.tag ? `<span class="mono" dir="ltr">${esc(info.tag)}</span>` : ''}</div>
       </div>
@@ -2031,7 +2031,7 @@ function mountUnsupported(mount, url) {
   wrap.className = 'preview card';
   wrap.innerHTML = `
     <div class="preview-main">
-      <h3 class="preview-title bidi" dir="auto">${esc(url)}</h3>
+      <h3 class="preview-title bidi">${esc(url)}</h3>
       <p class="page-sub">${esc(T.serviceNotAvailable || '')}</p>
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="contact">${esc(T.contactDeveloper || '')}</button>
@@ -2203,7 +2203,7 @@ function mountScanResults(mount, r, pageUrl) {
   wrap.innerHTML = `
     <div class="pl-head card">
       <div>
-        <div class="pl-head-title bidi" dir="auto">${esc(r.title || host)}</div>
+        <div class="pl-head-title bidi">${esc(r.title || host)}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(host)}</span>
         <span>${items.length} ${esc(T.items)}</span></div>
       </div>
@@ -2228,7 +2228,7 @@ function mountScanResults(mount, r, pageUrl) {
     row.innerHTML = `
       <input type="checkbox" checked data-i="${i}">
       <span class="row-main">
-        <span class="row-title bidi" dir="auto" title="${esc(it.url)}">${esc(it.name)}</span>
+        <span class="row-title bidi" title="${esc(it.url)}">${esc(it.name)}</span>
         <span class="row-meta"><span class="kind-badge">${esc(kindLabel(it.kind))}</span><span class="mono">${esc(it.ext || '')}</span></span>
       </span>`;
     list.appendChild(row);
@@ -2305,7 +2305,7 @@ function searchCard(it) {
       ${it.isPlaylist ? `<span class="vcard-pl">${esc(T.playlistBadge)}${it.count ? ' · ' + it.count : ''}</span>` : (it.duration ? `<span class="vcard-dur">${fmtDur(it.duration)}</span>` : '')}
     </div>
     <div class="vcard-body">
-      <div class="vcard-title bidi" dir="auto" title="${esc(it.title)}">${esc(it.title)}</div>
+      <div class="vcard-title bidi" title="${esc(it.title)}">${esc(it.title)}</div>
       <div class="vcard-meta">${esc(it.uploader || '')}${it.views ? ' · ' + fmtViews(it.views) + ' ' + esc(T.views) : ''}</div>
     </div>`;
   // Owner's request: clicking a result opens that content's own detail
@@ -2402,7 +2402,7 @@ function renderLibrary() {
     el.innerHTML = `
       ${f.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(f.thumb)}" alt="" loading="lazy">` : ''}
       <div class="row-main">
-        <div class="row-title bidi" dir="auto" title="${esc(f.path)}">${esc(f.name)}</div>
+        <div class="row-title bidi" title="${esc(f.path)}">${esc(f.name)}</div>
         <div class="row-meta">
           <span class="kind-badge">${esc(f.kind === 'video' ? T.typeVideo : f.kind === 'audio' ? T.typeAudio : f.kind === 'file' ? T.typeFile : T.typeImage)}</span>
           <span>${esc(fmtBytes(f.size / 1024))}</span>

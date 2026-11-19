@@ -309,6 +309,12 @@ textarea {
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-meta { font-size: 12px; color: var(--text-dim); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+/* The queue error line is a plain block, NOT a flex row (v4.9,
+   owner's report): as a flex child the message's placement floated
+   with its content, and in the Persian UI it read as sitting on the
+   left. As a .bidi block it anchors to the start side - right in
+   fa/ar, left in LTR languages. */
+.row-err { color: var(--err); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .row-actions { display: flex; gap: 5px; flex: 0 0 auto; }
 .kind-badge {
   font-size: 10.5px; font-weight: 700; letter-spacing: .03em;
@@ -497,9 +503,14 @@ fieldset.card legend {
 .repo-link:hover { text-decoration: underline; }
 
 /* ---------------- Bidi, chips, skeletons, motion ---------------- */
-/* Mixed-direction content (a Persian UI showing an English title, or
-   the reverse) must keep its own direction per line of text. */
-.bidi { unicode-bidi: plaintext; text-align: start; }
+/* Titles and names anchor to the APP language's start side (v4.9,
+   owner's report): with unicode-bidi: plaintext a Latin title in
+   the Persian UI flipped its whole line to the left. The paragraph
+   now keeps the app direction and text-align: start; the standard
+   bidi algorithm still orders the runs inside the line, so a Latin
+   name reads left-to-right - it just starts from the right in
+   fa/ar and from the left in LTR languages. */
+.bidi { text-align: start; }
 .platform-body { display: block; min-width: 0; }
 .feat-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
 .chip {
