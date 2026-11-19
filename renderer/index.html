@@ -286,51 +286,76 @@
         </section>
 
         <!-- ======== SETTINGS ======== -->
+        <!-- v4.8 redesign (owner: "the settings page was not redesigned
+             at all"): the stacked form-in-a-fieldset layout is gone.
+             Each card is a titled list of rows - label and hint on the
+             start side, the control at the end - with hairline
+             separators, a real switch for the one toggle, and the
+             versions as quiet key/value rows. Every control keeps its
+             v4.7 id, so the wiring in app.js is untouched. -->
         <section class="page" data-page-panel="settings">
           <div class="settings-grid">
-            <fieldset class="card">
-              <legend data-i18n="secGeneral"></legend>
-              <label class="field"><span data-i18n="language"></span>
-                <select id="s-lang">
-                  <option value="fa" data-i18n="langFa"></option>
-                  <option value="en" data-i18n="langEn"></option>
-                  <option value="de" data-i18n="langDe"></option>
-                  <option value="ar" data-i18n="langAr"></option>
-                  <option value="es" data-i18n="langEs"></option>
-                  <option value="ru" data-i18n="langRu"></option>
-                  <option value="zh" data-i18n="langZh"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="theme"></span>
-                <select id="s-theme">
-                  <option value="dark" data-i18n="themeDark"></option>
-                  <option value="light" data-i18n="themeLight"></option>
-                  <option value="system" data-i18n="themeSystem"></option>
-                </select>
-              </label>
-              <label class="field"><span data-i18n="downloadDir"></span>
-                <span class="dir-inline"><span class="dir-path" id="s-dir-path">…</span>
-                <button class="btn btn-small" id="s-dir-pick" data-i18n="change"></button></span>
-              </label>
-              <div class="field"><span data-i18n="appDataDir"></span>
-                <span class="dir-inline"><span class="dir-path" id="s-data-path">…</span>
-                <button class="btn btn-small" id="s-data-open" data-i18n="openFolder"></button></span>
+            <div class="card set-card">
+              <h3 class="set-title" data-i18n="secGeneral"></h3>
+              <div class="set-row">
+                <div class="set-text"><label for="s-lang" data-i18n="language"></label></div>
+                <div class="set-control">
+                  <select id="s-lang">
+                    <option value="fa" data-i18n="langFa"></option>
+                    <option value="en" data-i18n="langEn"></option>
+                    <option value="de" data-i18n="langDe"></option>
+                    <option value="ar" data-i18n="langAr"></option>
+                    <option value="es" data-i18n="langEs"></option>
+                    <option value="ru" data-i18n="langRu"></option>
+                    <option value="zh" data-i18n="langZh"></option>
+                  </select>
+                </div>
               </div>
-              <div class="field">
-                <span data-i18n="clipWatch"></span>
-                <input type="checkbox" id="s-clipwatch" />
-                <p class="note" data-i18n="clipWatchHint"></p>
+              <div class="set-row">
+                <div class="set-text"><label for="s-theme" data-i18n="theme"></label></div>
+                <div class="set-control">
+                  <select id="s-theme">
+                    <option value="dark" data-i18n="themeDark"></option>
+                    <option value="light" data-i18n="themeLight"></option>
+                    <option value="system" data-i18n="themeSystem"></option>
+                  </select>
+                </div>
               </div>
-            </fieldset>
+              <div class="set-row">
+                <div class="set-text"><span data-i18n="downloadDir"></span></div>
+                <div class="set-control set-control-path">
+                  <span class="dir-path" id="s-dir-path">…</span>
+                  <button class="btn btn-small" id="s-dir-pick" data-i18n="change"></button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-text"><span data-i18n="appDataDir"></span></div>
+                <div class="set-control set-control-path">
+                  <span class="dir-path" id="s-data-path">…</span>
+                  <button class="btn btn-small" id="s-data-open" data-i18n="openFolder"></button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-text">
+                  <label for="s-clipwatch" data-i18n="clipWatch"></label>
+                  <p class="set-hint" data-i18n="clipWatchHint"></p>
+                </div>
+                <div class="set-control">
+                  <input type="checkbox" id="s-clipwatch" class="switch" />
+                </div>
+              </div>
+            </div>
 
-            <fieldset class="card">
-              <legend data-i18n="secAboutCard"></legend>
+            <div class="card set-card">
+              <h3 class="set-title" data-i18n="secAboutCard"></h3>
               <div class="kv"><span data-i18n="appVersion"></span><b class="mono" id="v-app">…</b></div>
               <div class="kv"><span data-i18n="ytDlpVersion"></span><b class="mono" id="v-ytdlp">…</b></div>
               <div class="kv"><span data-i18n="ffmpegState"></span><b id="v-ffmpeg">…</b></div>
               <div class="kv"><span data-i18n="aetherState"></span><b id="v-aether">…</b></div>
-              <button class="btn btn-danger" id="s-reset" data-i18n="resetConfig"></button>
-            </fieldset>
+              <div class="set-foot">
+                <button class="btn btn-danger" id="s-reset" data-i18n="resetConfig"></button>
+              </div>
+            </div>
           </div>
         </section>
 
