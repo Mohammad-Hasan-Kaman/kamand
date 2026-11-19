@@ -115,10 +115,11 @@ function handlerBody(name) {
   return mainSrc.slice(start, next === -1 ? undefined : next);
 }
 
-test('main.js: settleRoute mirrors yt:download (unpinned route only, ensure awaited)', () => {
+test('main.js: settleRoute mirrors yt:download (unpinned route only, ensure awaited, bounded in v4.8)', () => {
   const body = mainFnBody('async function settleRoute(proxy)');
   assert.match(body, /if \(!proxy && tunnel\)/, 'only an unpinned route waits');
-  assert.match(body, /await tunnel\.ensure\(\)/, 'the settle is awaited');
+  assert.match(body, /await Promise\.race\(\[\s*\n?\s*tunnel\.ensure\(\)/, 'the settle is awaited (raced, not fire-and-forget)');
+  assert.match(body, /setTimeout\(r, 2500\)/, 'the wait is bounded at 2.5 s so a rebuild cannot freeze every fetch (v4.8)');
 });
 
 for (const [name, routeCall] of [

@@ -105,19 +105,32 @@ class TunnelManager extends EventEmitter {
   /* --------------------------------------------------------- IP detection */
 
   async detectIp() {
-    let trace = await httpGet('https://cloudflare.com/cdn-cgi/trace', 8000);
+    // A short success cache (v4.8): the 45 s monitor, the watchdog
+    // and ensure() all detect, and three sequential 8 s probes used
+    // to stack up whenever the direct network was slow, stalling
+    // the very checks that were supposed to keep the app responsive.
+    if (this._ipCache && Date.now() - this._ipCache.at < 15000) {
+      return this._ipCache.info;
+    }
+    const info = await this._detectIpRun();
+    if (info) this._ipCache = { at: Date.now(), info };
+    return info;
+  }
+
+  async _detectIpRun() {
+    let trace = await httpGet('https://cloudflare.com/cdn-cgi/trace', 5000);
     if (trace) {
       const info = this._parseTrace(trace);
       if (info.ip) return info;
     }
-    const j = await httpGet('https://ipapi.co/json/', 8000);
+    const j = await httpGet('https://ipapi.co/json/', 5000);
     if (j) {
       try {
         const o = JSON.parse(j);
         if (o.ip) return { ip: o.ip, country: (o.country_code || '').toUpperCase(), city: o.city || '' };
       } catch (_) { /* fallthrough */ }
     }
-    const ip = await httpGet('https://api.ipify.org?format=json', 8000);
+    const ip = await httpGet('https://api.ipify.org?format=json', 5000);
     if (ip) {
       try { return { ip: JSON.parse(ip).ip, country: null }; } catch (_) { /* none */ }
     }
@@ -221,19 +234,61 @@ class TunnelManager extends EventEmitter {
 
   /* -------------------------------------------------------- E2E liveness */
 
-  /** Verify traffic actually flows through the SOCKS5 proxy. */
+  /**
+   * Verify traffic actually flows through the SOCKS5 proxy
+   * (v4.8 rework). The v4.7 check had three defects the owner kept
+   * hitting: it trusted ONE target (a YouTube-blocked exit read as
+   * a dead tunnel and triggered a pointless rebuild, and the
+   * reverse case passed a useless exit as healthy); each attempt
+   * could block 15-20 s, LONGER than the caller's own deadline, so
+   * a "12-second health check" froze the machinery for far longer;
+   * and the watchdog and the monitor could rebuild at the same
+   * time. Now: several real targets, any success means the road is
+   * alive, every attempt is bounded by the remaining budget.
+   */
   async verifyProxy(proxy, timeoutMs = 30000) {
+    const targets = [
+      'https://www.youtube.com/generate_204',
+      'https://www.google.com/generate_204',
+      'https://cloudflare.com/cdn-cgi/trace',
+    ];
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const code = (await runCurl(
-        ['-s', '-o', 'NUL', '-w', '%{http_code}', '-x', proxy,
-          '--max-time', '15', 'https://www.youtube.com/generate_204'],
-        20000
-      )) || '';
-      if (code.trim() === '204') return true;
-      await sleep(2000);
+      for (const url of targets) {
+        const remainS = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+        const perS = Math.min(8, remainS);
+        const code = (await runCurl(
+          ['-s', '-o', 'NUL', '-w', '%{http_code}', '-x', proxy,
+            '--max-time', String(perS), url],
+          (perS + 3) * 1000
+        )) || '';
+        const c = code.trim();
+        if (c === '204' || c === '200') return true;
+        if (Date.now() >= deadline) break;
+      }
+      if (Date.now() < deadline) await sleep(1500);
     }
     return false;
+  }
+
+  /**
+   * Tear the tunnel down and rebuild it, under one guard (v4.8):
+   * the 15 s watchdog and the 45 s monitor both used to run their
+   * own stop()+ensure() and could rebuild twice over each other.
+   * Overlapping callers share the in-flight rebuild.
+   */
+  async rebuild() {
+    if (this._rebuilding) return this._rebuildPromise || Promise.resolve();
+    this._rebuilding = true;
+    this._rebuildPromise = (async () => {
+      try {
+        this.stop();
+        await this.ensure();
+      } finally {
+        this._rebuilding = false;
+      }
+    })();
+    return this._rebuildPromise;
   }
 
   /** quick TCP probe - only used to know the local listener is up. */
@@ -502,8 +557,7 @@ class TunnelManager extends EventEmitter {
       if (changed) {
         const ok = this.port ? await this.verifyProxy(this.proxyUrl(), 12000) : false;
         if (!ok) {
-          this.stop();
-          await this.ensure();
+          await this.rebuild();
           return;
         }
         await this._fetchExitIp();

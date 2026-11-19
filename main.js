@@ -104,8 +104,11 @@ async function watchTunnel() {
     const ok = await tunnel.verifyProxy(tunnel.proxyUrl(), 12000);
     if (!ok) {
       tunnel.emit('log', 'Tunnel health check failed - reconnecting...');
-      tunnel.stop();
-      await tunnel.ensure().catch(() => {});
+      // One guarded rebuild shared with the monitor (v4.8): the
+      // watchdog and refresh() used to stop()+ensure() over each
+      // other and rebuild twice.
+      if (typeof tunnel.rebuild === 'function') await tunnel.rebuild().catch(() => {});
+      else { tunnel.stop(); await tunnel.ensure().catch(() => {}); }
     }
   } catch (_) { /* keep going */ } finally {
     tunnelCheckBusy = false;
@@ -427,7 +430,21 @@ function withProxy(proxy) {
  */
 async function settleRoute(proxy) {
   if (!proxy && tunnel) {
-    try { await tunnel.ensure(); } catch (_) { /* proceed on current route */ }
+    try {
+      // Bounded wait (v4.8): this used to await ensure() for as
+      // long as a rebuild took - with four recipe attempts and
+      // their verifications, minutes - so after any connection
+      // hiccup every fetch, scan and preview in the app sat frozen
+      // behind the "connection check" (the owner's repeat report).
+      // A healthy settle returns instantly; 2.5 s covers the
+      // cold-start race this wait exists for. A rebuild still runs
+      // to completion in the background, and callers fall back per
+      // route (withRouteFallback) meanwhile.
+      await Promise.race([
+        tunnel.ensure(),
+        new Promise((r) => setTimeout(r, 2500)),
+      ]);
+    } catch (_) { /* proceed on current route */ }
   }
 }
 function routeOrder() {
