@@ -72,9 +72,6 @@
             <span class="platform-tag" id="home-platform" hidden></span>
             <button class="btn btn-primary" id="home-fetch" data-i18n="goBtn"></button>
           </div>
-          <div class="home-actions">
-            <button class="btn btn-small" id="home-history-btn"><span class="btn-ico" data-ico="history"></span><span data-i18n="navHistory"></span></button>
-          </div>
           <div id="home-pop-wrap">
             <div class="sites-head">
               <h3 class="section-h" data-i18n="popularServices"></h3>
@@ -129,7 +126,7 @@
               <input type="text" id="search-input" class="url-input" spellcheck="false" />
               <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
             </div>
-            <p class="page-sub" id="search-status" data-i18n="searchHint"></p>
+            <p class="page-sub" id="search-status" hidden></p>
             <div class="cards" id="search-results"></div>
           </div>
           <div class="paste-box">
@@ -140,7 +137,7 @@
           <!-- v4.8: quality lives in the same slim toolbar as the
                page's other actions, not on its own row. -->
           <div class="pf-actions">
-            <label class="opt-field pf-quality-field"><span data-i18n="quality"></span>
+            <label class="opt-field pf-quality-field" id="pf-quality-row"><span data-i18n="quality"></span>
               <select id="pf-quality">
                 <option value="" data-i18n="qualityBest"></option>
                 <option value="2160">2160p</option><option value="1440">1440p</option>
@@ -153,11 +150,11 @@
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
-          <!-- v4.8: the connection card is a slim bar - state and
-               route on one line; the mode switch, the login blocks
-               and the advanced account options live behind the
-               details toggle (auto-opened when a login block applies
-               to the platform being viewed). -->
+          <!-- The connection card is a slim bar - state and route
+               on one line; the mode switch, the login blocks and
+               the advanced account options live behind the details
+               toggle, which opens only when the user asks (the
+               v4.8 auto-open was removed in v4.9 as clutter). -->
           <div class="card conn-card" id="pf-account-card">
             <div class="conn-head">
               <span class="card-h" data-i18n="connTitle"></span>
@@ -293,6 +290,7 @@
               <span class="grow"></span>
               <button class="btn btn-small" id="history-clear" data-i18n="clearHistory"></button>
             </div>
+            <p class="page-sub" data-i18n="historyNote"></p>
             <div class="list" id="history-list"></div>
             <div class="empty" id="history-empty" data-i18n="historyEmpty"></div>
           </div>

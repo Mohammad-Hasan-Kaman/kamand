@@ -315,6 +315,10 @@ function enqueue(input) {
     seq: ++insertSeq,
     outDir: input.outDir || downloadsDir,
     fileName: input.fileName || '',
+    // Page-scan picks carry this flag so the engine downloads them
+    // through the scan session (v4.9) - without it the flag the
+    // scan card sets never reaches the main process.
+    fromScan: !!input.fromScan,
     headers: input.headers && typeof input.headers === 'object' ? input.headers : null,
     sha256: input.sha256 || '', sha1: input.sha1 || '',
     retryCount: 0, retryAt: 0, userCanceled: false,
@@ -394,6 +398,10 @@ async function pump() {
             cookiesFile: j.cookiesFile || undefined,
             outDir: j.outDir || downloadsDir,
             fileName: j.fileName || undefined,
+            // Page-scan jobs must reach the engine flagged, or their
+            // files download cookieless and shielded sites answer
+            // with an HTML page instead of the file (v4.9).
+            fromScan: j.fromScan || undefined,
             headers: j.headers || undefined,
             sha256: j.sha256 || undefined,
             sha1: j.sha1 || undefined,
@@ -741,7 +749,10 @@ qs('#history-clear').addEventListener('click', () => {
   history.length = 0;
   persistHistory(); renderHistory();
 });
-qs('#home-history-btn').addEventListener('click', () => { go('library'); setLibTab('history'); });
+/* (The Home history shortcut button was removed in v4.9 at the
+ * owner's call: History already lives one click away in the
+ * Downloads section's tabs, and a duplicate button under the
+ * paste box was clutter on the front page.) */
 
 /* ------------------------------------------------------- preview ------ */
 /**
@@ -783,6 +794,13 @@ function mountPreview(mount, info, sourceUrl) {
   const subOpts = '<option value="">' + esc(T.subtitleNone) + '</option>'
     + subGroup(info.subtitles, T.subtitles)
     + subGroup(info.autoSubtitles, T.subAuto);
+  // A quality choice exists only when the extractor offers real
+  // heights (v4.9, owner's call): audio-only tracks and fixed
+  // streams have nothing to pick, and a lone "best quality" under
+  // a Quality heading is meaningless there. The download still
+  // defaults to best when the picker is not shown.
+  const quals = (info.qualities || []).slice();
+  const hasQualityChoice = quals.some((q) => (q.height || 0) > 0);
   wrap.innerHTML = `
     <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
@@ -795,8 +813,8 @@ function mountPreview(mount, info, sourceUrl) {
       </div>
       ${platform === 'web' ? `<div class="status-line warn-line">${esc(T.genericWarn)}</div>` : ''}
       ${info.streamMatch ? `<div class="status-line warn-line">${esc(T.streamMatchNote)}</div>` : ''}
-      <div class="opt-label">${esc(T.quality)}</div>
-      <div class="q-list" data-role="qualities"></div>
+      ${hasQualityChoice ? `<div class="opt-label">${esc(T.quality)}</div>
+      <div class="q-list" data-role="qualities"></div>` : ''}
       ${((info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) || accountOpts(sourceUrl)) ? `
       <button class="btn btn-small more-opts-toggle" data-role="moreopts">${esc(T.moreOptions)}</button>
       <div class="opt-row" data-role="optrow" hidden>
@@ -834,9 +852,10 @@ function mountPreview(mount, info, sourceUrl) {
     });
   }
 
-  // quality options: best + audio are always real; heights come from the extractor
+  // quality options: best + audio are always real; heights come
+  // from the extractor. The picker exists only when a real choice
+  // does (hasQualityChoice) - otherwise the download uses 'best'.
   const qList = qs('[data-role="qualities"]', wrap);
-  const quals = (info.qualities || []).slice();
   // "Best" names the actual top height (owner's request): a bare
   // "Best quality" hides what will really be downloaded.
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
@@ -858,14 +877,16 @@ function mountPreview(mount, info, sourceUrl) {
     });
     qList.appendChild(b);
   };
-  mkQ('best', bestLabel, 0, false, 0);
-  const cap = qualityCapFor(platform);
-  if (cap > 0) {
-    const near = quals.filter((q) => q.height <= cap).sort((a, b) => b.height - a.height)[0] || quals[0];
-    if (near) chosen = { formatId: near.formatId, label: near.height + 'p' };
+  if (qList) {
+    mkQ('best', bestLabel, 0, false, 0);
+    const cap = qualityCapFor(platform);
+    if (cap > 0) {
+      const near = quals.filter((q) => q.height <= cap).sort((a, b) => b.height - a.height)[0] || quals[0];
+      if (near) chosen = { formatId: near.formatId, label: near.height + 'p' };
+    }
+    for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated, q.height);
+    qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
   }
-  for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated, q.height);
-  qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
 
   const subSel = qs('[data-role="sublang"]', wrap);
   const subsModeSel = qs('[data-role="subsmode"]', wrap);
@@ -1253,8 +1274,8 @@ function renderPopularPlatforms() {
       b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span><span class="pop-name">${esc(T[p.nameKey] || svc.name)}</span>`;
       b.addEventListener('click', () => openPlatform(p));
     } else {
-      b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(svc.name))}</span>${faviconImgForDomain(svc.domain)}</span><span class="pop-name">${esc(svc.name)}</span>`;
-      b.addEventListener('click', () => openSite(svc.name, svc.domain));
+      b.innerHTML = `<span class="site-ico site-ico-big logo-chip"><span class="site-letters">${esc(siteLetters(svc.name))}</span>${faviconImgForDomain(svc.domain)}</span><span class="pop-name">${esc(svcDisplayName(svc))}</span>`;
+      b.addEventListener('click', () => openSite(svc.name, svc.domain, svcDisplayName(svc)));
     }
     box.appendChild(b);
   }
@@ -1268,21 +1289,28 @@ function openPlatform(p) {
   // anonymous, so the connection card is hidden on its page.
   qs('#pf-account-card').hidden = p.id === 'play';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
-  const chips = (p.features || []).map((f) => `<span class="chip">${esc(T[f] || '')}</span>`).join('');
   // Page header (v4.2 design pass): the platform's bundled logo on a
   // light chip next to its name and note - no bare colour dot.
+  // v4.9: the capability chips row is gone - it was feature
+  // marketing on a working page and a top clutter source in the
+  // owner's report; the note line already says what the page does.
   qs('#pf-head').innerHTML = `
     <div class="pf-title"><span class="site-ico logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span>
     <div class="pf-title-text"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
-    <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>
-    ${chips ? `<div class="feat-chips">${chips}</div>` : ''}`;
+    <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>`;
   qs('#pf-url').value = '';
   // Per-platform quality (v4.7): the platform's remembered cap
   // lives on its own page. Google Play serves one fixed file set,
   // so it has no quality choice.
   const pfq = qs('#pf-quality');
   if (pfq) {
-    qs('#pf-quality-row').hidden = p.id === 'play';
+    // The row wrapper carries the id (v4.9 repair: until now no
+    // element had it, so this line threw on every platform page -
+    // the quality row stayed visible on Google Play, the tail of
+    // openPlatform never ran, and the remembered cap was never
+    // restored into the select).
+    const qr = qs('#pf-quality-row');
+    if (qr) qr.hidden = p.id === 'play';
     const cap = qualityCapFor(p.id);
     pfq.value = cap > 0 ? String(cap) : '';
   }
@@ -1342,11 +1370,12 @@ function renderPfAccountRows() {
     wl.hidden = !(curPlatform && curPlatform.id !== 'instagram' && mode === 'weblogin');
     if (!wl.hidden) renderWlLogin();
   }
-  // If a login block applies to this platform, the connection
-  // details start open (v4.8) - a login button the user cannot see
-  // is worse than a taller card. The toggle still closes it.
-  const more = qs('#pf-conn-more');
-  if (more && ((ig && !ig.hidden) || (wl && !wl.hidden))) more.hidden = false;
+  // v4.9: the connection details NEVER open on their own. The
+  // v4.8 auto-open (whenever a login block applied) dumped the
+  // mode switch, the login block and two note paragraphs onto
+  // every platform page - the owner's "still too cluttered"
+  // report. The details stay behind the toggle; the state line
+  // above it already says how the app is connected.
 }
 /** Live connection display (v4.5): every connection card - the
  * platform pages' and the site pages' alike - states plainly HOW
@@ -1395,10 +1424,10 @@ qs('#pf-conn-advanced-toggle').addEventListener('click', () => {
   const box = qs('#pf-conn-advanced');
   box.hidden = !box.hidden;
 });
-/* Connection details toggle (v4.8): the platform page's connection
- * card is a slim bar by default; everything beyond the state line
- * lives in #pf-conn-more. renderPfAccountRows opens it on its own
- * when a login block applies to the platform being viewed. */
+/* Connection details toggle (v4.8, auto-open removed in v4.9):
+ * the platform page's connection card is a slim bar; everything
+ * beyond the state line lives in #pf-conn-more, opened only by
+ * this toggle. */
 qs('#pf-conn-toggle').addEventListener('click', () => {
   const box = qs('#pf-conn-more');
   box.hidden = !box.hidden;
@@ -1706,15 +1735,29 @@ document.addEventListener('error', (e) => {
 }, true);
 let curSite = null;
 let curSiteDomain = '';
-function openSite(name, domainOverride) {
+/** A service's name in the current UI language (v4.9): provider
+ * services always had a nameKey; the shared-page services got
+ * theirs in v4.9 - the Home grid used to mix Persian provider
+ * names with hard-coded English service names (the owner's
+ * report). Canonical svc.name stays the lookup key everywhere;
+ * this is display only. */
+function svcDisplayName(svc) {
+  if (!svc) return '';
+  if (svc.provider) {
+    const p = P.getProvider(svc.provider);
+    return (p && T[p.nameKey]) || svc.name;
+  }
+  return (svc.nameKey && T[svc.nameKey]) || svc.name;
+}
+function openSite(name, domainOverride, displayName) {
   curSite = name;
   // The site's real address: an explicit domain wins (popular
   // services carry theirs; a routed link's host IS its address),
   // else the canonical audit table (v4.5), else the old guess.
   curSiteDomain = domainOverride || siteDomain(name);
   go('site');
-  qs('#page-title').textContent = name;
-  qs('#site-name').textContent = name;
+  qs('#page-title').textContent = displayName || name;
+  qs('#site-name').textContent = displayName || name;
   const ico = qs('#site-ico');
   ico.classList.remove('fav-shown');
   ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${domainOverride ? faviconImgForDomain(domainOverride) : faviconImg(name)}`;
@@ -1801,7 +1844,7 @@ qs('#home-url').addEventListener('input', () => {
   const svc = SV.serviceForUrl(url);
   if (svc) {
     tag.hidden = false;
-    tag.textContent = svc.provider ? (T[P.getProvider(svc.provider).nameKey] || svc.name) : svc.name;
+    tag.textContent = svcDisplayName(svc);
     return;
   }
   const id = P.detect(url);
@@ -1914,7 +1957,7 @@ async function homeFetch() {
       return;
     }
     if (svc) {
-      openSite(svc.name, svc.domain);
+      openSite(svc.name, svc.domain, svcDisplayName(svc));
       qs('#site-url').value = v;
       startFetch(v, 'detail', 'site');
       return;
@@ -2204,14 +2247,14 @@ function mountScanResults(mount, r, pageUrl) {
       if (it.kind === 'stream') {
         enqueue({
           url: it.url, title: it.name, platform: 'web', kind: 'video',
-          formatId: 'best', formatLabel: T.qualityBest,
+          formatId: 'best', formatLabel: T.qualityBest, fromScan: true,
           ...(dir ? { outDir: dir } : {}),
         });
       } else {
         enqueue({
           url: it.url, title: it.name, platform: 'web', kind: 'file',
           formatId: 'file', formatLabel: kindLabel(it.kind),
-          fileName: it.name,
+          fileName: it.name, fromScan: true,
           ...(dir ? { outDir: dir } : {}),
         });
       }
@@ -2232,6 +2275,7 @@ async function runSearch() {
   const grid = qs('#search-results');
   if (!q) return;
   if (/^https?:\/\//i.test(q)) { startFetch(q, 'detail', 'platform'); return; }
+  status.hidden = false;
   status.textContent = T.searching;
   grid.innerHTML = '';
   for (let i = 0; i < 4; i++) {
@@ -2243,7 +2287,10 @@ async function runSearch() {
   try {
     const items = await K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
     grid.innerHTML = '';
-    status.textContent = items.length ? `${items.length} ${T.results}` : (T.searchHint || '');
+    // v4.9: no standing hint sentence under the search box - the
+    // line speaks only while searching, with a count, or on error.
+    status.textContent = items.length ? `${items.length} ${T.results}` : '';
+    status.hidden = !items.length;
     for (const it of items) grid.appendChild(searchCard(it));
   } catch (e) {
     status.textContent = T.searchFailed;

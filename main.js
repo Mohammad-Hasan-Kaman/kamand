@@ -61,7 +61,7 @@ if (!gotLock) {
       ? path.join(__dirname, 'vendor')
       : path.join(resourcesDir, 'vendor');
 
-    yt = new YtdlpService(vendorDir);
+    yt = new YtdlpService(vendorDir, { fetchViaSession: fetchScanFile });
     tunnel = new SmartRoutingManager(vendorDir);
 
     tunnel.on('status', (s) => {
@@ -1096,31 +1096,99 @@ ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
  * the single item. Blocked hosts are refused here too - the scan
  * must not become a side door around the built-in filter.
  */
-/* Page scan (v4.8 rework). The v4.6 scan fetched the page with a
- * plain HTTP request: no JavaScript, and no login on the target
- * site - so a course page (the owner's report: a Moodle section
- * page) answered with its login screen, which names no files, and
- * the scan reported "no downloadable file found". The scan now
- * renders the page in a real (hidden) browser window on a
- * persistent scan session: scripts run, redirects settle, and a
+/* Page scan (v4.8 rework, v4.9 routing). The v4.6 scan fetched the
+ * page with a plain HTTP request: no JavaScript, and no login on
+ * the target site - so a course page (the owner's report: a
+ * Moodle section page) answered with its login screen, which names
+ * no files, and the scan reported "no downloadable file found".
+ * The scan renders the page in a real (hidden) browser window on
+ * a persistent scan session: scripts run, redirects settle, and a
  * login done once on the site itself is remembered, exactly like
  * the platform logins. Activity links (a Moodle section links to
  * /mod/resource/view.php, not to the file) are followed one level
- * through the same session. */
+ * through the same session.
+ * v4.9: the v4.8 scan session ALWAYS used the tunnel while it was
+ * up and never fell back - a domestic site that answers badly (or
+ * not at all) through the tunnel's foreign exit failed exactly
+ * like v4.6 ("same problem as before"). The scan now follows the
+ * route argument like every other engine call (routes.js):
+ * 'direct' pins the direct route, an explicit proxy pins it, and
+ * auto tries the tunnel first, then direct. A scan is read-only,
+ * so the second attempt is safe and invisible. The route that
+ * produced the answer is remembered for the login window, so a
+ * login and the rescan after it travel the same road. Fetches
+ * carry timeouts so a dead route fails fast instead of hanging
+ * the fallback behind it. */
 const SCAN_UA = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
   Accept: 'text/html,application/xhtml+xml',
 };
 
-function scanSession() {
+/** The route mode ('tunnel' | 'direct' | explicit proxy URL) of
+ * the scan attempt that produced the current result; the login
+ * window reuses it. */
+let lastScanMode = '';
+
+/** AbortSignal with a timeout, where the runtime offers one. */
+function scanTimeout(ms) {
+  try { return AbortSignal.timeout(ms); } catch (_) { return undefined; }
+}
+
+function scanSession(mode) {
   const ses = session.fromPartition('persist:pagescan');
-  const rules = tunnel && tunnel.usingTunnel ? `socks5://127.0.0.1:${tunnel.port}` : '';
+  let rules = '';
+  if (mode && mode !== 'direct' && mode !== 'tunnel') {
+    rules = String(mode).replace(/^socks5h:/, 'socks5:');
+  } else if (mode !== 'direct' && tunnel && tunnel.usingTunnel) {
+    rules = `socks5://127.0.0.1:${tunnel.port}`;
+  }
   ses.setProxy({
     mode: rules ? 'fixed_servers' : 'direct',
     proxyRules: rules,
     proxyBypassRules: '<local>',
   }).catch(() => {});
   return ses;
+}
+
+/**
+ * Download one page-scan file through the scan session (v4.9),
+ * handed to the download engine as its fetchViaSession hook. The
+ * session is a real Chromium network context: it carries the
+ * site's sign-in cookies and any anti-bot clearance the rendered
+ * scan earned, so a URL the scan could see answers here with the
+ * real file - where the plain downloaders only ever received the
+ * shield's HTML challenge page and saved THAT as the file.
+ * Streams the body to partPath; onProgress(received, total) fires
+ * per chunk. Throws on a non-OK response or a network failure.
+ */
+async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
+  const ses = scanSession(lastScanMode || undefined);
+  const res = await ses.fetch(url, { headers: SCAN_UA, signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.body) throw new Error('empty response');
+  const total = Number(res.headers.get('content-length')) || 0;
+  const out = fs.createWriteStream(partPath);
+  const reader = res.body.getReader();
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.length;
+      if (!out.write(Buffer.from(value))) {
+        await new Promise((r) => out.once('drain', r));
+      }
+      if (onProgress) onProgress(received, total);
+    }
+  } catch (e) {
+    try { out.destroy(); } catch (_) { /* ignore */ }
+    throw e;
+  }
+  await new Promise((resolve, reject) => {
+    out.once('error', reject);
+    out.end(() => resolve());
+  });
+  return { size: received };
 }
 
 async function renderPageForScan(ses, url) {
@@ -1133,6 +1201,9 @@ async function renderPageForScan(ses, url) {
       backgroundThrottling: false,
     },
   });
+  // A plain browser UA: some sites serve a stripped or blocked
+  // page to the default Electron UA string.
+  try { w.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
   try {
     await Promise.race([
       w.loadURL(url).catch(() => {}),
@@ -1153,21 +1224,18 @@ async function renderPageForScan(ses, url) {
   }
 }
 
-ipcMain.handle('page:scan', async (_e, url, proxy) => {
-  assertNotBlocked(url);
-  await settleRoute(proxy);
-  const directKind = pagescan.scanKindOf(url);
-  if (directKind) {
-    return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
-  }
-  const ses = scanSession();
+/** One scan attempt on one route. Throws 'page-scan-failed' when
+ * the route cannot produce a readable page at all; the handler
+ * decides whether another route gets a turn. */
+async function attemptScan(url, mode) {
+  const ses = scanSession(mode);
   // Probe on the scan session first: a non-page response is itself
   // the file to grab (the v4.6 behaviour); an HTML response warms
   // the session's cookies for the render below.
   let probeHtml = '';
   let probeUrl = url;
   try {
-    const res = await ses.fetch(url, { headers: SCAN_UA });
+    const res = await ses.fetch(url, { headers: SCAN_UA, signal: scanTimeout(15000) });
     probeUrl = res.url || url;
     if (!res.ok) throw new Error('page-scan-failed');
     const ctype = String(res.headers.get('content-type') || '');
@@ -1195,7 +1263,7 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
   // so res.url is the real file address then).
   for (const link of pagescan.parseFollowLinks(html, finalUrl).slice(0, 8)) {
     try {
-      const r = await ses.fetch(link, { headers: SCAN_UA });
+      const r = await ses.fetch(link, { headers: SCAN_UA, signal: scanTimeout(12000) });
       if (!r.ok) continue;
       const ct = String(r.headers.get('content-type') || '');
       const furl = r.url || link;
@@ -1215,6 +1283,39 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
   const needsLogin = items.length === 0
     && (loginPath || (rendered && rendered.hasPassword) || /type\s*=\s*["']password["']/i.test(html));
   return { title: parsed.title, items, needsLogin: !!needsLogin };
+}
+
+ipcMain.handle('page:scan', async (_e, url, proxy) => {
+  assertNotBlocked(url);
+  await settleRoute(proxy);
+  const directKind = pagescan.scanKindOf(url);
+  if (directKind) {
+    return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
+  }
+  // Route modes for this scan (routes.js semantics): 'direct'
+  // pins the direct route, an explicit proxy pins it, auto ('')
+  // tries the tunnel first and direct second.
+  let modes;
+  if (proxy === 'direct') modes = ['direct'];
+  else if (proxy) modes = [String(proxy)];
+  else modes = (tunnel && tunnel.usingTunnel) ? ['tunnel', 'direct'] : ['direct'];
+  let lastErr = null;
+  for (let i = 0; i < modes.length; i++) {
+    const mode = modes[i];
+    try {
+      const r = await attemptScan(url, mode);
+      if (r.items.length || r.needsLogin || i === modes.length - 1) {
+        lastScanMode = mode;
+        return r;
+      }
+      // Empty and silent on this route: the other route gets its
+      // turn before the scan admits defeat.
+    } catch (e) {
+      if (e && e.message === 'blocked-by-user-list') throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('page-scan-failed');
 });
 
 let scanLoginWin = null;
@@ -1231,8 +1332,9 @@ ipcMain.handle('page:scan-login', async (_e, url) => {
     height: 780,
     title: host,
     autoHideMenuBar: true,
-    webPreferences: { session: scanSession(), sandbox: true, contextIsolation: true },
+    webPreferences: { session: scanSession(lastScanMode || undefined), sandbox: true, contextIsolation: true },
   });
+  try { scanLoginWin.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
   // The promise resolves when the window closes: the renderer
   // then rescans, with the session now logged in.
   const closed = new Promise((resolve) => {

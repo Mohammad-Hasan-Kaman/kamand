@@ -50,16 +50,16 @@ const SERVICES = [
   // service the engine really reads (a yt-dlp extractor or one of
   // the app's own resolvers: GitHub releases, Spotify/Apple Music
   // track matching, Aparat's own API) - nothing is listed on hope.
-  { id: 'github', name: 'GitHub', domain: 'github.com', hosts: ['github.com'] },
-  { id: 'spotify', name: 'Spotify', domain: 'spotify.com', hosts: ['open.spotify.com', 'spotify.com', 'play.spotify.com'] },
-  { id: 'applemusic', name: 'Apple Music', domain: 'music.apple.com', hosts: ['music.apple.com'] },
-  { id: 'linkedin', name: 'LinkedIn', domain: 'linkedin.com', hosts: ['linkedin.com'] },
-  { id: 'facebook', name: 'Facebook', domain: 'facebook.com', hosts: ['facebook.com', 'fb.watch'] },
-  { id: 'twitch', name: 'Twitch', domain: 'twitch.tv', hosts: ['twitch.tv'] },
-  { id: 'soundcloud', name: 'SoundCloud', domain: 'soundcloud.com', hosts: ['soundcloud.com'] },
-  { id: 'aparat', name: 'Aparat', domain: 'aparat.com', hosts: ['aparat.com'] },
-  { id: 'telegram', name: 'Telegram', domain: 't.me', hosts: ['t.me', 'telegram.me'] },
-  { id: 'reddit', name: 'Reddit', domain: 'reddit.com', hosts: ['reddit.com', 'redd.it'] },
+  { id: 'github', name: 'GitHub', nameKey: 'svcGithub', domain: 'github.com', hosts: ['github.com'] },
+  { id: 'spotify', name: 'Spotify', nameKey: 'svcSpotify', domain: 'spotify.com', hosts: ['open.spotify.com', 'spotify.com', 'play.spotify.com'] },
+  { id: 'applemusic', name: 'Apple Music', nameKey: 'svcAppleMusic', domain: 'music.apple.com', hosts: ['music.apple.com'] },
+  { id: 'linkedin', name: 'LinkedIn', nameKey: 'svcLinkedin', domain: 'linkedin.com', hosts: ['linkedin.com'] },
+  { id: 'facebook', name: 'Facebook', nameKey: 'svcFacebook', domain: 'facebook.com', hosts: ['facebook.com', 'fb.watch'] },
+  { id: 'twitch', name: 'Twitch', nameKey: 'svcTwitch', domain: 'twitch.tv', hosts: ['twitch.tv'] },
+  { id: 'soundcloud', name: 'SoundCloud', nameKey: 'svcSoundcloud', domain: 'soundcloud.com', hosts: ['soundcloud.com'] },
+  { id: 'aparat', name: 'Aparat', nameKey: 'svcAparat', domain: 'aparat.com', hosts: ['aparat.com'] },
+  { id: 'telegram', name: 'Telegram', nameKey: 'svcTelegram', domain: 't.me', hosts: ['t.me', 'telegram.me'] },
+  { id: 'reddit', name: 'Reddit', nameKey: 'svcReddit', domain: 'reddit.com', hosts: ['reddit.com', 'redd.it'] },
 ];
 
 /**

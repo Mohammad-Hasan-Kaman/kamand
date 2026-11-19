@@ -32,13 +32,38 @@ test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)'
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   const fnAt = src.indexOf('_downloadFile(job, proxy) {');
   assert.notEqual(fnAt, -1);
-  const body = src.slice(fnAt, fnAt + 7000);
+  const body = src.slice(fnAt, fnAt + 12000);
   const socksAt = body.indexOf("if (proxy && /^socks/i.test(proxy))");
   assert.notEqual(socksAt, -1, 'a SOCKS-route branch must exist');
   assert.ok(body.indexOf('const aria = this.aria2Path();') > socksAt,
     'the SOCKS branch must precede the aria2 branch (aria2 cannot carry SOCKS)');
   assert.match(body, /socks5h:\/\//, 'curl must resolve DNS through the tunnel (socks5h)');
-  assert.match(body, /_verifyDigest\(part, job\)/, 'the curl path must verify the digest before renaming');
+  assert.match(body, /_verifyFile\(part, job, name\)/, 'the curl path must verify the landed file (HTML sniff + digest) before renaming');
+});
+
+test('page-scan files ride the scan session, before every plain downloader (v4.9)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
+  const fnAt = src.indexOf('_downloadFile(job, proxy) {');
+  const body = src.slice(fnAt, fnAt + 12000);
+  const scanAt = body.indexOf('if (job.fromScan && this._fetchViaSession)');
+  assert.notEqual(scanAt, -1, 'a scan-session branch must exist');
+  assert.ok(body.indexOf("if (proxy && /^socks/i.test(proxy))") > scanAt,
+    'the scan-session branch must precede the curl/aria2/node downloaders');
+});
+
+test('HTML sniff: a web page wearing a file name is rejected, real files pass (v4.9)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-sniff-'));
+  const html = path.join(dir, 'page.bin');
+  fs.writeFileSync(html, '<!DOCTYPE html><html lang="en"><head><title>x</title>');
+  const png = path.join(dir, 'img.bin');
+  fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
+  assert.equal(plain._sniffHtmlPage(html, 'photo.jpg'), true);
+  assert.equal(plain._sniffHtmlPage(html, 'page.html'), false, 'a real .html download is exempt');
+  assert.equal(plain._sniffHtmlPage(png, 'photo.png'), false);
+  const bad = await plain._verifyFile(html, {}, 'photo.jpg');
+  assert.equal(bad.ok, false);
+  const good = await plain._verifyFile(png, {}, 'photo.png');
+  assert.equal(good.ok, true);
 });
 
 test('aria2Path: found under vendor/aria2, absent -> null', () => {
@@ -116,6 +141,13 @@ test('download args: aparat audio job extracts audio from the direct file', () =
   const args = plain._downloadArgs(job, '', false, plain._directUrlFor(job));
   assert.ok(args.includes('--extract-audio'));
   assert.equal(args[args.length - 1], 'https://cdn.example/v-720.mp4');
+});
+
+test('the fromScan flag survives every hand-off to the engine (v4.9)', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  assert.match(app, /fromScan: true/, 'the scan card flags its picks');
+  assert.match(app, /fromScan: !!input\.fromScan/, 'enqueue keeps the flag on the job');
+  assert.match(app, /fromScan: j\.fromScan \|\| undefined/, 'the pump payload carries the flag across IPC');
 });
 
 test('aria line parsing: standard readout', () => {

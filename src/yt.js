@@ -64,13 +64,16 @@ function estimateFormatSize(f, durationSec) {
 }
 
 class YtdlpService extends EventEmitter {
-  constructor(vendorDir) {
+  constructor(vendorDir, hooks = {}) {
     super();
     this.vendorDir = vendorDir;
     this._bin = null;
     this._ffmpeg = null;
     this._aria2 = undefined;
     this._jobs = new Map(); // id -> child process
+    // Optional main-process hook (v4.9): fetch a page-scan file
+    // through the scan session itself - see _downloadFile.
+    this._fetchViaSession = hooks.fetchViaSession || null;
   }
 
   binPath() {
@@ -873,6 +876,46 @@ class YtdlpService extends EventEmitter {
     return !!actual && actual === expected;
   }
 
+  /**
+   * True when a landed file is really an HTML page wearing the
+   * target file's name (v4.9). Sites behind a JavaScript anti-bot
+   * shield - and login walls - answer a plain download with their
+   * challenge / sign-in page at HTTP 200; until this check existed
+   * the app saved that page as the "file" and reported success
+   * (the owner's repeat page-scan report: every download from the
+   * academy site landed as the same few-KB HTML document). A file
+   * whose name says it IS a page (.html/.htm/.xhtml) is exempt.
+   */
+  _sniffHtmlPage(filePath, name) {
+    if (/\.(html?|xhtml)$/i.test(String(name || ''))) return false;
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(512);
+      const n = fs.readSync(fd, buf, 0, 512, 0);
+      fs.closeSync(fd);
+      let head = buf.subarray(0, n).toString('utf8');
+      if (head.charCodeAt(0) === 0xFEFF) head = head.slice(1); // BOM
+      head = head.trimStart().toLowerCase();
+      return head.startsWith('<!doctype') || head.startsWith('<html')
+        || head.startsWith('<head') || head.startsWith('<body');
+    } catch (_) { return false; }
+  }
+
+  /**
+   * Full landing check for direct file downloads: the HTML-page
+   * sniff above, then the digest check. Returns { ok } or
+   * { ok: false, message }.
+   */
+  async _verifyFile(filePath, job, name) {
+    if (this._sniffHtmlPage(filePath, name)) {
+      return { ok: false, message: 'the site sent a web page instead of the file (it may need a sign-in or a browser check first)' };
+    }
+    if (!(await this._verifyDigest(filePath, job))) {
+      return { ok: false, message: 'integrity check failed (digest mismatch)' };
+    }
+    return { ok: true };
+  }
+
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -886,6 +929,63 @@ class YtdlpService extends EventEmitter {
     if (this._jobs.has(id)) return id;
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
     send({ type: 'start' });
+
+    // Page-scan files ride the scan session itself (v4.9). The
+    // scan rendered the page in a real browser window: that
+    // session carries the site's sign-in AND the clearance cookie
+    // of any JavaScript anti-bot shield. The plain downloaders
+    // below have neither - on the academy site every scanned file
+    // "downloaded" as the shield's HTML challenge page while the
+    // queue reported success. Through the session the same URL
+    // answers with the real file. The job's route argument is
+    // ignored here on purpose: the session already travels the
+    // road the successful scan used.
+    if (job.fromScan && this._fetchViaSession) {
+      const dest = path.join(outDir, name);
+      const part = dest + '.part';
+      const controller = new AbortController();
+      const handle = { kill: () => { try { controller.abort(); } catch (_) { /* ignore */ } } };
+      this._jobs.set(id, handle);
+      let lastSize = 0;
+      let lastAt = Date.now();
+      (async () => {
+        try {
+          await this._fetchViaSession(job.url, part, {
+            signal: controller.signal,
+            onProgress: (received, total) => {
+              const now = Date.now();
+              const speedKb = Math.max(0, Math.round(((received - lastSize) / 1024) / Math.max(0.001, (now - lastAt) / 1000)));
+              lastSize = received; lastAt = now;
+              send({
+                type: 'progress',
+                pct: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0,
+                downloaded: Math.round(received / 1024),
+                total: Math.round(total / 1024),
+                speed: speedKb,
+              });
+            },
+          });
+        } catch (e) {
+          this._jobs.delete(id);
+          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          // A cancel already emitted its own event - stay silent.
+          if (!controller.signal.aborted) {
+            send({ type: 'error', message: String((e && e.message) || e || 'download failed').slice(0, 240) });
+          }
+          return;
+        }
+        this._jobs.delete(id);
+        const verdict = await this._verifyFile(part, job, name);
+        if (verdict.ok) {
+          try { fs.renameSync(part, dest); } catch (_) { /* keep the .part */ }
+          send({ type: 'done', title: job.title, dir: outDir });
+        } else {
+          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          send({ type: 'error', message: verdict.message });
+        }
+      })();
+      return id;
+    }
 
     // SOCKS route (the app tunnel): neither aria2c (HTTP proxies
     // only) nor the Node https fallback (no proxy support) can
@@ -950,12 +1050,13 @@ class YtdlpService extends EventEmitter {
           send({ type: 'error', message: lastError || `curl download failed (exit ${code})` });
           return;
         }
-        if (await this._verifyDigest(part, job)) {
+        const verdict = await this._verifyFile(part, job, name);
+        if (verdict.ok) {
           try { fs.renameSync(part, dest); } catch (_) { /* keep the .part */ }
           send({ type: 'done', title: job.title, dir: outDir });
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
-          send({ type: 'error', message: 'integrity check failed (digest mismatch)' });
+          send({ type: 'error', message: verdict.message });
         }
       });
       return id;
@@ -1006,11 +1107,12 @@ class YtdlpService extends EventEmitter {
           return;
         }
         const landed = path.join(outDir, name);
-        if (await this._verifyDigest(landed, job)) {
+        const verdict = await this._verifyFile(landed, job, name);
+        if (verdict.ok) {
           send({ type: 'done', title: job.title, dir: outDir });
         } else {
           try { fs.rmSync(landed, { force: true }); } catch (_) { /* ignore */ }
-          send({ type: 'error', message: 'integrity check failed (digest mismatch)' });
+          send({ type: 'error', message: verdict.message });
         }
       });
       return id;
@@ -1072,9 +1174,10 @@ class YtdlpService extends EventEmitter {
           ws.close(async () => {
             if (settled) return;
             try { fs.renameSync(part, dest); } catch (e) { fail(String(e && e.message || e)); return; }
-            if (!(await this._verifyDigest(dest, job))) {
+            const verdict = await this._verifyFile(dest, job, name);
+            if (!verdict.ok) {
               try { fs.rmSync(dest, { force: true }); } catch (_) { /* ignore */ }
-              fail('integrity check failed (digest mismatch)');
+              fail(verdict.message);
               return;
             }
             settled = true;

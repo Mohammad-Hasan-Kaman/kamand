@@ -22,6 +22,24 @@
   font-weight: 700;
   font-display: swap;
 }
+/* Field-only copy of Vazirmatn with a deeper descent (-1750 vs
+ * -1100): Chromium clips a single-line input's text to the font's
+ * own line box, and stock Vazirmatn's descent cuts off Persian
+ * descenders and sub-baseline dots inside inputs no matter what
+ * height or line-height the field gets (verified on the real
+ * build, v4.9 diagnosis). Same glyphs, roomier metrics. */
+@font-face {
+  font-family: "Vazirmatn Field";
+  src: url("assets/fonts/VazirmatnField-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Vazirmatn Field";
+  src: url("assets/fonts/VazirmatnField-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
 
 :root {
   --radius: 10px;
@@ -202,20 +220,26 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
 .icon-btn:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
 .icon-btn svg { width: 15px; height: 15px; }
 
-/* Input text must never clip (v4.8, owner's repeat report on the
- * installed v4.7 build): v4.7 attacked this with line-height alone
- * and the clipping survived on the real build. The deterministic
- * fix is a fixed field height: a single-line field with an explicit
- * height centers its text and its placeholder vertically no matter
- * which font in the stack renders a given glyph, and the bundled
- * Vazirmatn (above) removes the fallback-metric lottery for
- * Persian/Arabic. Textareas keep padding + line-height - they are
- * multi-line, so no fixed height applies. */
+/* Input text must never clip (v4.9, owner's repeat report on the
+ * installed v4.8 build): v4.7 tried line-height, v4.8 tried a
+ * fixed height - on the real build Persian text in single-line
+ * fields still sank and lost its descenders and sub-baseline
+ * dots. The v4.9 diagnosis, proven with pixel crops on the real
+ * app: Chromium clips a single-line field's text to the FONT's
+ * own line box, and stock Vazirmatn's descent (-1100) is
+ * shallower than its Persian ink (about -1640), so no height or
+ * line-height can save it. Fields therefore use "Vazirmatn
+ * Field" - the same glyphs with the descent deepened to -1750
+ * (see the @font-face note above); placeholder and typed text
+ * verified complete on the real build. Textareas keep padding +
+ * line-height - they are multi-line, so no fixed height
+ * applies. */
 .url-input, input[type="text"], input[type="search"], input[type="number"], select {
   background: var(--input-bg); border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm); font-size: 13.5px;
   height: 42px; padding: 0 12px; line-height: 1.4;
   outline: none; min-width: 0;
+  font-family: "Vazirmatn Field", var(--font);
 }
 textarea {
   background: var(--input-bg); border: 1px solid var(--border-strong);
