@@ -101,3 +101,14 @@ test('v501 login watch: the login window closes itself once the sign-in lands', 
   assert.match(watch, /win\.on\('closed', stop\);/,
     'the watch stops when the window closes by any path');
 });
+
+test('v501 scan-login diagnostics: the login window lifecycle is traced under the dev flag', () => {
+  assert.match(mainJs, /const SCANLOGIN_DEBUG = !!process\.env\.KAMANTUBE_DEV;/,
+    'the scan-login trace is gated on the dev env flag alone');
+  assert.match(mainJs, /scanlogin\.log/,
+    'the trace lands in scanlogin.log in the app data folder');
+  assert.match(mainJs, /render-process-gone/,
+    'a dead renderer in the login window leaves a trace line');
+  assert.match(mainJs, /watcher closing window/,
+    'a watcher-initiated close is traced as such, apart from any other close');
+});

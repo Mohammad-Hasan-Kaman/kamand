@@ -1636,6 +1636,23 @@ ipcMain.handle('page:scan-cancel', async () => {
   return true;
 });
 
+/** Dev-only scan-login trace (temporary diagnostics): the login
+ * window on the owner's machine died seconds after the sign-in
+ * form loaded, from no cause the code paths above explain, so
+ * the window's lifecycle is written to scanlogin.log in the app
+ * data folder for one live run to read instead of guessing.
+ * Active only under KAMANTUBE_DEV; with the flag absent the
+ * logger is a no-op and nothing is written. */
+const SCANLOGIN_DEBUG = !!process.env.KAMANTUBE_DEV;
+function slog(msg) {
+  if (!SCANLOGIN_DEBUG) return;
+  try {
+    fs.appendFileSync(
+      path.join(app.getPath('userData'), 'scanlogin.log'),
+      new Date().toISOString() + ' ' + String(msg) + '\n');
+  } catch (_) { /* diagnostics must never break the flow */ }
+}
+
 let scanLoginWin = null;
 
 /** Login-watch cadence (v5.0.1): a grace period while the user
@@ -1673,11 +1690,13 @@ const LOGIN_WATCH_PROBE_MS = 3000;
  * another shield.
  */
 function watchScanLogin(win) {
+  slog('watch: start');
   let streak = 0;
   let sawPassword = false;
   let stopped = false;
   let timer = null;
   const stop = () => {
+    slog('watch: stopped');
     stopped = true;
     clearTimeout(grace);
     if (timer) clearInterval(timer);
@@ -1692,12 +1711,19 @@ function watchScanLogin(win) {
   const check = async () => {
     if (stopped || win.isDestroyed()) { stop(); return; }
     let path = '';
-    try { path = new URL(win.webContents.getURL()).pathname; } catch (_) { /* unparseable: not a verdict */ }
-    if (!path) { streak = 0; return; }
+    let curUrl = '';
+    try { curUrl = win.webContents.getURL(); path = new URL(curUrl).pathname; } catch (_) { /* unparseable: not a verdict */ }
+    if (!path) { slog('watch poll: no path yet url=' + curUrl); streak = 0; return; }
     const probe = await raceTimeout(
       win.webContents.executeJavaScript(probeExpr, true),
       LOGIN_WATCH_PROBE_MS, null);
     if (stopped || win.isDestroyed()) return;
+    slog('watch poll: path=' + path
+      + ' transfer=' + (probe && probe.transfer)
+      + ' hasPassword=' + (probe && probe.hasPassword)
+      + ' sawPassword=' + sawPassword
+      + ' streak=' + streak
+      + ' isLoading=' + win.webContents.isLoading());
     if (!probe || typeof probe !== 'object') return; /* probe failed: ignore this tick */
     if (probe.hasPassword) { sawPassword = true; streak = 0; return; }
     // No form on screen: until one has been seen, this page -
@@ -1708,9 +1734,11 @@ function watchScanLogin(win) {
     if (probe.transfer) { streak = 0; return; }
     if (win.webContents.isLoading()) { streak = 0; return; }
     streak += 1;
+    slog('watch poll: counted, streak=' + streak);
     if (streak >= 2) {
       stop();
       try { win.close(); } catch (_) { /* already gone */ }
+      slog('watcher closing window');
     }
   };
   const grace = setTimeout(() => {
@@ -1723,8 +1751,10 @@ function watchScanLogin(win) {
 }
 
 ipcMain.handle('page:scan-login', async (_e, url) => {
+  slog('scan-login invoked url=' + url);
   assertNotBlocked(url);
   if (scanLoginWin && !scanLoginWin.isDestroyed()) {
+    slog('scan-login: existing window focused, no new window');
     scanLoginWin.focus();
     return true;
   }
@@ -1738,13 +1768,29 @@ ipcMain.handle('page:scan-login', async (_e, url) => {
     webPreferences: { session: scanSession(lastScanMode || undefined), sandbox: true, contextIsolation: true },
   });
   const win = scanLoginWin;
+  slog('scan-login: window created');
+  if (SCANLOGIN_DEBUG) {
+    const wc = win.webContents;
+    wc.on('did-navigate', (_e, u) => slog('did-navigate ' + u));
+    wc.on('did-navigate-in-page', (_e, u) => slog('did-navigate-in-page ' + u));
+    wc.on('did-fail-load', (_e, code, desc, u) => slog('did-fail-load code=' + code + ' desc=' + desc + ' url=' + u));
+    wc.on('render-process-gone', (_e, details) => slog('render-process-gone reason=' + (details && details.reason) + ' exitCode=' + (details && details.exitCode)));
+    wc.on('unresponsive', () => slog('unresponsive'));
+    wc.on('responsive', () => slog('responsive'));
+    win.on('close', () => slog('window close event'));
+  }
   try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
   // The promise resolves when the window closes: the renderer
   // then rescans, with the session now logged in. The window
   // closes by the user's hand or, once the sign-in is detected,
   // by the watcher above - either way this path is the same.
   const closed = new Promise((resolve) => {
-    win.on('closed', () => { if (scanLoginWin === win) scanLoginWin = null; resolve(true); });
+    win.on('closed', () => {
+      slog('window closed');
+      if (scanLoginWin === win) scanLoginWin = null;
+      slog('scan-login promise resolved');
+      resolve(true);
+    });
   });
   win.loadURL(url).catch(() => {});
   watchScanLogin(win);
