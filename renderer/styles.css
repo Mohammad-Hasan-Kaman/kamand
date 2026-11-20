@@ -160,7 +160,12 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
   padding: 8px 18px; border-bottom: 1px solid var(--border);
   background: var(--bg-raise);
 }
-.page-title { font-size: 15.5px; font-weight: 650; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The metric-patched Field face + a roomier line box (v4.10):
+ * with the stock face the title's Persian descenders fall below
+ * the line box and this element's overflow:hidden cut them off -
+ * the owner's "the Downloads heading at the top is not fully
+ * visible" on the page whose title is «دانلودها». */
+.page-title { font-family: "Vazirmatn Field", var(--font); font-size: 15.5px; font-weight: 650; line-height: 1.5; padding-block: 2px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .topbar-end { margin-inline-start: auto; display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; flex: 0 1 auto; min-width: 0; }
 .net-chip {
   display: flex; align-items: center; gap: 8px;
@@ -191,7 +196,7 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
 .page { display: none; padding: 22px 26px 40px; max-width: 1060px; margin: 0 auto; }
 .page.active { display: block; animation: pagein .14s ease; }
 @keyframes pagein { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-.page-h { font-size: 21px; font-weight: 700; margin: 2px 0 4px; }
+.page-h { font-family: "Vazirmatn Field", var(--font); font-size: 21px; font-weight: 700; line-height: 1.5; margin: 2px 0 4px; }
 .page-sub { color: var(--text-dim); margin: 0 0 16px; font-size: 13.5px; }
 .section-h { font-size: 14px; font-weight: 650; margin: 22px 0 10px; }
 
@@ -368,8 +373,6 @@ textarea {
 .pf-title { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .pf-actions { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .pf-actions-spacer { flex: 1 1 auto; }
-.pf-quality-field { flex-direction: row; align-items: center; gap: 8px; }
-.pf-quality-field select { min-width: 128px; }
 .sites-head { display: flex; align-items: baseline; gap: 10px; }
 .sites-count { color: var(--text-faint); font-size: 12px; font-family: var(--font-mono); }
 .sites-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 12px; }
@@ -576,12 +579,10 @@ fieldset.card legend {
 .conn-actions { display: flex; align-items: center; gap: 12px; }
 .conn-actions .dir-path { direction: ltr; }
 .conn-adv-toggle { align-self: flex-start; }
-#pf-conn-advanced { display: flex; flex-direction: column; gap: 12px; }
-#pf-conn-advanced[hidden] { display: none; }
-/* The collapsible connection details container (v4.8). */
-#pf-conn-more { display: flex; flex-direction: column; gap: 14px; }
-#pf-conn-more[hidden] { display: none; }
-#pf-conn-mode { display: flex; }
+/* The platform login row (v4.10): the only account element left
+ * on a platform page - sign-in state and one button. */
+#pf-login-row { margin-top: 16px; max-width: 560px; }
+#pf-login-row[hidden] { display: none; }
 #pf-ig-login, #pf-wl-login { border-top: 1px dashed var(--border); padding-top: 14px; }
 #pf-ig-login[hidden], #pf-wl-login[hidden] { display: none; }
 /* Breathing room between the platform/site page blocks (v4.5). */
@@ -605,9 +606,6 @@ fieldset.card legend {
 .scan-card .note { margin: 0; }
 .scan-card .btn { flex: 0 0 auto; }
 #site-extra { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
-#pf-conn-mode .seg-btn { flex: 1; }
-#pf-conn-advanced-toggle { margin-top: 10px; }
-#pf-conn-advanced { margin-top: 10px; }
 /* Popular-platforms strip on Home (v4.1): the five platforms as large
  * tiles with their real logos, above the full sites directory - they
  * replaced the sidebar Platforms group. */

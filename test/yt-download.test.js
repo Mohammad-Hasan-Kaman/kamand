@@ -41,14 +41,105 @@ test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)'
   assert.match(body, /_verifyFile\(part, job, name\)/, 'the curl path must verify the landed file (HTML sniff + digest) before renaming');
 });
 
-test('page-scan files ride the scan session, before every plain downloader (v4.9)', () => {
+test('site files ride the web session first, before every plain downloader (v4.9/v4.10)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   const fnAt = src.indexOf('_downloadFile(job, proxy) {');
-  const body = src.slice(fnAt, fnAt + 12000);
-  const scanAt = body.indexOf('if (job.fromScan && this._fetchViaSession)');
-  assert.notEqual(scanAt, -1, 'a scan-session branch must exist');
+  const body = src.slice(fnAt, fnAt + 16000);
+  const scanAt = body.indexOf('const useSession');
+  assert.notEqual(scanAt, -1, 'a session-eligibility rule must exist');
+  assert.match(body, /\(job\.fromScan \|\| job\.viaSession\)/,
+    'scan picks AND plain site files are session-eligible');
+  assert.match(body, /!job\.headers/, 'jobs carrying API headers skip the session');
   assert.ok(body.indexOf("if (proxy && /^socks/i.test(proxy))") > scanAt,
-    'the scan-session branch must precede the curl/aria2/node downloaders');
+    'the session branch must precede the curl/aria2/node downloaders');
+  assert.match(body, /legacyDownload\(\);\s*\n\s*return;/,
+    'a session network failure falls back to the plain downloaders');
+  assert.match(body, /if \(!useSession\) legacyDownload\(\);/,
+    'non-session jobs run the plain downloaders directly');
+});
+
+test('web session download: success lands the file; network failure falls back (v4.10)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-webdl-'));
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
+  const run = (svc, job) => new Promise((resolve) => {
+    const events = [];
+    svc.on('event', (e) => {
+      events.push(e);
+      if (e.type === 'done' || e.type === 'error') resolve(events);
+    });
+    svc.download(job, '');
+  });
+
+  // Session success: the hook writes the file, the job completes
+  // through the session branch and the file is renamed into place.
+  let calls = 0;
+  const okSvc = new YtdlpService('/nonexistent-vendor-dir', {
+    fetchViaSession: async (url, part, { onProgress }) => {
+      calls++;
+      fs.writeFileSync(part, png);
+      if (onProgress) onProgress(png.length, png.length);
+      return { size: png.length };
+    },
+  });
+  const okEvents = await run(okSvc, {
+    kind: 'file', url: 'https://site.example/pic.png', fileName: 'pic.png',
+    viaSession: true, outDir: dir,
+  });
+  assert.equal(calls, 1);
+  assert.equal(okEvents[okEvents.length - 1].type, 'done');
+  assert.ok(fs.existsSync(path.join(dir, 'pic.png')), 'the landed file was renamed into place');
+
+  // Session network failure: the plain downloaders get their turn
+  // (here the Node fallback against an unroutable address), so the
+  // terminal error is the fallback's, not the session's.
+  const failSvc = new YtdlpService('/nonexistent-vendor-dir', {
+    fetchViaSession: async () => { throw new Error('session boom'); },
+  });
+  const failEvents = await run(failSvc, {
+    kind: 'file', url: 'https://127.0.0.1:9/x.png', fileName: 'x.png',
+    viaSession: true, outDir: dir,
+  });
+  const last = failEvents[failEvents.length - 1];
+  assert.equal(last.type, 'error');
+  assert.ok(!/session boom/.test(last.message || ''),
+    'the fallback ran after the session failure');
+  assert.ok(failEvents.some((e) => e.type === 'log' && /plain downloaders/.test(e.message || '')),
+    'the fallback was announced in the job log');
+
+  // A job carrying API headers never touches the session.
+  let headerCalls = 0;
+  const hdrSvc = new YtdlpService('/nonexistent-vendor-dir', {
+    fetchViaSession: async () => { headerCalls++; throw new Error('must not run'); },
+  });
+  const hdrEvents = await run(hdrSvc, {
+    kind: 'file', url: 'https://127.0.0.1:9/y.png', fileName: 'y.png',
+    viaSession: true, headers: { Authorization: 'Bearer t' }, outDir: dir,
+  });
+  assert.equal(headerCalls, 0, 'header jobs skip the web session');
+  assert.equal(hdrEvents[hdrEvents.length - 1].type, 'error');
+});
+
+test('the clipboard link catcher is gone entirely (v4.10, owner order)', () => {
+  const root = path.join(__dirname, '..');
+  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'renderer', 'index.html'), 'utf8');
+  const i18n = fs.readFileSync(path.join(root, 'src', 'i18n.js'), 'utf8');
+  assert.ok(!/clipboard\.readText/.test(main), 'the main process never reads the clipboard');
+  assert.ok(!/'clipboard:link'/.test(main + preload), 'no clipboard IPC remains');
+  assert.ok(!/onClipboardLink/.test(preload), 'no clipboard bridge remains');
+  assert.ok(!/s-clipwatch/.test(html), 'the Settings toggle is gone');
+  assert.ok(!/clipWatch|clipFound/.test(i18n), 'the catcher strings are gone in every language');
+});
+
+test('scan jobs get the web session cookies and site files the session flag (v4.10, main)', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /job\.fromScan && !job\.cookiesFile/, 'scan jobs resolve a cookies file');
+  assert.match(main, /scanCookiesFile\(\)/, 'the pagescan session exports its cookies');
+  assert.match(main, /job\.kind === 'file' && !job\.headers\) job\.viaSession = true/,
+    'headerless file jobs are flagged for the web session');
+  assert.match(main, /fetchWebFileOnce/, 'the session fetch has a hardened single attempt');
+  assert.match(main, /armWatchdog/, 'the session fetch has a stall watchdog');
 });
 
 test('HTML sniff: a web page wearing a file name is rejected, real files pass (v4.9)', async () => {

@@ -39,16 +39,16 @@ test('v47 settings: no Downloads section, no global quality anywhere', () => {
   }
 });
 
-test('v47 quality: per-platform memory, wired on the platform page and the preview', () => {
-  assert.match(indexHtml, /id="pf-quality"/, 'platform page carries its quality select');
-  assert.match(appJs, /function qualityCapFor\(platform\)/, 'cap reader exists');
-  assert.match(appJs, /function rememberQuality\(platform, cap\)/, 'cap writer exists');
-  assert.match(appJs, /settingSet\('platformQuality'/, 'the memory persists');
-  assert.match(appJs, /settingGet\('platformQuality'\)/, 'the memory is restored at boot');
-  assert.match(appJs, /rememberQuality\(platform, height \|\| 0\)/,
-    'a preview pick updates the platform memory');
-  assert.match(appJs, /maxHeight: qualityCapFor\(platform\)/,
-    'batch pastes use the per-platform cap, not a global one');
+test('v410 quality: per content only - the per-platform memory is gone (owner order)', () => {
+  // v4.7 introduced a per-platform remembered cap; the owner
+  // rejected it in v4.10: "quality must be specified for each
+  // content, not each platform". These pins replaced the v47 ones.
+  assert.ok(!/id="pf-quality"/.test(indexHtml), 'no quality select on the platform page');
+  assert.ok(!/function qualityCapFor/.test(appJs), 'no cap reader');
+  assert.ok(!/function rememberQuality/.test(appJs), 'no cap writer');
+  assert.ok(!/cfg\.platformQuality|settingSet\('platformQuality'|settingGet\('platformQuality'\)/.test(appJs),
+    'no platform quality state is read or written');
+  assert.ok(!/maxHeight: qualityCapFor/.test(appJs), 'no flow caps by platform');
 });
 
 /* -------------------------------------------------------------- item 3 -- */

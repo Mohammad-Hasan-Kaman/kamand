@@ -4,7 +4,7 @@
  * Electron app: window + IPC wiring between renderer and the
  * tunnel (Aether) and yt-dlp services.
  */
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -74,7 +74,6 @@ if (!gotLock) {
 
     createWindow(isDevRun);
     initWebLogins();
-    syncClipboardWatch();
     // Warm up connection in background once the UI is up
     setTimeout(() => { tunnel.ensure().catch(() => {}); }, 800);
 
@@ -144,35 +143,11 @@ function applySessionProxy() {
   }).catch(() => {});
 }
 
-/* ------------------------------------------------------ clipboard ---
- * Link catcher (v4, opt-in via the clipboardWatch setting, default
- * off): poll the clipboard; when its whole text is a fresh http(s)
- * URL, offer it to the renderer, which shows a toast with a Fetch
- * action. Polling is used because Electron has no clipboard-change
- * event; 1.5 s is the usual compromise. */
-let clipTimer = null;
-let lastClipText = '';
-
-function syncClipboardWatch() {
-  const on = !!state.get('clipboardWatch', false);
-  if (on && !clipTimer) {
-    try { lastClipText = (clipboard.readText() || '').trim(); } catch (_) { lastClipText = ''; }
-    clipTimer = setInterval(() => {
-      try {
-        const t = (clipboard.readText() || '').trim();
-        if (t && t !== lastClipText) {
-          lastClipText = t;
-          if (/^https?:\/\/\S+$/i.test(t) && win) {
-            win.webContents.send('clipboard:link', t);
-          }
-        }
-      } catch (_) { /* clipboard busy - next tick */ }
-    }, 1500);
-  } else if (!on && clipTimer) {
-    clearInterval(clipTimer);
-    clipTimer = null;
-  }
-}
+/* The clipboard link catcher that lived here (a watcher polling
+ * the clipboard and offering copied links in a toast) was removed
+ * entirely in v4.10 at the owner's order - he called it nonsense
+ * and buggy. Nothing in the app reads the clipboard anymore; a
+ * stored clipboardWatch key from older versions is never read. */
 
 let splashWin = null;
 
@@ -320,7 +295,6 @@ ipcMain.handle('lang:set', (_e, lang) => {
 ipcMain.handle('settings:get', (_e, key) => state.get(key, null));
 ipcMain.handle('settings:set', (_e, key, value) => {
   state.set(key, value);
-  if (key === 'clipboardWatch') syncClipboardWatch();
   return true;
 });
 ipcMain.handle('settings:reset', () => {
@@ -1076,6 +1050,18 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
     if (file && !job.cookiesFile) job.cookiesFile = file;
     delete job.webLogin;
   }
+  // A page-scan pick rides the scan session's sign-in: its file
+  // downloads travel the session itself (in yt.js), and a pick
+  // that must ride yt-dlp (a stream) gets the session's cookies
+  // as a file here (v4.10) - without them a course stream behind
+  // the academy's login only ever met the sign-in page.
+  if (job && job.fromScan && !job.cookiesFile) {
+    const f = await scanCookiesFile().catch(() => null);
+    if (f) job.cookiesFile = f;
+  }
+  // Plain site files (no API headers) ride the web session first,
+  // with the plain downloaders as fallback (decided in yt.js).
+  if (job && job.kind === 'file' && !job.headers) job.viaSession = true;
   return yt.download(job, withProxy(proxy));
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
@@ -1162,33 +1148,120 @@ function scanSession(mode) {
  * per chunk. Throws on a non-OK response or a network failure.
  */
 async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
-  const ses = scanSession(lastScanMode || undefined);
-  const res = await ses.fetch(url, { headers: SCAN_UA, signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  if (!res.body) throw new Error('empty response');
-  const total = Number(res.headers.get('content-length')) || 0;
-  const out = fs.createWriteStream(partPath);
-  const reader = res.body.getReader();
-  let received = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      received += value.length;
-      if (!out.write(Buffer.from(value))) {
-        await new Promise((r) => out.once('drain', r));
-      }
-      if (onProgress) onProgress(received, total);
+  // One retry from scratch (v4.10): a large course file crossing
+  // the tunnel can stall or drop mid-body, and a single fetch made
+  // that the end of the job. A stall watchdog (30 s without a
+  // chunk) turns a silent hang into a retryable failure.
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal && signal.aborted) throw lastErr || new Error('aborted');
+    try {
+      return await fetchWebFileOnce(url, partPath, { signal, onProgress });
+    } catch (e) {
+      lastErr = e;
+      if (signal && signal.aborted) throw e;
+      try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
     }
-  } catch (e) {
-    try { out.destroy(); } catch (_) { /* ignore */ }
-    throw e;
   }
-  await new Promise((resolve, reject) => {
-    out.once('error', reject);
-    out.end(() => resolve());
-  });
-  return { size: received };
+  throw lastErr || new Error('download failed');
+}
+
+async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
+  const ses = scanSession(lastScanMode || undefined);
+  const ctl = new AbortController();
+  const onAbort = () => { try { ctl.abort(); } catch (_) { /* ignore */ } };
+  if (signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  let watchdog = null;
+  const armWatchdog = () => {
+    if (watchdog) clearTimeout(watchdog);
+    watchdog = setTimeout(onAbort, 30000);
+  };
+  try {
+    const res = await ses.fetch(url, { headers: SCAN_UA, signal: ctl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body) throw new Error('empty response');
+    const total = Number(res.headers.get('content-length')) || 0;
+    const out = fs.createWriteStream(partPath);
+    const reader = res.body.getReader();
+    let received = 0;
+    armWatchdog();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        armWatchdog();
+        received += value.length;
+        if (!out.write(Buffer.from(value))) {
+          await new Promise((r) => out.once('drain', r));
+        }
+        if (onProgress) onProgress(received, total);
+      }
+    } catch (e) {
+      try { out.destroy(); } catch (_) { /* ignore */ }
+      throw e;
+    }
+    if (watchdog) clearTimeout(watchdog);
+    await new Promise((resolve, reject) => {
+      out.once('error', reject);
+      out.end(() => resolve());
+    });
+    return { size: received };
+  } finally {
+    if (watchdog) clearTimeout(watchdog);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * The web (page-scan) session's cookies as a Netscape file
+ * (v4.10), so a scan pick that must ride yt-dlp (a stream behind
+ * the site's sign-in) carries the same login the scan used.
+ * Every cookie the session holds counts - the scan may have
+ * crossed subdomains - with expired ones dropped. Returns the
+ * file path, or null when the session holds no cookies.
+ */
+function webCookiesText(cookies) {
+  const now = Math.floor(Date.now() / 1000);
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const c of cookies || []) {
+    if (!c || !c.name) continue;
+    const exp = Number(c.expirationDate) || 0;
+    if (exp > 0 && exp <= now) continue;
+    const bare = String(c.domain || '').replace(/^\./, '').toLowerCase();
+    if (!bare) continue;
+    const hostOnly = !!c.hostOnly;
+    const domainField = (c.httpOnly ? '#HttpOnly_' : '') + (hostOnly ? bare : `.${bare}`);
+    lines.push([
+      domainField, hostOnly ? 'FALSE' : 'TRUE',
+      String(c.path || '/').replace(/[\t\r\n]/g, '') || '/',
+      c.secure ? 'TRUE' : 'FALSE', String(Math.floor(exp)),
+      String(c.name).replace(/[\t\r\n]/g, ''),
+      String(c.value == null ? '' : c.value).replace(/[\t\r\n]/g, ''),
+    ].join('\t'));
+  }
+  return lines.length > 1 ? lines.join('\n') + '\n' : '';
+}
+
+async function scanCookiesFile() {
+  let cookies = [];
+  try { cookies = await session.fromPartition('persist:pagescan').cookies.get({}); }
+  catch (_) { return null; }
+  const text = webCookiesText(cookies);
+  const file = path.join(app.getPath('userData'), 'weblogin-cookies', 'pagescan.txt');
+  if (!text) {
+    try { fs.rmSync(file, { force: true }); } catch (_) { /* none */ }
+    return null;
+  }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let cur = '';
+    try { cur = fs.readFileSync(file, 'utf8'); } catch (_) { /* new */ }
+    if (cur !== text) fs.writeFileSync(file, text, 'utf8');
+  } catch (_) { return null; }
+  return file;
 }
 
 async function renderPageForScan(ses, url) {

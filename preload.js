@@ -47,7 +47,6 @@ contextBridge.exposeInMainWorld('kaman', {
   wlSessionGet: (id) => ipcRenderer.invoke('wl:sessionGet', id),
   onWlSession: (cb) => ipcRenderer.on('wl:session', (_e, s) => cb(s)),
   toGif: (p) => ipcRenderer.invoke('media:toGif', p),
-  onClipboardLink: (cb) => ipcRenderer.on('clipboard:link', (_e, u) => cb(u)),
 
   // paths
   getDownloads: () => ipcRenderer.invoke('paths:downloads'),

@@ -119,16 +119,19 @@ test('v45 settings: personalization is gone, data location is shown read-only', 
 
 /* ------------------------------------------------------- items 6+7+8 -- */
 
-test('v45 pages: roomy connection card on platform AND site pages, live route stated', () => {
-  assert.match(indexHtml, /class="card conn-card" id="pf-account-card"/);
+test('v45 pages: roomy connection card on SITE pages only, live route stated (v4.10)', () => {
+  // v4.10 removed the platform page's card; the site pages keep
+  // theirs, with the same live-route painter.
+  assert.doesNotMatch(indexHtml, /id="pf-account-card"/, 'platform connection card removed in v4.10');
   assert.match(indexHtml, /class="card conn-card" id="site-conn-card"/);
   assert.doesNotMatch(indexHtml, /<fieldset class="card pf-account"/, 'crammed fieldset gone');
-  for (const id of ['pf-route-badge', 'site-route-badge', 'pf-conn-state', 'site-conn-state', 'site-open-btn', 'site-domain']) {
+  for (const id of ['site-route-badge', 'site-conn-state', 'site-open-btn', 'site-domain']) {
     assert.match(indexHtml, new RegExp(`id="${id}"`), `#${id} present`);
   }
+  assert.doesNotMatch(indexHtml, /id="pf-route-badge"|id="pf-conn-state"/, 'platform route elements gone');
   assert.match(styles, /\.conn-card \{[^}]*padding: 20px/, 'card has roomy padding');
   assert.match(styles, /\.route-badge\.via-aether/, 'Aether state is visually distinct');
-  assert.match(appJs, /const renderConnCards = renderPfConnState;/, 'one painter for both cards');
+  assert.match(appJs, /const renderConnCards = renderPfConnState;/, 'one painter for the remaining cards');
   assert.match(appJs, /viaTunnel \? 'Aether' : \(T\.routeBadgeOwn/, 'badge names Aether when the tunnel is up');
   assert.match(appJs, /T\.routeAether/, 'full Aether sentence exists');
   assert.match(appJs, /T\.routeOwn/, 'full own-connection sentence exists');

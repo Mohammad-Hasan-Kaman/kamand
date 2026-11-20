@@ -65,13 +65,12 @@ let net = { state: 'checking', ip: null, country: null, usingTunnel: false, prot
 let downloadsDir = '';
 const cfg = {
   theme: 'system',
-  // Quality is per platform and per download since v4.7 (owner's
-  // order): there is no global quality setting. platformQuality
-  // maps a platform id to the height cap the user last chose on
-  // that platform's own page or in a download preview; the preview
-  // still asks per item, pre-selecting this cap.
-  platformQuality: {},
-  platformAccounts: {}, clipboardWatch: false,
+  // Quality is per CONTENT since v4.10 (owner's order): each
+  // download's own preview asks, starting from best, and nothing
+  // is remembered per platform. (v4.7-v4.9 kept a per-platform
+  // remembered cap; he rejected it - "quality must be specified
+  // for each content, not each platform".)
+  platformAccounts: {},
   // Download management is CORE policy since v4.6 (owner's order:
   // no IDM-style settings in Settings): three downloads at a time,
   // no speed limit (full speed - aria2 multi-connection on the
@@ -256,20 +255,11 @@ function routeArgFor(url) {
   const id = R.routeIdForUrl(url, P.detect);
   return R.routeArg(R.ROUTE_DEFAULTS[id] || 'auto', proxy);
 }
-/** The remembered quality cap (max height) for one platform, 0 = best. */
-function qualityCapFor(platform) {
-  const v = cfg.platformQuality && cfg.platformQuality[platform];
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-/** Remember a quality choice for one platform (0 clears the cap). */
-async function rememberQuality(platform, cap) {
-  if (!platform) return;
-  if (!cfg.platformQuality || typeof cfg.platformQuality !== 'object') cfg.platformQuality = {};
-  if (cap > 0) cfg.platformQuality[platform] = cap;
-  else delete cfg.platformQuality[platform];
-  try { await K.settingSet('platformQuality', cfg.platformQuality); } catch (_) { /* non-fatal */ }
-}
+/* Quality memory lived here until v4.10 (qualityCapFor /
+ * rememberQuality, a per-platform height cap). Removed at the
+ * owner's order: quality is chosen per content at download time
+ * and never carried across downloads or platforms. A stored
+ * platformQuality setting from older versions is never read. */
 function jobOptions(input) {
   // Subtitle/thumbnail placement is not a global setting anymore
   // (v4.4): the download preview asks per download, and only when
@@ -871,19 +861,13 @@ function mountPreview(mount, info, sourceUrl) {
       chosen = { formatId, label };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
       b.classList.add('selected');
-      // The pick is this download's choice AND the platform's
-      // remembered default for next time (v4.7).
-      rememberQuality(platform, height || 0);
+      // The pick is this download's choice only (v4.10): nothing
+      // is remembered for the platform or the next download.
     });
     qList.appendChild(b);
   };
   if (qList) {
     mkQ('best', bestLabel, 0, false, 0);
-    const cap = qualityCapFor(platform);
-    if (cap > 0) {
-      const near = quals.filter((q) => q.height <= cap).sort((a, b) => b.height - a.height)[0] || quals[0];
-      if (near) chosen = { formatId: near.formatId, label: near.height + 'p' };
-    }
     for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated, q.height);
     qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
   }
@@ -1017,13 +1001,8 @@ function mountPlaylist(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
-  // The playlist quality starts from this platform's remembered
-  // cap (v4.7); choosing here updates that memory.
-  const plQ = qs('[data-role="quality"]', wrap);
-  const plCap = qualityCapFor(platform);
-  if (plQ && plCap > 0 && [...plQ.options].some((o) => o.value === String(plCap))) {
-    plQ.value = String(plCap);
-  }
+  // The playlist quality is chosen here, for this playlist only
+  // (v4.10) - it starts from best and is not remembered.
   const list = qs('[data-role="entries"]', wrap);
   for (const e of info.entries || []) {
     const row = document.createElement('label');
@@ -1042,7 +1021,6 @@ function mountPlaylist(mount, info, sourceUrl) {
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
-    rememberQuality(platform, mh);
     let n = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
@@ -1285,9 +1263,6 @@ function openPlatform(p) {
   go('platform');
   renderPfAccount(p);
   qs('#pf-search-section').hidden = p.id !== 'youtube';
-  // Google Play has no account concept: downloads there are always
-  // anonymous, so the connection card is hidden on its page.
-  qs('#pf-account-card').hidden = p.id === 'play';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   // Page header (v4.2 design pass): the platform's bundled logo on a
   // light chip next to its name and note - no bare colour dot.
@@ -1299,21 +1274,6 @@ function openPlatform(p) {
     <div class="pf-title-text"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
     <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>`;
   qs('#pf-url').value = '';
-  // Per-platform quality (v4.7): the platform's remembered cap
-  // lives on its own page. Google Play serves one fixed file set,
-  // so it has no quality choice.
-  const pfq = qs('#pf-quality');
-  if (pfq) {
-    // The row wrapper carries the id (v4.9 repair: until now no
-    // element had it, so this line threw on every platform page -
-    // the quality row stayed visible on Google Play, the tail of
-    // openPlatform never ran, and the remembered cap was never
-    // restored into the select).
-    const qr = qs('#pf-quality-row');
-    if (qr) qr.hidden = p.id === 'play';
-    const cap = qualityCapFor(p.id);
-    pfq.value = cap > 0 ? String(cap) : '';
-  }
   qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
   qs('#pf-list').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
   qs('#pf-status').hidden = true;
@@ -1322,17 +1282,17 @@ function openPlatform(p) {
   qs('#pf-url').focus();
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
-/* Connection, two states only (v4.4, owner's order): the platform
- * page offers exactly «Normal» (no account, no session) and «With
- * my account» (the in-app login). Which route the traffic takes is
- * the app's own decision and is not shown as a choice; the card
- * carries one plain status line instead. The older technical
- * methods (browser session / cookies file) survive only inside a
- * collapsed Advanced block, so a stored v4.1-v4.3 setup keeps
- * working without polluting the primary flow. */
-function connUiState(p) {
-  return A.modeOf(cfg.platformAccounts, p.id) === 'off' ? 'normal' : 'account';
-}
+/* Platform login row (v4.10). Until v4.9 the platform page
+ * carried a whole connection card: a route badge, a state line, a
+ * Normal/Account mode switch, a details toggle and an Advanced
+ * block with browser/cookies-file methods. The owner called the
+ * platform pages and their settings "cluttered, confusing and
+ * weird" and the card is gone. What remains is the login row: on
+ * platforms with an in-app login it shows the sign-in state and
+ * one button, and that is all. Stored account entries (including
+ * a browser/file setup from older versions) keep resolving
+ * through accounts.js exactly as before - they are no longer
+ * edited here. */
 function renderPfAccount(p) {
   // A first visit with nothing stored defaults the entry to the
   // in-app login so the Login button is simply there; existing
@@ -1341,28 +1301,11 @@ function renderPfAccount(p) {
     cfg.platformAccounts[p.id] = { mode: 'weblogin', browser: 'chrome', cookiesFile: '' };
     K.settingSet('platformAccounts', cfg.platformAccounts);
   }
-  const entry = (cfg.platformAccounts && cfg.platformAccounts[p.id]) || {};
-  const state = connUiState(p);
-  qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.conn === state));
-  // The Advanced select mirrors the stored method; 'off' has no
-  // advanced method, so it shows the in-app login (the method that
-  // choosing «With my account» would activate).
-  const stored = A.modeOf(cfg.platformAccounts, p.id);
-  qs('#pf-account-mode').value = stored === 'off' ? 'weblogin' : stored;
-  qs('#pf-account-browser').value = entry.browser || 'chrome';
-  qs('#pf-cookies-path').textContent = entry.cookiesFile
-    ? entry.cookiesFile.split(/[\\/]/).pop()
-    : (T.accountFileNone || '');
-  qs('#pf-cookies-path').title = entry.cookiesFile || '';
   renderPfAccountRows();
   renderIgLogin();
-  renderConnCards();
 }
 function renderPfAccountRows() {
   const mode = A.modeOf(cfg.platformAccounts, curPlatform ? curPlatform.id : '');
-  const adv = qs('#pf-account-mode').value;
-  qs('#pf-account-browser-row').hidden = adv !== 'browser';
-  qs('#pf-account-file-row').hidden = adv !== 'file';
   const ig = qs('#pf-ig-login');
   if (ig) ig.hidden = !(curPlatform && curPlatform.id === 'instagram' && mode === 'weblogin');
   const wl = qs('#pf-wl-login');
@@ -1370,12 +1313,8 @@ function renderPfAccountRows() {
     wl.hidden = !(curPlatform && curPlatform.id !== 'instagram' && mode === 'weblogin');
     if (!wl.hidden) renderWlLogin();
   }
-  // v4.9: the connection details NEVER open on their own. The
-  // v4.8 auto-open (whenever a login block applied) dumped the
-  // mode switch, the login block and two note paragraphs onto
-  // every platform page - the owner's "still too cluttered"
-  // report. The details stay behind the toggle; the state line
-  // above it already says how the app is connected.
+  const row = qs('#pf-login-row');
+  if (row) row.hidden = !((ig && !ig.hidden) || (wl && !wl.hidden));
 }
 /** Live connection display (v4.5): every connection card - the
  * platform pages' and the site pages' alike - states plainly HOW
@@ -1387,51 +1326,21 @@ function renderPfAccountRows() {
  * a language switch. Painting hidden pages' elements too is
  * harmless and keeps them fresh. */
 function renderPfConnState() {
+  // Since v4.10 this paints only the SITE pages' connection card:
+  // the platform pages no longer carry one (their route is the
+  // app's business, visible on Home and here).
   const viaTunnel = !!net.usingTunnel;
   const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
   const lineText = viaTunnel ? (T.routeAether || '') : (T.routeOwn || '');
-  for (const id of ['#pf-route-badge', '#site-route-badge']) {
-    const b = qs(id);
-    if (b) { b.textContent = badgeText; b.classList.toggle('via-aether', viaTunnel); }
-  }
-  for (const id of ['#pf-conn-state', '#site-conn-state']) {
-    const el = qs(id);
-    if (el) el.textContent = lineText;
-  }
+  const b = qs('#site-route-badge');
+  if (b) { b.textContent = badgeText; b.classList.toggle('via-aether', viaTunnel); }
+  const el = qs('#site-conn-state');
+  if (el) el.textContent = lineText;
 }
-// v4.5 name: the painter now covers every connection card, not
-// only the platform one. (The old name stays as the definition
-// because earlier guards pin it.)
+// v4.5 name: the painter covers the remaining connection cards.
+// (The old name stays as the definition because earlier guards
+// pin it.)
 const renderConnCards = renderPfConnState;
-qsAll('#pf-conn-mode .seg-btn').forEach((b) => b.addEventListener('click', async () => {
-  if (!curPlatform) return;
-  const prev = (cfg.platformAccounts && cfg.platformAccounts[curPlatform.id]) || {};
-  if (b.dataset.conn === 'normal') {
-    cfg.platformAccounts[curPlatform.id] = { ...prev, mode: 'off' };
-  } else {
-    // «With my account»: the in-app login, unless an advanced
-    // method (browser / file) is already the stored one - that
-    // setup stays in force until changed inside Advanced.
-    const keep = ['browser', 'file'].includes(prev.mode) ? prev.mode : 'weblogin';
-    cfg.platformAccounts[curPlatform.id] = {
-      mode: keep, browser: prev.browser || 'chrome', cookiesFile: prev.cookiesFile || '',
-    };
-  }
-  await K.settingSet('platformAccounts', cfg.platformAccounts);
-  renderPfAccount(curPlatform);
-}));
-qs('#pf-conn-advanced-toggle').addEventListener('click', () => {
-  const box = qs('#pf-conn-advanced');
-  box.hidden = !box.hidden;
-});
-/* Connection details toggle (v4.8, auto-open removed in v4.9):
- * the platform page's connection card is a slim bar; everything
- * beyond the state line lives in #pf-conn-more, opened only by
- * this toggle. */
-qs('#pf-conn-toggle').addEventListener('click', () => {
-  const box = qs('#pf-conn-more');
-  box.hidden = !box.hidden;
-});
 /* ----------------------------------------- Instagram in-app login ----
  * The user logs in on Instagram's own page inside a dedicated app
  * window (main process, its own session); the app never sees the
@@ -1518,32 +1427,10 @@ if (K.onWlSession) {
     if (s.loggedIn) toast(T.webLoggedIn || '');
   });
 }
-async function savePfAccount() {
-  if (!curPlatform) return;
-  const prev = (cfg.platformAccounts && cfg.platformAccounts[curPlatform.id]) || {};
-  cfg.platformAccounts[curPlatform.id] = {
-    mode: qs('#pf-account-mode').value,
-    browser: qs('#pf-account-browser').value,
-    cookiesFile: prev.cookiesFile || '',
-  };
-  await K.settingSet('platformAccounts', cfg.platformAccounts);
-}
-qs('#pf-account-mode').addEventListener('change', async () => { await savePfAccount(); if (curPlatform) renderPfAccount(curPlatform); });
-qs('#pf-account-browser').addEventListener('change', savePfAccount);
-qs('#pf-cookies-pick').addEventListener('click', async () => {
-  const f = await K.pickCookiesFile();
-  if (f && curPlatform) {
-    cfg.platformAccounts[curPlatform.id] = {
-      ...(cfg.platformAccounts[curPlatform.id] || { mode: 'file', browser: 'chrome' }),
-      cookiesFile: f,
-    };
-    await K.settingSet('platformAccounts', cfg.platformAccounts);
-    renderPfAccount(curPlatform);
-  }
-});
-qs('#pf-quality').addEventListener('change', (e) => {
-  if (curPlatform) rememberQuality(curPlatform.id, Number(e.target.value) || 0);
-});
+/* (savePfAccount and the advanced account controls were removed
+ * with the platform connection card in v4.10. Stored account
+ * entries keep resolving through accounts.js exactly as before;
+ * they are just no longer edited on the platform page.) */
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
 qs('#pf-search').addEventListener('click', () => {
   // Search lives inside the YouTube page itself now (v4.1): the
@@ -1891,7 +1778,6 @@ async function enqueueBatch(urls) {
         enqueue({
           url, title: info.title, platform, thumb: info.thumb, kind: 'video',
           formatId: 'best', formatLabel: T.qualityBest,
-          maxHeight: qualityCapFor(platform),
           ...(info.directMap ? { directMap: info.directMap } : {}),
         });
         added++;
@@ -2443,7 +2329,6 @@ qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
 
 /* ------------------------------------------------------ settings ------ */
 async function loadSettingsIntoForm() {
-  qs('#s-clipwatch').checked = !!cfg.clipboardWatch;
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
   // App data location (v4.5): shown so the user can find and open
@@ -2467,10 +2352,8 @@ qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
 // per platform on its page and per download in the preview. A
 // stored defaultQuality from older versions is simply never
 // read again.
-qs('#s-clipwatch').addEventListener('change', async (e) => {
-  cfg.clipboardWatch = e.target.checked;
-  await K.settingSet('clipboardWatch', cfg.clipboardWatch);
-});
+/* (The clipboard link catcher toggle that lived here was removed
+ * with the feature in v4.10, at the owner's order.) */
 // v4.6: the IDM-style download settings that used to live here
 // (concurrency, speed limit, retry count, the start scheduler)
 // are gone from Settings - the values are core policy on cfg and
@@ -2514,11 +2397,7 @@ qs('#lang-select').addEventListener('change', async (e) => {
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); renderConnCards(); }
 });
 K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); });
-if (K.onClipboardLink) {
-  K.onClipboardLink((url) => {
-    toastAction(T.clipFound || '', T.fetchBtn || '', () => startFetch(url, 'detail', page));
-  });
-}
+
 
 /* ---------------------------------------------------------- versions -- */
 async function loadVersions() {
@@ -2539,10 +2418,6 @@ async function loadVersions() {
   RTL = !!lg.rtl;
   T = lg.strings || {};
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
-  const vClip = await K.settingGet('clipboardWatch').catch(() => null);
-  if (vClip !== null && vClip !== undefined) cfg.clipboardWatch = vClip;
-  const savedQuality = await K.settingGet('platformQuality').catch(() => null);
-  if (savedQuality && typeof savedQuality === 'object') cfg.platformQuality = savedQuality;
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   // v4.4: stored platformRoutes and the global subsMode / thumbMode /

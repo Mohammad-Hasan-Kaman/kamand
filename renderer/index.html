@@ -134,40 +134,24 @@
             <span class="platform-tag" id="pf-platform" hidden></span>
             <button class="btn btn-primary" id="pf-fetch" data-i18n="fetchBtn"></button>
           </div>
-          <!-- v4.8: quality lives in the same slim toolbar as the
-               page's other actions, not on its own row. -->
+          <!-- v4.10: no quality control lives on the platform page.
+               Quality is chosen per content, in that content's own
+               download preview - never per platform. -->
           <div class="pf-actions">
-            <label class="opt-field pf-quality-field" id="pf-quality-row"><span data-i18n="quality"></span>
-              <select id="pf-quality">
-                <option value="" data-i18n="qualityBest"></option>
-                <option value="2160">2160p</option><option value="1440">1440p</option>
-                <option value="1080">1080p</option><option value="720">720p</option>
-                <option value="480">480p</option><option value="360">360p</option>
-                <option value="240">240p</option><option value="144">144p</option>
-              </select>
-            </label>
             <span class="pf-actions-spacer"></span>
             <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
             <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
           </div>
-          <!-- The connection card is a slim bar - state and route
-               on one line; the mode switch, the login blocks and
-               the advanced account options live behind the details
-               toggle, which opens only when the user asks (the
-               v4.8 auto-open was removed in v4.9 as clutter). -->
-          <div class="card conn-card" id="pf-account-card">
-            <div class="conn-head">
-              <span class="card-h" data-i18n="connTitle"></span>
-              <span class="route-badge" id="pf-route-badge"></span>
-              <span class="pf-actions-spacer"></span>
-              <button class="btn btn-small" id="pf-conn-toggle" data-i18n="connDetails"></button>
-            </div>
-            <p class="note" id="pf-conn-state"></p>
-            <div id="pf-conn-more" hidden>
-            <div class="seg" id="pf-conn-mode">
-              <button class="seg-btn" data-conn="normal" data-i18n="connNormal"></button>
-              <button class="seg-btn" data-conn="account" data-i18n="connAccount"></button>
-            </div>
+          <!-- v4.10: the platform page's whole connection/account
+               card is gone (owner: the platform pages and their
+               settings were "cluttered, confusing and weird"). What
+               stays is ONE login row, shown only on platforms with
+               an in-app login: the sign-in state and one button.
+               How the app connects is the app's business (shown on
+               Home), and a stored browser/file account setup from
+               older versions keeps working silently - it is simply
+               no longer configured here. -->
+          <div id="pf-login-row" hidden>
             <div id="pf-ig-login" hidden>
               <p class="ig-login-state"><span id="pf-ig-state"></span></p>
               <div class="ig-login-actions">
@@ -185,29 +169,6 @@
               </div>
               <p class="note" id="pf-wl-challenge" data-i18n="webChallengeNote" hidden></p>
               <p class="note" data-i18n="webLoginNote"></p>
-            </div>
-            <button class="btn btn-small conn-adv-toggle" id="pf-conn-advanced-toggle" data-i18n="connAdvanced"></button>
-            <div id="pf-conn-advanced" hidden>
-              <label class="field"><span data-i18n="accountMode"></span>
-                <select id="pf-account-mode">
-                  <option value="weblogin" data-i18n="accountWebLogin"></option>
-                  <option value="browser" data-i18n="accountBrowserOpt"></option>
-                  <option value="file" data-i18n="accountFileOpt"></option>
-                </select>
-              </label>
-              <label class="field" id="pf-account-browser-row" hidden><span data-i18n="accountBrowserOpt"></span>
-                <select id="pf-account-browser">
-                  <option value="chrome">Chrome</option>
-                  <option value="edge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
-                </select>
-              </label>
-              <div class="field" id="pf-account-file-row" hidden><span data-i18n="accountFileAdv"></span>
-                <span class="dir-inline"><span class="dir-path" id="pf-cookies-path"></span>
-                <button class="btn btn-small" id="pf-cookies-pick" data-i18n="accountFilePick"></button></span>
-              </div>
-            </div>
             </div>
           </div>
           <div class="status-line" id="pf-status" hidden></div>
@@ -344,15 +305,6 @@
                 <div class="set-control set-control-path">
                   <span class="dir-path" id="s-data-path">…</span>
                   <button class="btn btn-small" id="s-data-open" data-i18n="openFolder"></button>
-                </div>
-              </div>
-              <div class="set-row">
-                <div class="set-text">
-                  <label for="s-clipwatch" data-i18n="clipWatch"></label>
-                  <p class="set-hint" data-i18n="clipWatchHint"></p>
-                </div>
-                <div class="set-control">
-                  <input type="checkbox" id="s-clipwatch" class="switch" />
                 </div>
               </div>
             </div>

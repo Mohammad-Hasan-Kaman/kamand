@@ -113,14 +113,15 @@ test('v42 item5: personalization shipped in v4.2, REMOVED in v4.5 at the owner o
 });
 
 /* ---------------------------------------------------------- item 6 ------ */
-test('v42 item6: no global connection UI remains; the platform card shows the live route', () => {
+test('v42 item6: no global connection UI remains; the live route shows on site pages only', () => {
   assert.doesNotMatch(indexHtml, /id="net-chip"/, 'topbar connection chip removed');
   assert.doesNotMatch(indexHtml, /id="s-tunnelmode"/, 'global tunnel setting removed');
   assert.doesNotMatch(appJs, /refreshDiagnostics|renderNetChip/, 'removed renderers stay removed');
-  // v4.4 supersedes the state line's form: the merged connection
-  // card carries ONE plain line (#pf-conn-state, renderPfConnState)
-  // and no policy-derived route text at all.
-  assert.match(indexHtml, /id="pf-conn-state"/, 'platform connection card has the plain state line');
+  // v4.10 supersedes the platform connection card entirely: the
+  // platform page carries no route state at all. The SITE pages
+  // keep their card and its plain line (renderPfConnState).
+  assert.doesNotMatch(indexHtml, /id="pf-conn-state"/, 'platform page has no connection card anymore');
+  assert.match(indexHtml, /id="site-conn-state"/, 'site pages keep the plain state line');
   assert.match(appJs, /function renderPfConnState\(/, 'state line derives from the live tunnel status only');
 });
 
@@ -131,8 +132,10 @@ test('v42 item8: google play has a provider, a route default and a strip tile', 
   const R = require('../src/routes');
   assert.equal(R.policyOf({}, 'play'), 'auto');
   assert.match(appJs, /play: 'googleplay'/, 'the strip maps play to the bundled googleplay logo');
-  assert.match(indexHtml, /id="pf-account-card"/, 'the account card is hideable (play has none)');
-  assert.match(appJs, /pf-account-card'\)\.hidden = p\.id === 'play'/, 'play page hides the account card');
+  // v4.10: no account card exists at all; Play simply never shows
+  // the login row (it is not a weblogin platform).
+  assert.doesNotMatch(indexHtml, /id="pf-account-card"/, 'the account card is gone entirely');
+  assert.match(indexHtml, /id="pf-login-row"/, 'the platform page carries only the login row');
 });
 
 /* ---------------------------------------------------------- item 9 ------ */
@@ -144,7 +147,10 @@ test('v42 item9: the in-app login is wired end to end', () => {
   assert.match(main, /sessionFromCookies/, 'main builds the session from the partition cookies');
   assert.match(main, /igWebSession/, 'the stored web session feeds igSession');
   assert.match(preload, /igLogin/, 'preload exposes the login controls');
-  assert.match(indexHtml, /<option value="weblogin" data-i18n="accountWebLogin">/, 'the weblogin method is a static option of the advanced select (v4.4)');
+  // v4.10: the advanced select that offered the weblogin method is
+  // gone with the connection card; the in-app login is simply the
+  // default on restricted platforms, configured nowhere.
+  assert.doesNotMatch(indexHtml, /id="pf-account-mode"/, 'no account method select remains');
   assert.match(appJs, /mode: 'weblogin'/, 'a first visit to a restricted platform defaults to the in-app login');
   assert.match(indexHtml, /id="pf-ig-login"/, 'the login block is on the platform page');
 });

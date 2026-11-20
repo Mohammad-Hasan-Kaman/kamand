@@ -123,3 +123,18 @@ test('F5: titles inherit app direction, error is a block, status leads', () => {
   assert.doesNotMatch(css, /\.bidi \{[^}]*unicode-bidi/,
     '.bidi must not flip a line to its content direction (owner: anchor follows the app language)');
 });
+
+/* F6 (v4.10): the page title («دانلودها» on the Downloads page)
+ * was clipped the same way the field text was - stock Vazirmatn
+ * ink falls below the line box and .page-title hides overflow.
+ * Headings ride the metric-patched Field face with a roomier
+ * line box, like the fields. */
+test('F6: headings use the metric-patched font and a roomier line box', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+  assert.match(css, /\.page-title \{[^}]*"Vazirmatn Field"/,
+    'the topbar page title must use the metric-patched face');
+  assert.match(css, /\.page-title \{[^}]*line-height: 1\.5/,
+    'the topbar page title needs the roomier line box');
+  assert.match(css, /\.page-h \{[^}]*"Vazirmatn Field"/,
+    'in-page headings must use the metric-patched face');
+});

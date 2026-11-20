@@ -930,17 +930,25 @@ class YtdlpService extends EventEmitter {
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
     send({ type: 'start' });
 
-    // Page-scan files ride the scan session itself (v4.9). The
-    // scan rendered the page in a real browser window: that
-    // session carries the site's sign-in AND the clearance cookie
-    // of any JavaScript anti-bot shield. The plain downloaders
-    // below have neither - on the academy site every scanned file
+    // Site files ride the app's web session first (v4.10; scan
+    // picks since v4.9). The session is a real browser context: it
+    // carries the site's sign-in AND the clearance cookie of any
+    // JavaScript anti-bot shield. The plain downloaders below have
+    // neither - on the academy site every scanned file
     // "downloaded" as the shield's HTML challenge page while the
-    // queue reported success. Through the session the same URL
-    // answers with the real file. The job's route argument is
-    // ignored here on purpose: the session already travels the
-    // road the successful scan used.
-    if (job.fromScan && this._fetchViaSession) {
+    // queue reported success, and plain links to protected files
+    // failed outright. Through the session the same URL answers
+    // with the real file. Jobs carrying API headers (token flows
+    // that are not browser requests at all) skip the session and
+    // keep their engines below. A NETWORK failure in the session
+    // (a stalled tunnel route, a dropped connection) falls back
+    // to those engines instead of failing the job: the other road
+    // may still reach the file. An HTML answer stays terminal -
+    // the site answered in the signed-in context with a page, and
+    // the cold engines would only get the same page.
+    const useSession = !!this._fetchViaSession && !job.headers
+      && (job.fromScan || job.viaSession);
+    if (useSession) {
       const dest = path.join(outDir, name);
       const part = dest + '.part';
       const controller = new AbortController();
@@ -969,9 +977,11 @@ class YtdlpService extends EventEmitter {
           this._jobs.delete(id);
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
           // A cancel already emitted its own event - stay silent.
-          if (!controller.signal.aborted) {
-            send({ type: 'error', message: String((e && e.message) || e || 'download failed').slice(0, 240) });
-          }
+          if (controller.signal.aborted) return;
+          // A network-level failure gets one more chance on the
+          // plain engines below: the other route may reach it.
+          send({ type: 'log', message: `web session download failed (${String((e && e.message) || e || 'download failed').slice(0, 160)}); trying the plain downloaders` });
+          legacyDownload();
           return;
         }
         this._jobs.delete(id);
@@ -984,9 +994,9 @@ class YtdlpService extends EventEmitter {
           send({ type: 'error', message: verdict.message });
         }
       })();
-      return id;
     }
 
+    const legacyDownload = () => {
     // SOCKS route (the app tunnel): neither aria2c (HTTP proxies
     // only) nor the Node https fallback (no proxy support) can
     // carry a SOCKS route - until v4.3 both silently went DIRECT,
@@ -1059,7 +1069,7 @@ class YtdlpService extends EventEmitter {
           send({ type: 'error', message: verdict.message });
         }
       });
-      return id;
+      return;
     }
 
     const aria = this.aria2Path();
@@ -1115,7 +1125,7 @@ class YtdlpService extends EventEmitter {
           send({ type: 'error', message: verdict.message });
         }
       });
-      return id;
+      return;
     }
 
     // Node https fallback: follow redirects, stream to a .part file,
@@ -1192,6 +1202,8 @@ class YtdlpService extends EventEmitter {
       req.setTimeout(30000, () => { req.destroy(new Error('request timed out')); });
     };
     get(job.url, 0);
+    };
+    if (!useSession) legacyDownload();
     return id;
   }
 

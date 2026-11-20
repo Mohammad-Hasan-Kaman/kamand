@@ -26,11 +26,15 @@ for (const l of i18n.langs) DICTS[l] = i18n.getI18n(l);
 const media = require('../src/media');
 
 /* ------------------------------------------------------------- 1 ------ */
-test('v44 conn: the two-state segmented control is the platform connection UI', () => {
-  assert.match(indexHtml, /id="pf-conn-mode"/);
-  assert.match(indexHtml, /data-conn="normal"/);
-  assert.match(indexHtml, /data-conn="account"/);
-  assert.match(appJs, /function connUiState\(/);
+test('v44 conn: the platform page has NO connection UI anymore (v4.10)', () => {
+  // v4.4 gave the platform page a two-state connection switch;
+  // v4.10 removed the whole card at the owner's order. The login
+  // row is all that remains; the strings stay in the dictionaries
+  // (the site pages' card still uses them).
+  assert.doesNotMatch(indexHtml, /id="pf-conn-mode"/);
+  assert.doesNotMatch(indexHtml, /data-conn="normal"/);
+  assert.doesNotMatch(appJs, /function connUiState\(/);
+  assert.match(indexHtml, /id="pf-login-row"/, 'only the login row remains');
   for (const lg of Object.keys(DICTS)) {
     for (const k of ['connTitle', 'connNormal', 'connAccount', 'connAdvanced', 'connSecure', 'connDirect']) {
       assert.ok(DICTS[lg][k], `${k} present in ${lg}`);
@@ -44,12 +48,13 @@ test('v44 conn: no route choice or VPN notice remains in the UI', () => {
   assert.match(appJs, /R\.ROUTE_DEFAULTS\[id\] \|\| 'auto'/, 'routing resolves from built-in defaults');
 });
 
-test('v44 conn: technical account methods live only in the collapsed advanced block', () => {
-  assert.match(indexHtml, /id="pf-conn-advanced" hidden/);
-  assert.match(indexHtml, /id="pf-conn-advanced-toggle"/);
-  const advAt = indexHtml.indexOf('id="pf-conn-advanced"');
-  const modeAt = indexHtml.indexOf('id="pf-account-mode"');
-  assert.ok(modeAt > advAt, 'the method select sits inside the advanced block');
+test('v44 conn: technical account methods are not configured anywhere in the UI (v4.10)', () => {
+  // The collapsed advanced block is gone with the card. Stored
+  // browser/file entries still resolve in accounts.js; the UI
+  // simply offers no editor for them anymore.
+  assert.doesNotMatch(indexHtml, /id="pf-conn-advanced"/);
+  assert.doesNotMatch(indexHtml, /id="pf-account-mode"/);
+  assert.doesNotMatch(appJs, /function savePfAccount|#pf-account-mode'\)\.addEventListener/, 'no account editor wiring remains');
 });
 
 /* ------------------------------------------------------------- 2 ------ */
