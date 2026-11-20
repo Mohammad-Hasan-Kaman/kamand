@@ -601,6 +601,8 @@ fieldset.card legend {
 .scan-login-other { margin-top: 10px; display: flex; gap: 8px; }
 .scan-login-other[hidden] { display: none; }
 .scan-login-other .url-input { flex: 1; }
+.scan-login-auto { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
+.scan-login-auto[hidden] { display: none; }
 .scan-cancel-row { margin-top: 10px; display: flex; align-items: center; gap: 12px; }
 .scan-cancel-row[hidden] { display: none; }
 .scan-elapsed { opacity: .72; font-size: 13px; }

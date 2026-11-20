@@ -2046,8 +2046,29 @@ qs('#scan-go').addEventListener('click', runScan);
  * settings store) and the next scan's login button opens the
  * sign-in host directly, no detour through the dead-end form. */
 let scanLoginHosts = {};
+/* Remembered sign-in pairs (v5.0.1): the settings store's
+ * scanLoginCreds map, keyed by the host whose form takes the
+ * account. The renderer only ever sees the encrypted shape
+ * ({ u, p }) and only needs the keys: a key's presence is
+ * what paints the "signs in by itself" note, and forgetting
+ * is a delete here - the main process owns the cryptography
+ * and does the filling in the login window. */
+let scanLoginCreds = {};
 function scanHostOf(url) {
   try { return new URL(String(url || '')).hostname; } catch (_) { return ''; }
+}
+/* The host a scan of this address would sign in on: the
+ * learned pairing when there is one, the scanned host itself
+ * otherwise. The saved-pair note keys off it. */
+function scanSignInHostFor(targetUrl) {
+  const scanned = scanHostOf(targetUrl);
+  return scanLoginHosts[scanned] || scanned;
+}
+/* Show the saved-account note (with its forget button)
+ * exactly when a pair is on file for that sign-in host. */
+function updateScanLoginAutoNote() {
+  const host = scanSignInHostFor(qs('#scan-url').value.trim());
+  qs('#scan-login-auto').hidden = !(host && scanLoginCreds[host]);
 }
 async function runScanLogin(openUrl, targetUrl) {
   const btns = [qs('#scan-login-btn'), qs('#scan-login-other-go')];
@@ -2064,6 +2085,10 @@ async function runScanLogin(openUrl, targetUrl) {
         try { await K.settingSet('scanLoginHosts', scanLoginHosts); } catch (_) { /* learned again next time */ }
       }
     }
+    // The main process may have filed a fresh pair on this
+    // sign-in; pick it up so the next offer can say so.
+    const savedCreds = await K.settingGet('scanLoginCreds').catch(() => null);
+    if (savedCreds && typeof savedCreds === 'object') scanLoginCreds = savedCreds;
     if (!res || res.loggedIn) runScan();
   } catch (_) { /* window gone */ }
   btns.forEach((b) => { b.disabled = false; });
@@ -2090,6 +2115,18 @@ async function submitScanLoginOther() {
 }
 qs('#scan-login-other-go').addEventListener('click', submitScanLoginOther);
 qs('#scan-login-other-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitScanLoginOther(); });
+/* Forgetting a saved pair: the entry for the host this scan
+ * would sign in on goes away, and with it the note - the next
+ * sign-in there is typed by hand again (and re-remembered
+ * when it completes). */
+qs('#scan-login-forget').addEventListener('click', async () => {
+  const host = scanSignInHostFor(qs('#scan-url').value.trim());
+  if (host && scanLoginCreds[host]) {
+    delete scanLoginCreds[host];
+    try { await K.settingSet('scanLoginCreds', scanLoginCreds); } catch (_) { /* the note hides regardless */ }
+  }
+  qs('#scan-login-auto').hidden = true;
+});
 qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
 
 /* Scan run state (v5.0): one scan at a time. While a scan runs,
@@ -2146,6 +2183,7 @@ async function runScan() {
   mount.innerHTML = '';
   qs('#scan-login-row').hidden = true;
   qs('#scan-login-other').hidden = true;
+  qs('#scan-login-auto').hidden = true;
   if (!/^https?:\/\//i.test(url)) {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
     return;
@@ -2167,6 +2205,7 @@ async function runScan() {
       // the scan runs again on the now-logged-in session.
       status.hidden = false; status.className = 'status-line'; status.textContent = T.scanLoginNeeded;
       qs('#scan-login-row').hidden = false;
+      updateScanLoginAutoNote();
       return;
     }
     if (!items.length) {
@@ -2525,6 +2564,8 @@ async function loadVersions() {
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
   if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
+  const savedScanCreds = await K.settingGet('scanLoginCreds').catch(() => null);
+  if (savedScanCreds && typeof savedScanCreds === 'object') scanLoginCreds = savedScanCreds;
   // v4.4: stored platformRoutes and the global subsMode / thumbMode /
   // defaultSubLang settings are no longer read. Routing is the app's
   // own decision (src/routes.js defaults) and subtitle/thumbnail

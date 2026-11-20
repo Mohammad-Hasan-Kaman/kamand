@@ -354,6 +354,145 @@ test('loginVerdict: cross-host sign-in counts only back on the scanned host', ()
     'an unknown target host disables the gate - the same-host rule governs');
 });
 
+test('loginVerdict: a displayed human-verification challenge never counts', () => {
+  const settled = { currentHost: 'site.example.com', targetHost: 'site.example.com', formHost: 'site.example.com', hasPassword: false, isLoginPath: false, isTransfer: false };
+  assert.equal(P.loginVerdict({ ...settled, isChallenge: true }), false,
+    'mid-verification is not a sign-in, however settled the page around the widget looks');
+  assert.equal(P.loginVerdict({ ...settled, isChallenge: false }), true,
+    'the same page counts once no challenge is displayed');
+});
+
+/* v5.0.1 remembered sign-ins: the watch reads the form the
+ * user is typing into (probeSignInForm, run here against a
+ * fake document - the function is self-contained and touches
+ * only the global document), folds the readings into a pair
+ * (updateCredBuffer), and on later scans fills + submits from
+ * the saved pair (buildAutoFillScript / buildAutoSubmitScript)
+ * under shouldAutoSubmit's one-shot, challenge-aware rule. */
+function fakeEl(props) {
+  return Object.assign({
+    offsetParent: {}, value: '', type: 'text', name: '', id: '', textContent: '',
+    form: null, getClientRects: () => [1],
+  }, props);
+}
+function fakeForm(inputs) {
+  return { querySelectorAll: (sel) => (sel === 'input' ? inputs : []) };
+}
+function fakeDocument(map) {
+  return {
+    querySelectorAll(sel) {
+      if (sel.includes('recaptcha')) return map.widgets || [];
+      if (sel === 'label, div, span, p') return map.texts || [];
+      if (sel.includes('password')) return map.passes || [];
+      return map.fallback || [];
+    },
+  };
+}
+function probeWith(map) {
+  global.document = fakeDocument(map);
+  try { return P.probeSignInForm(); } finally { delete global.document; }
+}
+
+test('probeSignInForm: an empty page reads as no form, no challenge', () => {
+  assert.deepEqual(probeWith({}), { user: '', pass: '', hasChallenge: false });
+});
+
+test('probeSignInForm: the pair is read out of the password field\'s own form', () => {
+  const user = fakeEl({ type: 'text', value: 'mohammad' });
+  const pass = fakeEl({ type: 'password', value: 's3cret' });
+  pass.form = fakeForm([user, pass]);
+  assert.deepEqual(probeWith({ passes: [pass] }),
+    { user: 'mohammad', pass: 's3cret', hasChallenge: false });
+});
+
+test('probeSignInForm: the last non-empty candidate before the password is the account', () => {
+  const first = fakeEl({ type: 'text', value: 'first' });
+  const blank = fakeEl({ type: 'email', value: '' });
+  const pass = fakeEl({ type: 'password', value: 'pw' });
+  pass.form = fakeForm([first, blank, pass]);
+  assert.equal(probeWith({ passes: [pass] }).user, 'first',
+    'a later empty field does not shadow the typed account');
+  const a = fakeEl({ type: 'text', value: '' });
+  const b = fakeEl({ type: 'text', value: 'second' });
+  const pass2 = fakeEl({ type: 'password', value: 'pw' });
+  pass2.form = fakeForm([a, b, pass2]);
+  assert.equal(probeWith({ passes: [pass2] }).user, 'second');
+});
+
+test('probeSignInForm: without a form, an account-named input is the fallback', () => {
+  const pass = fakeEl({ type: 'password', value: 'pw' });
+  const search = fakeEl({ type: 'text', name: 'q', value: 'noise' });
+  const login = fakeEl({ type: 'text', name: 'login', value: 'u3' });
+  assert.equal(probeWith({ passes: [pass], fallback: [search, login] }).user, 'u3',
+    'the search box is skipped; the login-named field wins');
+});
+
+test('probeSignInForm: a visible verification widget or label reads as a challenge', () => {
+  const pass = fakeEl({ type: 'password', value: '' });
+  assert.equal(probeWith({ passes: [pass], widgets: [fakeEl({})] }).hasChallenge, true,
+    'a visible recaptcha/hcaptcha/turnstile-shaped widget');
+  assert.equal(probeWith({ passes: [pass], widgets: [fakeEl({ offsetParent: null, getClientRects: () => [] })] }).hasChallenge, false,
+    'a hidden widget shell is not a displayed challenge');
+  assert.equal(probeWith({ passes: [pass], texts: [fakeEl({ textContent: "I'm not a robot" })] }).hasChallenge, true,
+    'the robot label alone is enough');
+  assert.equal(probeWith({ passes: [pass], texts: [fakeEl({ textContent: 'Welcome back' })] }).hasChallenge, false,
+    'ordinary page text is not a challenge');
+});
+
+test('updateCredBuffer: the last non-empty reading of each field wins', () => {
+  assert.deepEqual(P.updateCredBuffer(null, null), { user: '', pass: '' });
+  assert.deepEqual(P.updateCredBuffer({ user: '', pass: '' }, { user: 'u', pass: 'p' }),
+    { user: 'u', pass: 'p' }, 'a typed pair is captured whole');
+  assert.deepEqual(P.updateCredBuffer({ user: 'u', pass: 'p' }, { user: '', pass: '' }),
+    { user: 'u', pass: 'p' }, 'an empty poll erases nothing');
+  assert.deepEqual(P.updateCredBuffer({ user: 'u', pass: 'p' }, { user: 'u2', pass: '' }),
+    { user: 'u2', pass: 'p' }, 'a typed correction replaces its own field only');
+  assert.deepEqual(P.updateCredBuffer({ user: 'u', pass: 'p' }, { user: 42, pass: null }),
+    { user: 'u', pass: 'p' }, 'non-string readings count as empty');
+  const before = { user: 'u', pass: 'p' };
+  P.updateCredBuffer(before, { user: 'x', pass: 'y' });
+  assert.deepEqual(before, { user: 'u', pass: 'p' }, 'the buffer input is never mutated');
+});
+
+test('buildAutoFillScript: values ride as JSON literals, however hostile', () => {
+  const user = 'a"b\\c';
+  const pass = 'p\'äss"wörd\\';
+  const fillOnly = P.buildAutoFillScript(user, pass, false);
+  assert.ok(fillOnly.includes(JSON.stringify(user)), 'the username is embedded as a JSON string literal');
+  assert.ok(fillOnly.includes(JSON.stringify(pass)), 'the password is embedded as a JSON string literal');
+  assert.doesNotThrow(() => new Function(fillOnly), 'the built script parses');
+  assert.ok(fillOnly.includes('HTMLInputElement'), 'values are set through the native setter path');
+  assert.ok(fillOnly.includes('getOwnPropertyDescriptor'), 'the native value descriptor is what gets called');
+  assert.ok(fillOnly.includes("dispatchEvent(new Event('input'"), 'framework forms see an input event');
+  assert.ok(!fillOnly.includes('requestSubmit'), 'a fill-only script never submits');
+  const fillSubmit = P.buildAutoFillScript(user, pass, true);
+  assert.ok(fillSubmit.includes('requestSubmit'), 'with submit set, requestSubmit is the first resort');
+  assert.ok(fillSubmit.includes('form.submit()'), 'with submit set, the bare submit is the last resort');
+  assert.doesNotThrow(() => new Function(fillSubmit), 'the submitting variant parses too');
+});
+
+test('buildAutoSubmitScript: the deferred submit prefers requestSubmit', () => {
+  const src = P.buildAutoSubmitScript();
+  assert.ok(src.includes('requestSubmit'), 'requestSubmit first');
+  assert.ok(src.includes('form.submit()'), 'bare submit last');
+  assert.doesNotThrow(() => new Function(src), 'the built script parses');
+});
+
+test('shouldAutoSubmit: once, with a form, with creds, and never against a challenge', () => {
+  const ok = { hasPassword: true, hasChallenge: false, attempted: false, hasCreds: true };
+  assert.equal(P.shouldAutoSubmit(ok), true, 'the plain saved-pair case submits');
+  assert.equal(P.shouldAutoSubmit({ ...ok, hasChallenge: true }), false,
+    'a displayed challenge holds the submit for the user to clear');
+  assert.equal(P.shouldAutoSubmit({ ...ok, attempted: true }), false,
+    'one submit per window - a reappearing form is never looped');
+  assert.equal(P.shouldAutoSubmit({ ...ok, hasCreds: false }), false,
+    'nothing saved means nothing to submit');
+  assert.equal(P.shouldAutoSubmit({ ...ok, hasPassword: false }), false,
+    'no form on screen, no submit');
+  assert.equal(P.shouldAutoSubmit({}), false);
+  assert.equal(P.shouldAutoSubmit(), false);
+});
+
 /* v5.0.1 leaf gate: the follow expansion serves listing pages.
  * A scan that lands on an activity page itself must not follow
  * that page's sibling-activity links (the jump-to menu) into

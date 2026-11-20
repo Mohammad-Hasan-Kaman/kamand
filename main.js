@@ -4,7 +4,7 @@
  * Electron app: window + IPC wiring between renderer and the
  * tunnel (Aether) and yt-dlp services.
  */
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, session, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -1672,6 +1672,37 @@ const LOGIN_WATCH_GRACE_MS = 10000;
 const LOGIN_WATCH_POLL_MS = 2000;
 const LOGIN_WATCH_PROBE_MS = 3000;
 
+/* Remembered scan sign-ins (v5.0.1, the owner's order): the
+ * learned route alone still left him typing the account on
+ * every scan, so a completed sign-in also files the pair the
+ * form showed, keyed by the form's host in the settings store
+ * as scanLoginCreds: { [host]: { u, p } }. The password is
+ * encrypted with the OS-backed safeStorage and stored as
+ * base64 ciphertext - when encryption is unavailable nothing
+ * is remembered at all, and a plaintext password is never
+ * written to disk or to any log. */
+function scanCredsAll() {
+  const c = state.get('scanLoginCreds', null);
+  return c && typeof c === 'object' ? c : {};
+}
+function saveScanCreds(host, user, pass) {
+  if (!host || !user || !pass) return;
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) return;
+  try {
+    const all = scanCredsAll();
+    all[host] = { u: String(user), p: safeStorage.encryptString(String(pass)).toString('base64') };
+    state.set('scanLoginCreds', all);
+  } catch (_) { /* a failed save only costs a retype next time */ }
+}
+function loadScanCreds(host) {
+  const entry = host ? scanCredsAll()[host] : null;
+  if (!entry || !entry.u || !entry.p) return null;
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) return null;
+  try {
+    return { user: String(entry.u), pass: safeStorage.decryptString(Buffer.from(String(entry.p), 'base64')) };
+  } catch (_) { return null; }
+}
+
 /**
  * Watch the scan login window for a completed sign-in and close
  * it once the user is in (v5.0.1). The rescan only ever ran when
@@ -1709,9 +1740,24 @@ const LOGIN_WATCH_PROBE_MS = 3000;
  * form sat on the target host itself, the gate is off and the
  * historical rule above decides alone.
  *
+ * Remembered sign-ins (v5.0.1): every probe also reads the
+ * pair the form currently shows (pagescan.probeSignInForm),
+ * folded into a buffer the handler files away when the
+ * sign-in completes. And when the form's host HAS a saved
+ * pair, the watch completes the sign-in itself: the form is
+ * filled once per window and submitted - in the same script
+ * when nothing blocks it, or by a later poll's script once
+ * the blocker clears. The one blocker is a human-verification
+ * challenge: while one is displayed the form may be filled
+ * but NEVER submitted, and no page counts as signed in - the
+ * challenge is the user's step alone. Once it is gone and
+ * the form is still up, the deferred submit fires and the
+ * app finishes the sign-in by itself.
+ *
  * Returns the live state the handler reports at close:
- * { formHost, verdict } - verdict is "a probe counted the user
- * signed in since the form was last on screen".
+ * { formHost, verdict, creds } - verdict is "a probe counted
+ * the user signed in since the form was last on screen", and
+ * creds is the pair the form showed, for the handler to file.
  */
 function watchScanLogin(win, targetUrl) {
   slog('watch: start');
@@ -1720,6 +1766,18 @@ function watchScanLogin(win, targetUrl) {
   let stopped = false;
   let timer = null;
   const state = { formHost: null, verdict: false };
+  // The pair the form shows, folded poll by poll; the handler
+  // files it under the form host when the sign-in completes.
+  const credBox = { user: '', pass: '' };
+  state.creds = credBox;
+  // Auto sign-in bookkeeping: one fill and one submit per
+  // window (a reappearing form is the user's to drive - a
+  // manual success then overwrites the saved pair), and the
+  // challenge sightings the dev trace names as they come and
+  // go.
+  let fillAttempted = false;
+  let submitAttempted = false;
+  let challengeSeen = false;
   let targetHost = '';
   try { targetHost = new URL(String(targetUrl || '')).hostname; } catch (_) { /* no target: the arrival gate stays off */ }
   const stop = () => {
@@ -1732,9 +1790,66 @@ function watchScanLogin(win, targetUrl) {
   // test. isTransferPage travels into the page as source - it is
   // self-contained (see src/pagescan.js), so the probe can run
   // it against the live document, like the scan render does.
-  const probeExpr = '({ transfer: (' + pagescan.isTransferPage.toString()
+  // probeSignInForm rides the same way and adds the form read:
+  // the pair the form shows and whether a human-verification
+  // challenge is displayed alongside it.
+  const probeExpr = 'Object.assign({ transfer: (' + pagescan.isTransferPage.toString()
     + ')(document.documentElement ? document.documentElement.outerHTML : ""),'
-    + ' hasPassword: !!document.querySelector("input[type=\\"password\\"]") })';
+    + ' hasPassword: !!document.querySelector("input[type=\\"password\\"]") },'
+    + ' (' + pagescan.probeSignInForm.toString() + ')())';
+  const runPageScript = (src) => {
+    if (stopped || win.isDestroyed()) return;
+    try {
+      raceTimeout(win.webContents.executeJavaScript(src, true), LOGIN_WATCH_PROBE_MS, null);
+    } catch (_) { /* the page may have navigated away mid-fill */ }
+  };
+  /* A poll that found the sign-in form: fold the pair it shows
+   * into the buffer, trace the challenge as it comes and goes,
+   * and - when this host has a saved pair - complete the
+   * sign-in by itself. Only the form host's own form is ever
+   * captured or filled: a second site's form later in the same
+   * window is that site's business. The fill runs once; the
+   * submit rides the fill script when no challenge is shown,
+   * and otherwise waits for the poll that finds the challenge
+   * gone - shouldAutoSubmit is the one rule for both. */
+  const noteSignInForm = (probe, currentHost) => {
+    if (state.formHost && currentHost !== state.formHost) return;
+    const folded = pagescan.updateCredBuffer(credBox, probe);
+    credBox.user = folded.user;
+    credBox.pass = folded.pass;
+    if (probe.hasChallenge && !challengeSeen) {
+      challengeSeen = true;
+      slog('watch: challenge present host=' + currentHost);
+    } else if (!probe.hasChallenge && challengeSeen) {
+      challengeSeen = false;
+      slog('watch: challenge cleared');
+    }
+    if (fillAttempted && submitAttempted) return;
+    const saved = loadScanCreds(state.formHost || currentHost);
+    if (!saved) return;
+    if (!fillAttempted) {
+      fillAttempted = true;
+      const submitNow = pagescan.shouldAutoSubmit({
+        hasPassword: true, hasChallenge: !!probe.hasChallenge,
+        attempted: submitAttempted, hasCreds: true,
+      });
+      if (submitNow) submitAttempted = true;
+      slog('watch: autofill attempted host=' + currentHost);
+      runPageScript(pagescan.buildAutoFillScript(saved.user, saved.pass, submitNow));
+      return;
+    }
+    // Filled on an earlier poll, with a challenge holding the
+    // submit back: the form is still here and the challenge is
+    // gone - finish the sign-in the user started.
+    if (pagescan.shouldAutoSubmit({
+      hasPassword: true, hasChallenge: !!probe.hasChallenge,
+      attempted: submitAttempted, hasCreds: true,
+    })) {
+      submitAttempted = true;
+      slog('watch: autosubmit after challenge host=' + currentHost);
+      runPageScript(pagescan.buildAutoSubmitScript());
+    }
+  };
   const check = async () => {
     if (stopped || win.isDestroyed()) { stop(); return; }
     let path = '';
@@ -1756,6 +1871,7 @@ function watchScanLogin(win, targetUrl) {
       + ' formHost=' + state.formHost
       + ' transfer=' + (probe && probe.transfer)
       + ' hasPassword=' + (probe && probe.hasPassword)
+      + ' challenge=' + (probe && probe.hasChallenge)
       + ' sawPassword=' + sawPassword
       + ' streak=' + streak
       + ' isLoading=' + win.webContents.isLoading());
@@ -1764,6 +1880,7 @@ function watchScanLogin(win, targetUrl) {
     // account lives; a later form (the scanned site's own,
     // after a handoff that did not take) does not rewrite it.
     if (probe.hasPassword && !state.formHost) state.formHost = currentHost;
+    if (probe.hasPassword) noteSignInForm(probe, currentHost);
     if (probe.hasPassword) { sawPassword = true; state.verdict = false; streak = 0; return; }
     // No form on screen: until one has been seen, this page -
     // a transfer shell, a landing redirect - proves nothing,
@@ -1777,6 +1894,7 @@ function watchScanLogin(win, targetUrl) {
       hasPassword: probe.hasPassword,
       isLoginPath: /\/login|\/signin|\/auth\b/i.test(path),
       isTransfer: !!probe.transfer,
+      isChallenge: !!probe.hasChallenge,
     })) { streak = 0; return; }
     streak += 1;
     state.verdict = true;
@@ -1855,6 +1973,12 @@ ipcMain.handle('page:scan-login', async (_e, payload) => {
       slog('window closed');
       if (scanLoginWin === win) scanLoginWin = null;
       const loggedIn = watch.verdict || !watch.formHost;
+      // A completed sign-in files the pair the form showed
+      // (v5.0.1), so the next scan of this page signs in by
+      // itself; a re-login with fresh values overwrites the
+      // old pair the same way. saveScanCreds itself refuses
+      // when OS-backed encryption is unavailable.
+      if (loggedIn) saveScanCreds(watch.formHost, watch.creds && watch.creds.user, watch.creds && watch.creds.pass);
       slog('scan-login promise resolved loggedIn=' + loggedIn + ' formHost=' + watch.formHost);
       resolve({ loggedIn, formHost: watch.formHost });
     });

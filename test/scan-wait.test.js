@@ -183,3 +183,75 @@ test('v501 scan-login diagnostics: the login window lifecycle is traced under th
   assert.match(mainJs, /watcher closing window/,
     'a watcher-initiated close is traced as such, apart from any other close');
 });
+
+test('v501 remembered sign-ins: the pair is stored encrypted, keyed by the form host', () => {
+  assert.match(mainJs, /session, safeStorage \} = require\('electron'\)/,
+    'the main process takes safeStorage from electron');
+  assert.match(mainJs, /state\.get\('scanLoginCreds', null\)/,
+    'the saved pairs live in the settings store under scanLoginCreds');
+  assert.match(mainJs, /safeStorage\.encryptString\(String\(pass\)\)\.toString\('base64'\)/,
+    'the password is stored as safeStorage ciphertext, base64-wrapped');
+  assert.match(mainJs, /state\.set\('scanLoginCreds', all\)/,
+    'the updated map is written back to the store');
+  assert.match(mainJs, /safeStorage\.decryptString\(Buffer\.from\(String\(entry\.p\), 'base64'\)\)/,
+    'a saved pair is decrypted only in memory, at fill time');
+  assert.match(mainJs, /if \(!safeStorage \|\| !safeStorage\.isEncryptionAvailable\(\)\) return;/,
+    'without OS-backed encryption the save refuses - no plaintext fallback');
+  assert.match(mainJs, /if \(loggedIn\) saveScanCreds\(watch\.formHost, watch\.creds && watch\.creds\.user, watch\.creds && watch\.creds\.pass\);/,
+    'a completed sign-in files the captured pair under the form host');
+});
+
+test('v501 remembered sign-ins: the watch captures the form and fills it on later visits', () => {
+  const watch = mainJs.slice(mainJs.indexOf('function watchScanLogin'), mainJs.indexOf("ipcMain.handle('page:scan-login'"));
+  assert.match(watch, /pagescan\.probeSignInForm\.toString\(\)/,
+    'the form read travels into the page as source, like the transfer probe');
+  assert.match(watch, /const credBox = \{ user: '', pass: '' \};/,
+    'the watch keeps the captured pair in a buffer');
+  assert.match(watch, /pagescan\.updateCredBuffer\(credBox, probe\)/,
+    'each form poll folds its reading into the buffer by the pure rule');
+  assert.match(watch, /if \(probe\.hasPassword\) noteSignInForm\(probe, currentHost\);/,
+    'a poll that found the form runs the capture / auto sign-in step');
+  assert.match(watch, /let fillAttempted = false;/,
+    'the fill is attempted at most once per window');
+  assert.match(watch, /let submitAttempted = false;/,
+    'the submit is attempted at most once per window');
+  assert.match(watch, /loadScanCreds\(state\.formHost \|\| currentHost\)/,
+    'the saved pair is looked up under the form host');
+  assert.match(watch, /pagescan\.buildAutoFillScript\(saved\.user, saved\.pass, submitNow\)/,
+    'the fill script is built from the saved pair, submitting only when the rule allows');
+  assert.match(watch, /watch: autofill attempted host=/,
+    'an auto-fill leaves a trace line naming the host - never a value');
+  assert.doesNotMatch(watch, /' (user|pass)=' \+/,
+    'no trace line ever carries a credential value');
+});
+
+test('v501 challenges: auto-submit waits for the user, then finishes alone', () => {
+  const watch = mainJs.slice(mainJs.indexOf('function watchScanLogin'), mainJs.indexOf("ipcMain.handle('page:scan-login'"));
+  assert.match(watch, /watch: challenge present host=/,
+    'a displayed challenge is traced as it appears');
+  assert.match(watch, /watch: challenge cleared/,
+    'its clearing is traced too');
+  assert.match(watch, /isChallenge: !!probe\.hasChallenge/,
+    'the challenge reaches the verdict rule, so a mid-verification page never counts');
+  assert.match(watch, /pagescan\.buildAutoSubmitScript\(\)/,
+    'once the challenge clears with the form still up, the deferred submit script runs');
+  assert.match(watch, /watch: autosubmit after challenge host=/,
+    'the deferred submit leaves its own trace line');
+});
+
+test('v501 remembered sign-ins: the renderer offers the note and the forget action', () => {
+  assert.match(appJs, /K\.settingGet\('scanLoginCreds'\)/,
+    'the renderer loads the saved-pair map (keys only, for the note)');
+  assert.match(appJs, /delete scanLoginCreds\[host\];/,
+    'forgetting removes the pair for the sign-in host');
+  assert.match(appJs, /K\.settingSet\('scanLoginCreds', scanLoginCreds\)/,
+    'the forget is written back to the settings store');
+  assert.match(appJs, /updateScanLoginAutoNote\(\);/,
+    'the login offer refreshes the saved-account note when it appears');
+  assert.match(indexHtml, /id="scan-login-auto"/,
+    'the login offer carries the saved-account note box');
+  assert.match(indexHtml, /data-i18n="scanLoginAutoNote"/,
+    'the note text is the scanLoginAutoNote string');
+  assert.match(indexHtml, /id="scan-login-forget" data-i18n="scanLoginForget"/,
+    'the forget button rides the note, labelled by scanLoginForget');
+});

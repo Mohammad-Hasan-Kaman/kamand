@@ -428,6 +428,10 @@ function normalizeSignInUrl(raw) {
  *     seen proves nothing either (a transfer shell or a
  *     landing redirect sits in front of the real form);
  *   - a login-shaped path or a transfer page never counts;
+ *   - a displayed human-verification challenge never counts
+ *     either: the sign-in is mid-verification, however settled
+ *     the page around the widget looks - and the challenge is
+ *     the user's step alone, never the app's to answer;
  *   - when the form lived on the SCANNED host itself
  *     (formHost === targetHost), any other settled page
  *     counts - the historical rule, unchanged;
@@ -448,11 +452,218 @@ function loginVerdict(v) {
   if (!s.formHost) return false;
   if (s.isLoginPath) return false;
   if (s.isTransfer) return false;
+  if (s.isChallenge) return false;
   const currentHost = String(s.currentHost || '').toLowerCase();
   const targetHost = String(s.targetHost || '').toLowerCase();
   const formHost = String(s.formHost).toLowerCase();
   if (targetHost && formHost !== targetHost && currentHost !== targetHost) return false;
   return true;
+}
+
+/**
+ * Read the sign-in form the login window is currently showing
+ * (v5.0.1): the pair typed into it, and whether a
+ * human-verification challenge rides along. The watch in the
+ * main process stringifies this function and runs it inside
+ * the login window next to the transfer probe, so - like
+ * isTransferPage above - it is deliberately SELF-CONTAINED:
+ * literals and the document only.
+ *
+ * The username hunt: inside the password field's own form, the
+ * visible text-like inputs in front of it are the candidates -
+ * the last one carrying a value is the account name (with the
+ * last candidate at all as the fallback, so the hunt's shape
+ * holds before anything is typed). With no form to read, the
+ * page's first visible text input whose name or id smells
+ * like an account field (user / email / login) wins.
+ *
+ * The challenge hunt is a heuristic on purpose: a verification
+ * widget (reCAPTCHA, hCaptcha, Turnstile) in an iframe or a
+ * named container, or a visible "I'm not a robot" label in
+ * the app's common languages. The app never answers a
+ * challenge - it only needs to know one is on screen, so it
+ * can stop short of submitting and leave that step to the
+ * user.
+ */
+function probeSignInForm() {
+  var out = { user: '', pass: '', hasChallenge: false };
+  function visible(el) {
+    return !!el && (el.offsetParent !== null
+      || (el.getClientRects && el.getClientRects().length > 0));
+  }
+  var challengeSel = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"],'
+    + ' iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"],'
+    + ' .g-recaptcha, .h-captcha, .cf-turnstile,'
+    + ' [id*="recaptcha"], [class*="recaptcha"],'
+    + ' [id*="hcaptcha"], [class*="hcaptcha"],'
+    + ' [id*="turnstile"], [class*="turnstile"]';
+  var widgets = document.querySelectorAll(challengeSel);
+  for (var i = 0; i < widgets.length; i++) {
+    if (visible(widgets[i])) { out.hasChallenge = true; break; }
+  }
+  if (!out.hasChallenge) {
+    var texts = document.querySelectorAll('label, div, span, p');
+    for (var j = 0; j < texts.length && j < 500; j++) {
+      var t = (texts[j].textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 80 && visible(texts[j])
+        && /i'm not a robot|ich bin kein roboter|no soy un robot|я не робот|我不是机器人|أنا لست روبوت|من ربات نیستم/i.test(t)) {
+        out.hasChallenge = true; break;
+      }
+    }
+  }
+  var pass = null;
+  var passes = document.querySelectorAll('input[type="password"]');
+  for (var k = 0; k < passes.length; k++) {
+    if (visible(passes[k])) { pass = passes[k]; break; }
+  }
+  if (!pass && passes.length) pass = passes[0];
+  if (!pass) return out;
+  out.pass = pass.value || '';
+  var user = null;
+  var form = pass.form || null;
+  if (form) {
+    var inputs = form.querySelectorAll('input');
+    var candidates = [];
+    for (var m = 0; m < inputs.length; m++) {
+      if (inputs[m] === pass) break;
+      var ty = (inputs[m].type || 'text').toLowerCase();
+      if ((ty === 'text' || ty === 'email' || ty === 'tel') && visible(inputs[m])) {
+        candidates.push(inputs[m]);
+      }
+    }
+    for (var n = candidates.length - 1; n >= 0; n--) {
+      if (candidates[n].value) { user = candidates[n]; break; }
+    }
+    if (!user && candidates.length) user = candidates[candidates.length - 1];
+  }
+  if (!user) {
+    var all = document.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"], input:not([type])');
+    for (var q = 0; q < all.length; q++) {
+      var key = ((all[q].name || '') + ' ' + (all[q].id || '')).toLowerCase();
+      if (/user|email|login/.test(key) && visible(all[q])) { user = all[q]; break; }
+    }
+  }
+  if (user) out.user = user.value || '';
+  return out;
+}
+
+/**
+ * Fold one form probe into the remembered credential pair
+ * (v5.0.1): the last NON-EMPTY value of each field wins, so a
+ * poll that catches a half-typed (or momentarily cleared)
+ * field never erases what an earlier poll read, and a
+ * correction the user types replaces the older value the
+ * moment it is read. Pure: neither input is mutated, and
+ * non-string readings count as empty.
+ */
+function updateCredBuffer(buffer, probe) {
+  const b = buffer && typeof buffer === 'object' ? buffer : {};
+  const p = probe && typeof probe === 'object' ? probe : {};
+  const keep = (next, prev) => (typeof next === 'string' && next
+    ? next
+    : (typeof prev === 'string' ? prev : ''));
+  return { user: keep(p.user, b.user), pass: keep(p.pass, b.pass) };
+}
+
+/**
+ * The submit half of an auto sign-in, as in-page source
+ * operating on a `form` variable the surrounding script has
+ * already located: requestSubmit() first (it runs the form's
+ * own validation and submit handlers), a click on the form's
+ * submit control next, and the bare form.submit() last.
+ */
+const SCAN_SIGNIN_SUBMIT_SRC = 'if (typeof form.requestSubmit === \'function\') { form.requestSubmit(); }'
+  + ' else { var __btn = form.querySelector(\'button[type="submit"], input[type="submit"], [type="submit"]\');'
+  + ' if (__btn) { __btn.click(); } else { form.submit(); } }';
+
+/**
+ * Build the script that fills the sign-in form from the saved
+ * pair (v5.0.1) - and, when `submit` is set, sends it in the
+ * same breath. The values ride as JSON string literals, so
+ * quotes, backslashes and non-Latin scripts in an account
+ * name or password can never break out of the script. The
+ * field hunt is the probe's, run again for elements: the
+ * password field's form, its last text-like input in front of
+ * the password as the account field. Values are set through
+ * the native HTMLInputElement setter with input + change
+ * events dispatched, so framework-driven forms (React and
+ * friends) register the fill as real typing. The script
+ * returns true when a password field was found and filled.
+ */
+function buildAutoFillScript(user, pass, submit) {
+  const u = JSON.stringify(String(user == null ? '' : user));
+  const p = JSON.stringify(String(pass == null ? '' : pass));
+  let src = '(function () {'
+    + 'function visible(el) { return !!el && (el.offsetParent !== null'
+    + ' || (el.getClientRects && el.getClientRects().length > 0)); }'
+    + 'var passes = document.querySelectorAll(\'input[type="password"]\');'
+    + 'var pass = null;'
+    + 'for (var i = 0; i < passes.length; i++) { if (visible(passes[i])) { pass = passes[i]; break; } }'
+    + 'if (!pass && passes.length) pass = passes[0];'
+    + 'if (!pass) return false;'
+    + 'var user = null;'
+    + 'var form = pass.form || null;'
+    + 'if (form) {'
+    + ' var inputs = form.querySelectorAll(\'input\');'
+    + ' var cand = [];'
+    + ' for (var j = 0; j < inputs.length; j++) {'
+    + '  if (inputs[j] === pass) break;'
+    + '  var ty = (inputs[j].type || \'text\').toLowerCase();'
+    + '  if ((ty === \'text\' || ty === \'email\' || ty === \'tel\') && visible(inputs[j])) cand.push(inputs[j]);'
+    + ' }'
+    + ' if (cand.length) user = cand[cand.length - 1];'
+    + '}'
+    + 'if (!user) {'
+    + ' var all = document.querySelectorAll(\'input[type="text"], input[type="email"], input[type="tel"], input:not([type])\');'
+    + ' for (var k = 0; k < all.length; k++) {'
+    + '  var key = ((all[k].name || \'\') + \' \' + (all[k].id || \'\')).toLowerCase();'
+    + '  if (/user|email|login/.test(key) && visible(all[k])) { user = all[k]; break; }'
+    + ' }'
+    + '}'
+    + 'function setVal(el, v) {'
+    + ' var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;'
+    + ' var desc = proto && Object.getOwnPropertyDescriptor(proto, \'value\');'
+    + ' if (desc && desc.set) { desc.set.call(el, v); } else { el.value = v; }'
+    + ' el.dispatchEvent(new Event(\'input\', { bubbles: true }));'
+    + ' el.dispatchEvent(new Event(\'change\', { bubbles: true }));'
+    + '}'
+    + 'if (user) setVal(user, ' + u + ');'
+    + 'setVal(pass, ' + p + ');';
+  if (submit) src += 'if (form) { ' + SCAN_SIGNIN_SUBMIT_SRC + ' }';
+  src += 'return true; })()';
+  return src;
+}
+
+/**
+ * Build the deferred submit on its own (v5.0.1): the form was
+ * filled on an earlier poll but a human-verification
+ * challenge held the submit back; the challenge is gone now,
+ * the form is still on screen, and this script finishes the
+ * sign-in the user started. Returns false when no form is
+ * there to send.
+ */
+function buildAutoSubmitScript() {
+  return '(function () {'
+    + 'var pass = document.querySelector(\'input[type="password"]\');'
+    + 'if (!pass) return false;'
+    + 'var form = pass.form || null;'
+    + 'if (!form) return false;'
+    + SCAN_SIGNIN_SUBMIT_SRC
+    + 'return true; })()';
+}
+
+/**
+ * May the watch submit the filled form on this poll?
+ * (v5.0.1) Exactly once per window, only while the form is
+ * still on screen, only with a saved pair to have filled
+ * from, and never while a human-verification challenge is
+ * displayed: the challenge is the one step the user takes
+ * alone. Once a later poll finds it gone, this same rule is
+ * what lets the app finish the sign-in by itself.
+ */
+function shouldAutoSubmit(v) {
+  const s = v || {};
+  return !!(s.hasPassword && s.hasCreds && !s.hasChallenge && !s.attempted);
 }
 
 const pageScanApi = {
@@ -461,6 +672,8 @@ const pageScanApi = {
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
+  probeSignInForm, updateCredBuffer,
+  buildAutoFillScript, buildAutoSubmitScript, shouldAutoSubmit,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;
