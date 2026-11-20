@@ -108,8 +108,24 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 function toast(msg, isErr) {
   const box = qs('#toasts');
+  // Coalesce repeats and cap the stack (v5.0.4, team review): a
+  // 100-file scan download used to stack a hundred "done" toasts
+  // in the corner, each living 4.2 s. The same message now bumps
+  // a counter on its own toast instead, and the box holds at
+  // most three toasts - the newest events stay readable.
+  for (const el of box.children) {
+    if (el.dataset && el.dataset.msg === msg) {
+      const n = (Number(el.dataset.n) || 1) + 1;
+      el.dataset.n = String(n);
+      el.textContent = `${msg} ×${n}`;
+      return;
+    }
+  }
+  while (box.children.length >= 3) box.firstChild.remove();
   const el = document.createElement('div');
   el.className = 'toast' + (isErr ? ' err' : '');
+  el.dataset.msg = msg;
+  el.dataset.n = '1';
   el.textContent = msg;
   box.appendChild(el);
   setTimeout(() => el.remove(), 4200);
@@ -143,9 +159,19 @@ function applyStrings() {
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
   const scanOther = qs('#scan-login-other-input'); if (scanOther) scanOther.placeholder = T.scanLoginOtherSitePh || '';
+  const scanUrl = qs('#scan-url'); if (scanUrl) scanUrl.placeholder = T.scanInputPh || '';
+  const siteUrl = qs('#site-url'); if (siteUrl) siteUrl.placeholder = T.scanInputPh || '';
   const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
-  if (page === 'platform' && curPlatform) qs('#page-title').textContent = T[curPlatform.nameKey] || '';
+  if (page === 'platform' && curPlatform) {
+    qs('#page-title').textContent = T[curPlatform.nameKey] || '';
+    // The platform header is baked markup (name + note), not
+    // data-i18n nodes: rebuild it in the new language (v5.0.4,
+    // team review - a live language switch used to leave the
+    // header behind in the old language).
+    paintPfHead(curPlatform);
+  }
+  if (page === 'site' && curSiteDisplay) qs('#page-title').textContent = curSiteDisplay;
   renderPopularPlatforms();
   renderQueue();
   renderHistory();
@@ -280,6 +306,18 @@ function urlBlocked(url) {
   return P.isBlocked(url);
 }
 
+/* Jobs enqueue() refused as duplicates (v5.0.4, team review):
+ * callers toast "already in queue" for these instead of the
+ * old behaviour - enqueue toasted "added" itself AND the
+ * caller toasted it again, claiming an addition that never
+ * happened, twice. A WeakSet keeps the mark off the persisted
+ * job objects. */
+const dupJobs = new WeakSet();
+function toastEnqueued(j) {
+  if (!j) return;
+  toast(dupJobs.has(j) ? T.alreadyInQueue : T.addedToQueue);
+}
+
 function enqueue(input) {
   const url = String(input.url || '').trim();
   if (!url) return null;
@@ -287,7 +325,7 @@ function enqueue(input) {
   const formatId = input.formatId || 'best';
   for (const j of jobs.values()) {
     if (j.url === url && j.formatId === formatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
-      toast(T.addedToQueue); // already there - do not duplicate
+      dupJobs.add(j); // already there - the caller words the toast
       go('queue');
       return j;
     }
@@ -463,7 +501,14 @@ K.onYtEvent((e) => {
     return;
   }
   if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
-  if (e.type === 'warning') { toast(T.subFailed || e.message || '', false); return; }
+  if (e.type === 'warning') {
+    // Only the subtitle token maps to the subtitle text (v5.0.4,
+    // team review): every warning used to be announced as a
+    // subtitle failure - the fallback to the real message was
+    // unreachable because the dictionary string always exists.
+    toast(e.message === 'subtitles-failed' ? T.subFailed : friendlyError(e.message, j.url), false);
+    return;
+  }
   if (e.type === 'done') {
     j.status = 'done'; j.pct = 100;
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
@@ -664,6 +709,7 @@ function updateOverall() {
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
 qs('#queue-pause-all').addEventListener('click', async () => {
+  if (!jobs.size) { toast(T.queueEmpty); return; }
   for (const j of [...jobs.values()]) {
     if (j.status === 'downloading' || j.status === 'merging') await pauseJob(j);
     else if (j.status === 'queued') { j.status = 'paused'; paintJob(j); }
@@ -671,11 +717,13 @@ qs('#queue-pause-all').addEventListener('click', async () => {
   persistQueue(); updateQueueChrome(); updateOverall();
 });
 qs('#queue-resume-all').addEventListener('click', async () => {
+  if (!jobs.size) { toast(T.queueEmpty); return; }
   for (const j of [...jobs.values()]) {
     if (j.status === 'paused') await resumeJob(j);
   }
 });
 qs('#queue-clear').addEventListener('click', () => {
+  if (!jobs.size) { toast(T.queueEmpty); return; }
   for (const j of [...jobs.values()]) {
     if (['done', 'failed', 'canceled'].includes(j.status)) {
       jobs.delete(j.id);
@@ -888,13 +936,11 @@ function mountPreview(mount, info, sourceUrl) {
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
   });
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label });
-    toast(T.addedToQueue);
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label }));
     go('queue');
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
-    enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly });
-    toast(T.addedToQueue);
+    toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly }));
     go('queue');
   });
   // Copy direct link (v4.1): resolves the signed stream URL of the
@@ -938,8 +984,7 @@ function mountFile(mount, url) {
     </div>`;
   mount.appendChild(wrap);
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    enqueue({ url, title: name, platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
-    toast(T.addedToQueue);
+    toastEnqueued(enqueue({ url, title: name, platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' }));
     go('queue');
   });
 }
@@ -965,11 +1010,10 @@ function mountImage(mount, info, sourceUrl) {
     </div>`;
   mount.appendChild(wrap);
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    enqueue({
+    toastEnqueued(enqueue({
       url: info.url || sourceUrl, title: info.title, platform, thumb: info.thumb,
       kind: 'image', formatId: info.image ? info.image.formatId : 'best', formatLabel: T.typeImage,
-    });
-    toast(T.addedToQueue);
+    }));
     go('queue');
   });
 }
@@ -1024,16 +1068,21 @@ function mountPlaylist(mount, info, sourceUrl) {
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
     let n = 0;
+    let picked = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
-      enqueue({
+      picked++;
+      const j = enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
         platform, kind: 'video', formatId: 'best', playlistId: pid,
         maxHeight: mh, formatLabel: mh ? `${mh}p` : T.qualityBest,
       });
-      n++;
+      if (j && !dupJobs.has(j)) n++;
     }
+    // An empty selection gets words, not a dead click (v5.0.4).
+    if (!picked) { toast(T.nothingSelected); return; }
     if (n) { toast(T.addedToQueue); go('queue'); }
+    else { toast(T.alreadyInQueue); go('queue'); }
   });
 }
 
@@ -1080,7 +1129,7 @@ function mountPlay(mount, info, sourceUrl) {
       : '';
     let n = 0;
     for (const f of files) {
-      enqueue({
+      const j = enqueue({
         url: f.url, title: info.title || info.pkg, platform: 'play',
         kind: 'file', formatId: 'file',
         formatLabel: f.kind === 'obb' ? 'OBB' : 'APK',
@@ -1089,9 +1138,12 @@ function mountPlay(mount, info, sourceUrl) {
         headers: f.headers || null,
         sha256: f.sha256 || '', sha1: f.sha1 || '',
       });
-      n++;
+      if (j && !dupJobs.has(j)) n++;
     }
+    // No files behind the button is an answer too (v5.0.4).
+    if (!files.length) { toast(T.nothingSelected); return; }
     if (n) { toast(T.addedToQueue); go('queue'); }
+    else { toast(T.alreadyInQueue); go('queue'); }
   });
 }
 
@@ -1149,22 +1201,26 @@ function mountIg(mount, info, sourceUrl) {
     const folder = FL.sanitizeFileName(`${info.uploader || 'instagram'} [${info.code || info.id || 'ig'}]`) || 'instagram';
     const dir = downloadsDir.replace(/[\\/]+$/, '') + '\\' + folder;
     let n = 0;
+    let picked = 0;
     for (const b of boxes()) {
       if (!b.checked) continue;
       const item = info.items[Number(b.dataset.i)];
       if (!item) continue;
+      picked++;
       const baseName = item.profilePic
         ? `${info.uploader || 'instagram'}_profile.${igItemExt(item)}`
         : `${info.uploader || 'instagram'}_${info.code || info.id}_${Number(b.dataset.i) + 1}.${igItemExt(item)}`;
-      enqueue({
+      const j = enqueue({
         url: item.url, title: info.title || baseName, platform: 'instagram',
         thumb: item.thumb || info.thumb, kind: 'file', formatId: 'file',
         formatLabel: item.kind === 'video' ? (T.typeVideo || '') : (T.typeImage || ''),
         outDir: dir, fileName: baseName,
       });
-      n++;
+      if (j && !dupJobs.has(j)) n++;
     }
+    if (!picked) { toast(T.nothingSelected); return; }
     if (n) { toast(T.addedToQueue); go('queue'); }
+    else { toast(T.alreadyInQueue); go('queue'); }
   });
 }
 
@@ -1199,12 +1255,11 @@ function mountGithub(mount, info, sourceUrl) {
       <button class="btn btn-small btn-primary" data-role="dl">${esc(T.download)}</button>`;
     list.appendChild(row);
     qs('[data-role="dl"]', row).addEventListener('click', () => {
-      enqueue({
+      toastEnqueued(enqueue({
         url: asset.url, title: asset.name, platform: 'web',
         kind: 'file', formatId: 'file', formatLabel: T.typeFile || '',
         fileName: asset.name,
-      });
-      toast(T.addedToQueue);
+      }));
       go('queue');
     });
   }
@@ -1260,21 +1315,27 @@ function renderPopularPlatforms() {
     box.appendChild(b);
   }
 }
+/* The platform page header (v4.2 design pass): the platform's
+ * bundled logo on a light chip next to its name and note - no
+ * bare colour dot. v4.9: the capability chips row is gone - it
+ * was feature marketing on a working page and a top clutter
+ * source in the owner's report; the note line already says what
+ * the page does. Painted by a function of its own so a live
+ * language switch can repaint it (v5.0.4). */
+function paintPfHead(p) {
+  qs('#pf-head').innerHTML = `
+    <div class="pf-title"><span class="site-ico logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span>
+    <div class="pf-title-text"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
+    <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>`;
+}
+
 function openPlatform(p) {
   curPlatform = p;
   go('platform');
   renderPfAccount(p);
   qs('#pf-search-section').hidden = p.id !== 'youtube';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
-  // Page header (v4.2 design pass): the platform's bundled logo on a
-  // light chip next to its name and note - no bare colour dot.
-  // v4.9: the capability chips row is gone - it was feature
-  // marketing on a working page and a top clutter source in the
-  // owner's report; the note line already says what the page does.
-  qs('#pf-head').innerHTML = `
-    <div class="pf-title"><span class="site-ico logo-chip"><span class="site-letters">${esc(siteLetters(p.id))}</span>${platformLogoImg(p.id)}</span>
-    <div class="pf-title-text"><span class="platform-name">${esc(T[p.nameKey] || p.id)}</span>
-    <p class="page-sub">${esc(T[p.noteKey] || '')}</p></div></div>`;
+  paintPfHead(p);
   qs('#pf-url').value = '';
   qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
   qs('#pf-list').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
@@ -1640,6 +1701,7 @@ document.addEventListener('error', (e) => {
 }, true);
 let curSite = null;
 let curSiteDomain = '';
+let curSiteDisplay = '';
 /** A service's name in the current UI language (v4.9): provider
  * services always had a nameKey; the shared-page services got
  * theirs in v4.9 - the Home grid used to mix Persian provider
@@ -1656,6 +1718,7 @@ function svcDisplayName(svc) {
 }
 function openSite(name, domainOverride, displayName) {
   curSite = name;
+  curSiteDisplay = displayName || name;
   // The site's real address: an explicit domain wins (popular
   // services carry theirs; a routed link's host IS its address),
   // else the canonical audit table (v4.5), else the old guess.
@@ -1950,6 +2013,30 @@ function mountUnsupported(mount, url) {
 }
 
 let detailFrom = 'home';
+/* Fetch staleness guard + running UI (v5.0.4, team review
+ * F-01/F-02): the scan flow has had a sequence guard since v5.0;
+ * the primary fetch flow never did, so a slow fetch resolving
+ * late silently overwrote a NEWER fetch's preview - the detail
+ * page offered the wrong link's content for download. The
+ * detail page also had no elapsed time and no way out but Back
+ * (which cancelled nothing); it now mirrors the scan page's
+ * cancel row + clock. */
+let fetchSeq = 0;
+let fetchTicker = null;
+function setFetchRunningUi(on) {
+  qs('#detail-cancel-row').hidden = !on;
+  if (fetchTicker) { clearInterval(fetchTicker); fetchTicker = null; }
+  if (on) {
+    const startedAt = Date.now();
+    const paint = () => {
+      const el = qs('#detail-elapsed');
+      if (el) el.textContent = scanElapsedText(Date.now() - startedAt);
+    };
+    paint();
+    fetchTicker = setInterval(paint, 500);
+  }
+}
+
 async function startFetch(raw, dest, from) {
   const url = String(raw || '').trim();
   // Everything renders into the dedicated detail page (v3.3: the old
@@ -1957,6 +2044,8 @@ async function startFetch(raw, dest, from) {
   // search results all land here, and Back returns to the caller).
   detailFrom = from || 'home';
   go('detail');
+  const mySeq = ++fetchSeq;
+  setFetchRunningUi(false);
   const status = qs('#detail-status');
   const mount = qs('#detail-preview');
   mount.innerHTML = '';
@@ -1975,6 +2064,7 @@ async function startFetch(raw, dest, from) {
   }
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
+  setFetchRunningUi(true);
   try {
     const opts = accountOpts(url);
     const route = routeArgFor(url);
@@ -2000,6 +2090,7 @@ async function startFetch(raw, dest, from) {
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
       : (await tryInfo()) || (await tryPlaylist());
+    if (mySeq !== fetchSeq) return; // stale: a newer fetch owns this page (F-01)
     if (!info) {
       // Both probes came back empty (their errors were swallowed
       // by tryInfo/tryPlaylist). A host the engine does not know
@@ -2020,6 +2111,7 @@ async function startFetch(raw, dest, from) {
     status.hidden = true;
     mountPreview(mount, info, url);
   } catch (e) {
+    if (mySeq !== fetchSeq) return; // stale error must not paint either (F-01)
     mount.innerHTML = '';
     if (!SV.isSupportedUrl(url) && /unsupported url/i.test(String(e && e.message || ''))) {
       status.hidden = true;
@@ -2028,6 +2120,8 @@ async function startFetch(raw, dest, from) {
     }
     status.hidden = false; status.className = 'status-line err';
     status.textContent = friendlyError(e && e.message, url);
+  } finally {
+    if (mySeq === fetchSeq) setFetchRunningUi(false);
   }
 }
 
@@ -2064,14 +2158,28 @@ qs('#scan-go').addEventListener('click', runScan);
  * settings store) and the next scan's login button opens the
  * sign-in host directly, no detour through the dead-end form. */
 let scanLoginHosts = {};
-/* Remembered sign-in pairs (v5.0.1): the settings store's
- * scanLoginCreds map, keyed by the host whose form takes the
- * account. The renderer only ever sees the encrypted shape
- * ({ u, p }) and only needs the keys: a key's presence is
- * what paints the "signs in by itself" note, and forgetting
- * is a delete here - the main process owns the cryptography
- * and does the filling in the login window. */
+/* Remembered sign-in pairs (v5.0.1): keyed by the host whose
+ * form takes the account. The renderer holds a PRESENCE map
+ * only ({ host: true }): a key's presence paints the "signs in
+ * by itself" note, and forgetting is a main-side delete through
+ * a dedicated channel (v5.0.4, team review - the pairs, even
+ * encrypted, no longer cross the generic settings channel at
+ * all). The main process owns the cryptography and does the
+ * filling in the login window. */
 let scanLoginCreds = {};
+async function refreshScanCredHosts() {
+  try {
+    const hosts = await K.scanCredsHosts();
+    const map = {};
+    for (const h of hosts || []) map[h] = true;
+    return map;
+  } catch (_) { return scanLoginCreds; }
+}
+async function forgetScanCred(host) {
+  if (!host) return;
+  delete scanLoginCreds[host];
+  try { await K.scanCredsForget(host); } catch (_) { /* re-forgotten next time */ }
+}
 function scanHostOf(url) {
   try { return new URL(String(url || '')).hostname; } catch (_) { return ''; }
 }
@@ -2104,10 +2212,19 @@ async function runScanLogin(openUrl, targetUrl) {
       }
     }
     // The main process may have filed a fresh pair on this
-    // sign-in; pick it up so the next offer can say so.
-    const savedCreds = await K.settingGet('scanLoginCreds').catch(() => null);
-    if (savedCreds && typeof savedCreds === 'object') scanLoginCreds = savedCreds;
-    if (!res || res.loggedIn) runScan();
+    // sign-in; pick up the host list so the next offer can say so.
+    scanLoginCreds = await refreshScanCredHosts();
+    if (!res || res.loggedIn) {
+      // If the rescan STILL lands on the login screen, the pair
+      // filed for this sign-in evidently does not open the site
+      // (a failed sign-in can look successful to the watcher):
+      // runScan forgets it instead of auto-submitting a wrong
+      // password forever (v5.0.4, team review).
+      pendingLoginCheck = res && res.loggedIn
+        ? { targetUrl, formHost: res.formHost || scanSignInHostFor(targetUrl) }
+        : null;
+      runScan();
+    }
   } catch (_) { /* window gone */ }
   btns.forEach((b) => { b.disabled = false; });
 }
@@ -2139,10 +2256,7 @@ qs('#scan-login-other-input').addEventListener('keydown', (e) => { if (e.key ===
  * when it completes). */
 qs('#scan-login-forget').addEventListener('click', async () => {
   const host = scanSignInHostFor(qs('#scan-url').value.trim());
-  if (host && scanLoginCreds[host]) {
-    delete scanLoginCreds[host];
-    try { await K.settingSet('scanLoginCreds', scanLoginCreds); } catch (_) { /* the note hides regardless */ }
-  }
+  if (host && scanLoginCreds[host]) await forgetScanCred(host);
   qs('#scan-login-auto').hidden = true;
 });
 qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
@@ -2193,8 +2307,15 @@ qs('#scan-cancel').addEventListener('click', async () => {
   try { await K.scanCancel(); } catch (_) { /* nothing to cancel */ }
 });
 
+/* Set by runScanLogin right before the automatic rescan: the
+ * sign-in host whose freshly filed pair this rescan is about to
+ * judge. Consumed by the next runScan only. */
+let pendingLoginCheck = null;
+
 async function runScan() {
   if (scanBusy) return;
+  const loginCheck = pendingLoginCheck;
+  pendingLoginCheck = null;
   const url = qs('#scan-url').value.trim();
   const status = qs('#scan-status');
   const mount = qs('#scan-results');
@@ -2221,6 +2342,14 @@ async function runScan() {
       // The page answered with its login screen (v4.8): offer the
       // in-app login on the site itself; when that window closes
       // the scan runs again on the now-logged-in session.
+      if (loginCheck && loginCheck.targetUrl === url && loginCheck.formHost
+        && scanLoginCreds[loginCheck.formHost]) {
+        // The sign-in just reported success, yet the site still
+        // shows its login screen: the filed pair does not work.
+        // Forget it - the next sign-in is typed by hand and
+        // re-remembered only when it truly opens the site.
+        await forgetScanCred(loginCheck.formHost);
+      }
       status.hidden = false; status.className = 'status-line'; status.textContent = T.scanLoginNeeded;
       qs('#scan-login-row').hidden = false;
       updateScanLoginAutoNote();
@@ -2283,30 +2412,29 @@ function mountScanResults(mount, r, pageUrl) {
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   const downloadPicks = (picks) => {
-    if (!picks.length) return;
+    if (!picks.length) { toast(T.nothingSelected); return; }
     const folderName = FL.sanitizeFileName(r.title || host) || host;
     const dir = picks.length > 1
       ? downloadsDir.replace(/[\\/]+$/, '') + '\\' + folderName
       : '';
     let n = 0;
     for (const it of picks) {
-      if (it.kind === 'stream') {
-        enqueue({
+      const j = it.kind === 'stream'
+        ? enqueue({
           url: it.url, title: it.name, platform: 'web', kind: 'video',
           formatId: 'best', formatLabel: T.qualityBest, fromScan: true,
           ...(dir ? { outDir: dir } : {}),
-        });
-      } else {
-        enqueue({
+        })
+        : enqueue({
           url: it.url, title: it.name, platform: 'web', kind: 'file',
           formatId: 'file', formatLabel: kindLabel(it.kind),
           fileName: it.name, fromScan: true,
           ...(dir ? { outDir: dir } : {}),
         });
-      }
-      n++;
+      if (j && !dupJobs.has(j)) n++;
     }
     if (n) { toast(T.addedToQueue); go('queue'); }
+    else { toast(T.alreadyInQueue); go('queue'); }
   };
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     downloadPicks(boxes().filter((b) => b.checked).map((b) => items[Number(b.dataset.i)]));
@@ -2339,6 +2467,11 @@ async function runSearch() {
     status.hidden = !items.length;
     for (const it of items) grid.appendChild(searchCard(it));
   } catch (e) {
+    // Clear the skeleton cards too (v5.0.4, team review): the
+    // grid was only emptied on the success path, so a failed
+    // search left four pulsing placeholders under the error
+    // text forever - the failure read as still-loading.
+    grid.innerHTML = '';
     status.textContent = T.searchFailed;
   }
 }
@@ -2364,7 +2497,16 @@ function searchCard(it) {
   });
   return el;
 }
-qs('#detail-back').addEventListener('click', () => go(detailFrom));
+qs('#detail-back').addEventListener('click', () => {
+  fetchSeq++; // leaving the page cancels the fetch's claim on it (F-02)
+  setFetchRunningUi(false);
+  go(detailFrom);
+});
+qs('#detail-cancel').addEventListener('click', () => {
+  fetchSeq++;
+  setFetchRunningUi(false);
+  go(detailFrom);
+});
 qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
@@ -2391,15 +2533,31 @@ async function loadListing(rawUrl, mount, status, kindLine) {
   kindLine.textContent = (T.listDetected || '').replace('{kind}', T[kindKey] || '');
   status.hidden = false; status.className = 'status-line'; status.textContent = T.loadingPlaylist;
   const route = routeArgFor(url);
+  // Only a playlist-shaped answer may mount as a playlist
+  // (v5.0.4, team review): the fallback used to hand mountPlaylist
+  // whatever K.info returned, so a plain video rendered as an
+  // empty, dead "playlist" - title, "0 items", a quality select
+  // and a Download button with nothing behind them. A video
+  // answer goes to the video's own preview instead.
+  const mountListing = (info) => {
+    if (info && info.type === 'playlist' && Array.isArray(info.entries)) {
+      status.hidden = true;
+      mountPlaylist(mount, info, url);
+      return true;
+    }
+    return false;
+  };
   try {
     const info = await K.playlist(url, route, accountOpts(url));
+    if (mountListing(info)) return;
     status.hidden = true;
-    mountPlaylist(mount, info, url);
+    mountPreview(mount, info, url);
   } catch (e) {
     try {
       const info = await K.info(url, route, accountOpts(url));
+      if (mountListing(info)) return;
       status.hidden = true;
-      mountPlaylist(mount, info, url);
+      mountPreview(mount, info, url);
     } catch (e2) {
       status.hidden = false; status.className = 'status-line err'; status.textContent = friendlyError(e2 && e2.message, url);
     }
@@ -2505,7 +2663,10 @@ function bindSetting(sel, key, parse) {
     await K.settingSet(key, v);
   });
 }
-bindSetting('#s-theme', 'theme');
+// #s-theme is deliberately NOT bindSetting-wired (v5.0.4, team
+// review): it was bound twice - the generic settings write AND
+// the dedicated listener below - so one change fired two IPC
+// writes through two different channels. setTheme owns it.
 qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
 // v4.7: the Downloads section (the global quality select) is
 // gone from Settings at the owner's order - quality is chosen
@@ -2536,7 +2697,14 @@ qs('#s-data-open').addEventListener('click', async () => {
 qs('#s-reset').addEventListener('click', async () => {
   if (!window.confirm(T.confirmReset)) return;
   await K.resetConfig();
-  toast(T.settingsTitle);
+  // Say what happened and make it true on screen (v5.0.4, team
+  // review): the only feedback used to be the page title
+  // ("Settings"), and the running UI kept the old language,
+  // theme and folder - as if nothing had been reset. A reload
+  // re-reads the fresh defaults through the normal boot path;
+  // the flag lets the boot show the confirmation toast after it.
+  try { sessionStorage.setItem('kt-reset-done', '1'); } catch (_) { /* ignore */ }
+  location.reload();
 });
 async function pickDownloadsDir() {
   const d = await K.pickDir();
@@ -2577,13 +2745,15 @@ async function loadVersions() {
   LANG = lg.language || 'fa';
   RTL = !!lg.rtl;
   T = lg.strings || {};
-  cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
+  // The declared default is 'system' (cfg initializer): a fresh
+  // install follows the OS until the user picks otherwise
+  // (v5.0.4, team review - the boot fallback forced dark).
+  cfg.theme = (await K.themeGet().catch(() => 'system')) || 'system';
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
   if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
-  const savedScanCreds = await K.settingGet('scanLoginCreds').catch(() => null);
-  if (savedScanCreds && typeof savedScanCreds === 'object') scanLoginCreds = savedScanCreds;
+  scanLoginCreds = await refreshScanCredHosts();
   // v4.4: stored platformRoutes and the global subsMode / thumbMode /
   // defaultSubLang settings are no longer read. Routing is the app's
   // own decision (src/routes.js defaults) and subtitle/thumbnail
@@ -2597,6 +2767,14 @@ async function loadVersions() {
   downloadsDir = await K.getDownloads().catch(() => '');
   applyTheme();
   applyStrings();
+  // The settings-reset reload lands here (v5.0.4): confirm the
+  // reset in words, once, now that the fresh defaults are live.
+  try {
+    if (sessionStorage.getItem('kt-reset-done')) {
+      sessionStorage.removeItem('kt-reset-done');
+      toast(T.settingsResetDone);
+    }
+  } catch (_) { /* ignore */ }
   loadSiteIconsOnce();
   await loadSettingsIntoForm();
   loadVersions();

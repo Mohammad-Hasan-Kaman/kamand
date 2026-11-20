@@ -67,7 +67,7 @@
           <p class="page-sub" data-i18n="homeSub"></p>
           <p class="note" id="home-conn-state"></p>
           <div class="paste-box">
-            <input type="text" id="home-url" class="url-input" spellcheck="false" />
+            <input type="text" id="home-url" class="url-input" spellcheck="false" dir="ltr" />
             <span class="platform-tag" id="home-platform" hidden></span>
             <button class="btn btn-primary" id="home-fetch" data-i18n="goBtn"></button>
           </div>
@@ -94,7 +94,7 @@
           <h2 class="page-h" data-i18n="scanTitle"></h2>
           <p class="page-sub" data-i18n="scanSub"></p>
           <div class="paste-box">
-            <input type="text" id="scan-url" class="url-input" spellcheck="false" />
+            <input type="text" id="scan-url" class="url-input" spellcheck="false" dir="ltr" />
             <button class="btn btn-primary" id="scan-go" data-i18n="scanBtn"></button>
           </div>
           <div class="status-line" id="scan-status" hidden></div>
@@ -106,7 +106,7 @@
             <button class="btn btn-primary" id="scan-login-btn" data-i18n="scanLoginBtn"></button>
             <button class="btn" id="scan-login-other-toggle" data-i18n="scanLoginOtherSite"></button>
             <div class="scan-login-other" id="scan-login-other" hidden>
-              <input type="text" id="scan-login-other-input" class="url-input" spellcheck="false" />
+              <input type="text" id="scan-login-other-input" class="url-input" spellcheck="false" dir="ltr" />
               <button class="btn btn-primary" id="scan-login-other-go" data-i18n="scanLoginOtherSiteGo"></button>
             </div>
             <div class="scan-login-auto" id="scan-login-auto" hidden>
@@ -121,6 +121,10 @@
         <section class="page" data-page-panel="detail">
           <div class="detail-head">
             <button class="btn" id="detail-back"><span data-i18n="back"></span></button>
+          </div>
+          <div class="scan-cancel-row" id="detail-cancel-row" hidden>
+            <span class="scan-elapsed mono" id="detail-elapsed"></span>
+            <button class="btn" id="detail-cancel" data-i18n="scanCancelBtn"></button>
           </div>
           <div class="status-line" id="detail-status" hidden></div>
           <div id="detail-preview"></div>
@@ -142,7 +146,7 @@
             <div class="cards" id="search-results"></div>
           </div>
           <div class="paste-box">
-            <input type="text" id="pf-url" class="url-input" spellcheck="false" />
+            <input type="text" id="pf-url" class="url-input" spellcheck="false" dir="ltr" />
             <span class="platform-tag" id="pf-platform" hidden></span>
             <button class="btn btn-primary" id="pf-fetch" data-i18n="fetchBtn"></button>
           </div>
@@ -201,7 +205,7 @@
             </div>
           </div>
           <div class="paste-box">
-            <input type="text" id="site-url" class="url-input" spellcheck="false" />
+            <input type="text" id="site-url" class="url-input" spellcheck="false" dir="ltr" />
             <span class="platform-tag" id="site-platform" hidden></span>
             <button class="btn btn-primary" id="site-fetch" data-i18n="fetchBtn"></button>
           </div>
@@ -351,7 +355,7 @@
     </main>
   </div>
 
-  <div class="toasts" id="toasts"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <script src="../src/sitedata.js"></script>
   <script src="../src/providers.js"></script>
   <script src="../src/queue.js"></script>

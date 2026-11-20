@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kemand",
-  "version": "5.0.3",
+  "version": "5.0.4",
   "description": "Kemand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",
@@ -11,7 +11,8 @@
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\"",
     "dist": "electron-builder --win",
-    "fetch:binaries": "node scripts/fetch-binaries.js"
+    "fetch:binaries": "node scripts/fetch-binaries.js",
+    "predist": "node scripts/check-vendor.js"
   },
   "build": {
     "appId": "org.kamantube.app",
@@ -26,7 +27,8 @@
       "src/**/*",
       "renderer/**/*",
       "!dist/**",
-      "!dist_out/**"
+      "!dist_out/**",
+      "!renderer/assets/site-icons/harvest-report.json"
     ],
     "extraResources": [
       {

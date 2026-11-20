@@ -39,10 +39,33 @@ if (!scanFilesMod && typeof window !== 'undefined') scanFilesMod = window.KamanF
 
 function scanExtOf(url) {
   let path = '';
-  try { path = new URL(String(url || '')).pathname; } catch (_) { return ''; }
-  const name = path.split('/').pop() || '';
+  let search = '';
+  try { const u = new URL(String(url || '')); path = u.pathname; search = u.search; } catch (_) { return ''; }
+  let name = path.split('/').pop() || '';
+  // An encoded dot (lec%2Emp4) hides the extension from the raw
+  // segment (v5.0.4, team review): decode before looking for it.
+  try { name = decodeURIComponent(name); } catch (_) { /* keep raw */ }
   const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const pathExt = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  // A real file extension on the path wins. A SCRIPT extension
+  // (php/asp/jsp/...) names the endpoint, not the file - those
+  // endpoints name the file in the query instead
+  // (getfile.php?id=42&file=lec1.mp4, the standard shape of LMS
+  // and portal download endpoints).
+  if (pathExt && !/^(?:php|aspx?|jsp|cfm|pl|py|rb)$/.test(pathExt)) return pathExt;
+  if (search) {
+    try {
+      const q = new URLSearchParams(search);
+      for (const key of ['file', 'filename', 'name']) {
+        const v = q.get(key);
+        if (!v) continue;
+        const base = String(v).split('/').pop() || '';
+        const d = base.lastIndexOf('.');
+        if (d > 0) return base.slice(d + 1).toLowerCase();
+      }
+    } catch (_) { /* no usable query name */ }
+  }
+  return '';
 }
 
 /** 'video' | 'stream' | 'audio' | 'image' | 'file' | null. */
@@ -59,13 +82,28 @@ function scanKindOf(url) {
 
 function scanNameOf(url) {
   try {
-    const parts = new URL(String(url || '')).pathname.split('/').filter(Boolean);
+    const u = new URL(String(url || ''));
+    const parts = u.pathname.split('/').filter(Boolean);
     const raw = decodeURIComponent(parts[parts.length - 1] || '');
     // A decoded segment can carry separators of its own
     // (%2e%2e%2fsecret.mp4 decodes to ../secret.mp4): a display
     // name never contains a path (v5.0.3, fuzz finding).
     const name = raw.replace(/[\\/]+/g, '_');
-    return (name && name !== '.' && name !== '..') ? name : 'download';
+    if (name && name !== '.' && name !== '..') {
+      // A script endpoint's own name says nothing (getfile.php);
+      // when the query names the file, that name wins (v5.0.4).
+      if (isBareScriptName(name)) {
+        for (const key of ['file', 'filename', 'name']) {
+          const v = u.searchParams.get(key);
+          if (v) {
+            const base = decodeURIComponent(String(v).split('/').pop() || '').replace(/[\\/]+/g, '_');
+            if (base && base !== '.' && base !== '..') return base;
+          }
+        }
+      }
+      return name;
+    }
+    return 'download';
   } catch (_) { return 'download'; }
 }
 
@@ -91,6 +129,24 @@ function isChromeImage(url) {
   try { name = decodeURIComponent(name); } catch (_) { /* keep the raw segment */ }
   if (name.startsWith('favicon')) return true;
   return /background|modal|spacer|blank/.test(name);
+}
+
+/**
+ * The never-content names (v5.0.4, team review): a favicon, a
+ * spacer, a blank - no page offers those as downloads, so they
+ * are filtered even when a link points at them. The weaker
+ * chrome signals in isChromeImage (asset-tree paths, the
+ * background/modal words) only filter images the page merely
+ * embeds: a LINKED image under /theme/ or named modal-… can
+ * be a real handout, and silently dropping content is worse
+ * than listing some furniture.
+ */
+function isChromeName(url) {
+  let name = '';
+  try { name = new URL(String(url || '')).pathname.split('/').pop() || ''; } catch (_) { return false; }
+  try { name = decodeURIComponent(name); } catch (_) { /* keep raw */ }
+  name = name.toLowerCase();
+  return name.startsWith('favicon') || /spacer|blank/.test(name);
 }
 
 /**
@@ -210,7 +266,7 @@ function parsePageFiles(html, pageUrl) {
 
   const seen = new Set();
   const items = [];
-  const add = (raw) => {
+  const add = (raw, viaAnchor) => {
     const url = scanResolve(raw, pageUrl);
     if (!url || seen.has(url)) return;
     const kind = scanKindOf(url);
@@ -218,7 +274,13 @@ function parsePageFiles(html, pageUrl) {
     // Site chrome is not a result (v5.0.1): the favicon and
     // the theme's backdrop graphics are images too, and a
     // course list that carries them buries the real files.
-    if (kind === 'image' && isChromeImage(url)) return;
+    // v5.0.4 (team review): never-content names filter always;
+    // the weaker path/word signals filter only images the page
+    // merely embeds - a linked image can be a real handout
+    // (a worksheet under /theme/, a modal-verbs.png), and a
+    // silent drop of content is worse than some noise.
+    if (kind === 'image' && isChromeName(url)) return;
+    if (kind === 'image' && !viaAnchor && isChromeImage(url)) return;
     seen.add(url);
     const name = anchorNameFor(url, scanNameOf(url), anchorTextByUrl.get(url) || '');
     items.push({ url, name, kind, ext: scanExtOf(url) });
@@ -229,10 +291,17 @@ function parsePageFiles(html, pageUrl) {
   for (const m of text.matchAll(/<(?:video|audio|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
   // 2) Download links: anchors (and <link> media preloads) whose
   //    target names a file.
-  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']/gi)) add(m[1]);
+  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']/gi)) add(m[1], true);
   // 3) Bare file URLs anywhere else in the markup (scripts, JSON,
   //    data-* attributes) - players hide their file there.
-  for (const m of text.matchAll(/https?:\/\/[^\s"'<>()\[\]{}]+/gi)) {
+  //    Preparations (v5.0.4, team review): player configs
+  //    JSON-escape their slashes ("https:\/\/cdn\/lec1.mp4"),
+  //    which the sweep's character class cannot cross, so the
+  //    text is unescaped first; and <img> tags are cut - plain
+  //    img sources are not harvested by design, yet the sweep
+  //    used to catch their absolute URLs anyway.
+  const sweepText = text.replace(/<img\b[^>]*>/gi, '').replace(/\\\//g, '/');
+  for (const m of sweepText.matchAll(/https?:\/\/[^\s"'<>()\[\]{}]+/gi)) {
     add(m[0].replace(/[.,;:!?]+$/, ''));
     if (items.length >= 500) break;
   }
@@ -365,7 +434,14 @@ function isTransferPage(html) {
   // The transfer phrase is specific enough to trust on its own
   // when shield assets ride along.
   if (hasShieldAssets
-    && /transferring to the website|در حال انتقال/i.test(text)) return true;
+    && /transferring to the website|در حال انتقال|redirecting|در حال هدایت/i.test(text)) return true;
+  // A shield without /cdn-cgi/ assets (another CDN's interstitial,
+  // a custom "you are being transferred" page): the specific
+  // transfer phrase on a nearly-empty page is the same signal
+  // (v5.0.4, team review - the old rule missed every non-Arvan
+  // shield and scanned the shell as an empty page).
+  if (visible.length < 400
+    && /transferring to the website|در حال انتقال|you are being redirected/i.test(text)) return true;
   // Generic waiting wording needs the page to be nearly empty
   // too - real articles say "please wait" in passing.
   const waiting = /please wait|just a moment|لطفاً? صبر کنید|منتظر بمانید|در حال بررسی/i.test(text);
@@ -468,10 +544,17 @@ function loginVerdict(v) {
   if (s.isLoginPath) return false;
   if (s.isTransfer) return false;
   if (s.isChallenge) return false;
-  const currentHost = String(s.currentHost || '').toLowerCase();
-  const targetHost = String(s.targetHost || '').toLowerCase();
-  const formHost = String(s.formHost).toLowerCase();
-  if (targetHost && formHost !== targetHost && currentHost !== targetHost) return false;
+  // Hosts compare loosely (v5.0.4, team review): a sign-in that
+  // lands on the www/apex twin or a subdomain of the scanned
+  // host (an SSO or dashboard host) has still ARRIVED - the old
+  // exact-match gate stalled the whole flow there: no verdict,
+  // no auto-close, no remembered pair.
+  const norm = (h) => String(h || '').toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+  const sameSite = (a, b) => !!a && !!b && (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`));
+  const currentHost = norm(s.currentHost);
+  const targetHost = norm(s.targetHost);
+  const formHost = norm(s.formHost);
+  if (targetHost && !sameSite(formHost, targetHost) && !sameSite(currentHost, targetHost)) return false;
   return true;
 }
 
@@ -521,7 +604,7 @@ function probeSignInForm() {
     for (var j = 0; j < texts.length && j < 500; j++) {
       var t = (texts[j].textContent || '').replace(/\s+/g, ' ').trim();
       if (t && t.length <= 80 && visible(texts[j])
-        && /i'm not a robot|ich bin kein roboter|no soy un robot|я не робот|我不是机器人|أنا لست روبوت|من ربات نیستم/i.test(t)) {
+        && /i'm not a robot|ich bin kein roboter|no soy un robot|я не робот|我不是机器人|أنا لست روبوت|من ربات نیستم|کد امنیتی|متن داخل تصویر|حروف تصویر را وارد/i.test(t)) {
         out.hasChallenge = true; break;
       }
     }
@@ -534,6 +617,32 @@ function probeSignInForm() {
   if (!pass && passes.length) pass = passes[0];
   if (!pass) return out;
   out.pass = pass.value || '';
+  // Generic human-verification shapes (v5.0.4, team review): the
+  // widget families above are only half the world - a classic
+  // image/text captcha (type the distorted word, answer the
+  // security code) has no iframe and no listed class, and on
+  // Iranian LMS portals it is the COMMON shape. A captcha-named
+  // field or a captcha image inside the sign-in form counts as
+  // a challenge: the app fills the pair and waits for the
+  // human, exactly as it does for a widget captcha.
+  if (!out.hasChallenge) {
+    var scope = pass.form || document;
+    var named = scope.querySelectorAll('input');
+    for (var c = 0; c < named.length; c++) {
+      var meta = ((named[c].name || '') + ' ' + (named[c].id || '') + ' '
+        + (typeof named[c].className === 'string' ? named[c].className : '') + ' '
+        + (named[c].placeholder || '')).toLowerCase();
+      if (/captcha|security.?code|verification.?code|کد امنیتی|متن تصویر|حروف تصویر/.test(meta)
+        && visible(named[c])) { out.hasChallenge = true; break; }
+    }
+    if (!out.hasChallenge) {
+      var imgs = scope.querySelectorAll('img');
+      for (var g = 0; g < imgs.length; g++) {
+        var isrc = ((imgs[g].src || '') + ' ' + (imgs[g].alt || '')).toLowerCase();
+        if (/captcha/.test(isrc) && visible(imgs[g])) { out.hasChallenge = true; break; }
+      }
+    }
+  }
   var user = null;
   var form = pass.form || null;
   if (form) {
@@ -542,6 +651,10 @@ function probeSignInForm() {
     for (var m = 0; m < inputs.length; m++) {
       if (inputs[m] === pass) break;
       var ty = (inputs[m].type || 'text').toLowerCase();
+      // A captcha box sitting between the account and password
+      // fields is not the account field (v5.0.4, team review).
+      var imeta = ((inputs[m].name || '') + ' ' + (inputs[m].id || '')).toLowerCase();
+      if (/captcha/.test(imeta)) continue;
       if ((ty === 'text' || ty === 'email' || ty === 'tel') && visible(inputs[m])) {
         candidates.push(inputs[m]);
       }
@@ -624,6 +737,8 @@ function buildAutoFillScript(user, pass, submit) {
     + ' for (var j = 0; j < inputs.length; j++) {'
     + '  if (inputs[j] === pass) break;'
     + '  var ty = (inputs[j].type || \'text\').toLowerCase();'
+    + '  var jm = ((inputs[j].name || \'\') + \' \' + (inputs[j].id || \'\')).toLowerCase();'
+    + '  if (/captcha/.test(jm)) continue;'
     + '  if ((ty === \'text\' || ty === \'email\' || ty === \'tel\') && visible(inputs[j])) cand.push(inputs[j]);'
     + ' }'
     + ' if (cand.length) user = cand[cand.length - 1];'
@@ -643,7 +758,12 @@ function buildAutoFillScript(user, pass, submit) {
     + ' el.dispatchEvent(new Event(\'change\', { bubbles: true }));'
     + '}'
     + 'if (user) setVal(user, ' + u + ');'
-    + 'setVal(pass, ' + p + ');';
+    + 'setVal(pass, ' + p + ');'
+    // Tag the form that was actually filled, so the deferred
+    // submit (after a challenge clears) sends THIS form - on a
+    // combined login/register page the document's first
+    // password form may be the register one (v5.0.4, review).
+    + 'if (form) { try { form.setAttribute(\'data-kemand-filled\', \'1\'); } catch (e) {} }';
   if (submit) src += 'if (form) { ' + SCAN_SIGNIN_SUBMIT_SRC + ' }';
   src += 'return true; })()';
   return src;
@@ -659,10 +779,27 @@ function buildAutoFillScript(user, pass, submit) {
  */
 function buildAutoSubmitScript() {
   return '(function () {'
-    + 'var pass = document.querySelector(\'input[type="password"]\');'
-    + 'if (!pass) return false;'
-    + 'var form = pass.form || null;'
+    // The form the fill step tagged wins; the first password
+    // form is only the fallback (v5.0.4, team review).
+    + 'var form = document.querySelector(\'form[data-kemand-filled="1"]\');'
+    + 'if (!form) {'
+    + ' var pass = document.querySelector(\'input[type="password"]\');'
+    + ' if (!pass) return false;'
+    + ' form = pass.form || null;'
+    + '}'
     + 'if (!form) return false;'
+    // Re-check for a challenge inside the form at the moment of
+    // submitting (v5.0.4): the probe's "all clear" is a moment
+    // old by now, and challenges can render lazily on first
+    // input - the human step is never skipped on a stale read.
+    + 'var ch = form.querySelector(\'iframe[src*="recaptcha"], iframe[src*="hcaptcha"],'
+    + ' iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile\');'
+    + 'if (ch) return false;'
+    + 'var ins = form.querySelectorAll(\'input\');'
+    + 'for (var i = 0; i < ins.length; i++) {'
+    + ' var meta = ((ins[i].name || \'\') + \' \' + (ins[i].id || \'\')).toLowerCase();'
+    + ' if (/captcha/.test(meta) && !ins[i].value) return false;'
+    + '}'
     + SCAN_SIGNIN_SUBMIT_SRC
     + 'return true; })()';
 }
@@ -683,9 +820,9 @@ function shouldAutoSubmit(v) {
 
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
-  scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
+  scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
   hasLoginLink, isTransferPage, scanOutcome,
-  isChromeImage, cleanAnchorText, isGenericAnchor, anchorNameFor,
+  isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
   probeSignInForm, updateCredBuffer,
   buildAutoFillScript, buildAutoSubmitScript, shouldAutoSubmit,

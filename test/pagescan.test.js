@@ -88,10 +88,8 @@ const MOODLE_COURSE_PAGE = `<!doctype html><html><head><title>CEH course</title>
 test('parsePageFiles: site chrome images are dropped, content survives (v5.0.1)', () => {
   const r = P.parsePageFiles(MOODLE_COURSE_PAGE, 'https://lms.example.com/course/view.php?id=9');
   const urls = r.items.map((i) => i.url);
-  assert.ok(!urls.some((u) => u.includes('favicon.png')), 'the favicon is chrome');
-  assert.ok(!urls.some((u) => u.includes('/pix/')), 'Moodle /pix/ assets are chrome');
-  assert.ok(!urls.some((u) => u.includes('/theme/')), 'theme-tree images are chrome');
-  assert.ok(!urls.some((u) => u.includes('user-modal-background.jpg')), 'a modal backdrop is chrome');
+  assert.ok(!urls.some((u) => u.includes('favicon.png')), 'the favicon is chrome, even linked');
+  assert.ok(!urls.some((u) => u.includes('spacer.gif')), 'a spacer is chrome, even linked');
   assert.ok(urls.includes('https://lms.example.com/pluginfile.php/77/mod_resource/content/0/diagram.png'),
     'a pluginfile course image is content and stays');
   const video = r.items.find((i) => i.url.endsWith('Lab%208.mp4'));
@@ -99,6 +97,31 @@ test('parsePageFiles: site chrome images are dropped, content survives (v5.0.1)'
   const pdf = r.items.find((i) => i.url.endsWith('background-reading.pdf'));
   assert.ok(pdf && pdf.kind === 'file',
     'the chrome filter gates on images only - a file named "background-…" is content');
+});
+
+test('parsePageFiles: embedded chrome drops, linked borderline images stay (v5.0.4 review)', () => {
+  // The same /theme/ and modal- shapes, once embedded via <img>
+  // (the bare-URL sweep) and once offered through a real link.
+  const embedded = `<img src="https://x.example/theme/week1/handout.png">
+    <img src="https://x.example/img/modal-verbs.png">`;
+  const r1 = P.parsePageFiles(embedded, 'https://x.example/course');
+  assert.equal(r1.items.length, 0, 'embedded theme/modal images are furniture');
+  const linked = `<a href="https://x.example/theme/week1/handout.png">Week 1 handout</a>
+    <a href="https://x.example/img/modal-verbs.png">Modal verbs worksheet</a>`;
+  const r2 = P.parsePageFiles(linked, 'https://x.example/course');
+  assert.equal(r2.items.length, 2, 'a linked image is content the page offers');
+});
+
+test('parsePageFiles: JSON-escaped, encoded-dot and script-endpoint files are found (v5.0.4 review)', () => {
+  const html = `<script>var cfg = {"file":"https:\\/\\/cdn.example.com\\/lec1.mp4"};</script>
+    <a href="https://x.example/files/lec%2Emp4">encoded</a>
+    <a href="https://x.example/getfile.php?id=42&file=lec2.pdf">script endpoint</a>`;
+  const r = P.parsePageFiles(html, 'https://x.example/course');
+  const urls = r.items.map((i) => i.url);
+  assert.ok(urls.some((u) => u.includes('cdn.example.com/lec1.mp4')), 'JSON-escaped player URL');
+  assert.ok(urls.some((u) => u.includes('lec%2Emp4')), 'encoded-dot filename');
+  const ep = r.items.find((i) => i.url.includes('getfile.php'));
+  assert.ok(ep && ep.kind === 'file' && ep.name === 'lec2.pdf', 'script endpoint named by its query');
 });
 
 test('isChromeImage: the narrow rules, and only those (v5.0.1)', () => {

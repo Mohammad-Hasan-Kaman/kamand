@@ -83,15 +83,14 @@ License     MIT (third-party components keep their own licenses)
   .torrent, installers, fonts, documents) downloads the file itself
   into the downloads folder and the library, no quality picker.
 - **Popular services on Home, every supported site by link** — the
-  home page shows one grid of 24 popular services: the six platforms
+  home page shows one grid of 16 popular services: the six platforms
   with dedicated pages (YouTube, Instagram, TikTok, Pinterest, X,
-  Google Play) plus GitHub, Spotify, LinkedIn, Facebook, Vimeo,
-  Twitch, SoundCloud, Aparat, Telegram, Reddit, Dailymotion,
-  Bilibili, VK, Internet Archive, Bandcamp, Rumble, Streamable and
-  Apple Music. Each tile opens that service's own page (its link box,
-  its search where the platform has one, its listing loader, and a
-  sign-in row on the platforms that offer an in-app login). There is no giant
-  site directory to scroll through — but support is just as wide as
+  Google Play) plus GitHub, Spotify, Apple Music, LinkedIn, Facebook,
+  Twitch, SoundCloud, Aparat, Telegram and Reddit. Each tile opens
+  that service's own page (its link box, its search where the
+  platform has one, its listing loader, and a sign-in row on the
+  platforms that offer an in-app login). There is no giant site
+  directory to scroll through — but support is just as wide as
   before: paste a link from any site the engine knows and it opens
   that site's own page for the download. A link from a site the app
   does not support yet gets a plain answer saying so, with a button
@@ -194,13 +193,20 @@ scan above). Signing out from the same row clears that platform's
 session. Sites outside the dedicated platforms get no account access
 of their own.
 
-The app **never asks for, stores, or logs a password**. If extraction
-fails with a login or bot-check error, the app says so and points at
-the platform page's Log in button instead of failing silently.
+For the platform sign-ins above, the app **never asks for, stores,
+or logs a password** — sign-in happens on the platform's own page,
+inside its own session. The page-scan sign-in further down is the
+single exception, and only in the way described there: a completed
+scan sign-in can be remembered so the next one is automatic, and
+the password is then kept solely as an OS-encrypted value on this
+machine — never in plaintext, never logged, and not remembered at
+all when OS encryption is unavailable. If extraction fails with a
+login or bot-check error, the app says so and points at the
+platform page's Log in button instead of failing silently.
 
 ## Site blocking
 
-Kemand ships with a built-in blocklist of adult sites (125 domains,
+Kemand ships with a built-in blocklist of adult sites (128 domains,
 subdomains included) that is **always on**; downloads, previews and
 playlist loads from those hosts are refused. There is no setting for it:
 the filter cannot be switched off or edited from inside the app.

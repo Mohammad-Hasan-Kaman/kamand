@@ -322,6 +322,11 @@ class TunnelManager extends EventEmitter {
     const cwd = this.dataDir();
     this._rejecting = false;
     const proc = spawn(this.binPath, args, { cwd, windowsHide: true });
+    // A spawn failure (binary present but unexecutable) emits an
+    // 'error' event; unhandled, it surfaced only as a global
+    // uncaught-exception log line (v5.0.4, team review). The
+    // attempt still fails on its own via the exit-code poll.
+    proc.on('error', (e) => this.emit('log', `connection helper failed to start: ${(e && e.message) || e}`));
     proc.stdout.on('data', (d) => this._ingestOutput(d));
     proc.stderr.on('data', (d) => this._ingestOutput(d));
     return proc;
@@ -347,12 +352,30 @@ class TunnelManager extends EventEmitter {
         try { fs.renameSync(path.join(dir, f), path.join(dead, f)); } catch (_) { /* best effort */ }
       }
     }
+    // Prune old archives (v5.0.4, team review): one folder per
+    // rejected identity accumulated forever; the newest three
+    // are plenty for any post-mortem.
+    try {
+      const archives = fs.readdirSync(dir)
+        .filter((f) => f.startsWith('.dead-'))
+        .sort();
+      for (const old of archives.slice(0, Math.max(0, archives.length - 3))) {
+        try { fs.rmSync(path.join(dir, old), { recursive: true, force: true }); } catch (_) { /* best effort */ }
+      }
+    } catch (_) { /* best effort */ }
   }
 
   async runAttempt(attempt, timeoutMs) {
     this.port = await this.freePort();
     const proc = this._spawnAttempt(attempt);
     this.proc = proc;
+    // The process this attempt is currently waiting on: the
+    // identity-retry below REPLACES it, and the exit check must
+    // read the replacement - reading the killed original made
+    // the loop return early while the replacement kept running
+    // unmanaged, an orphan no stop() could ever kill (v5.0.4,
+    // team review).
+    let current = proc;
     let sawPort = false;
     const deadline = Date.now() + timeoutMs;
     let slowTries = 0;
@@ -385,8 +408,10 @@ class TunnelManager extends EventEmitter {
         this.emit('log', `Retrying ${attempt.label} with a fresh WARP key…`);
         const proc2 = this._spawnAttempt(attempt);
         this.proc = proc2;
+        current = proc2;
         sawPort = false;
-      } else if (proc.exitCode !== null) {
+      } else if (current.exitCode !== null) {
+        this._killProc();
         return { ok: false, error: 'process exited' };
       }
     }

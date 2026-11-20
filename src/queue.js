@@ -56,11 +56,19 @@ function takeNext(jobs, count) {
 }
 
 /**
- * Raise (dir > 0) or lower (dir < 0) one queued job by one priority
- * level: it swaps levels with the nearest queued neighbour on that
- * side, or steps one past the end when it is already at the edge.
- * Mutates job.priority and returns the new value; a no-op for jobs
- * that are not queued (active jobs are never reordered).
+ * Raise (dir > 0) or lower (dir < 0) one queued job by one step: it
+ * swaps places with the queued neighbour displayed directly on that
+ * side - the two jobs exchange BOTH sort keys (priority and seq) -
+ * or steps one past the end when it is already at the edge.
+ * Mutates the jobs and returns the moved job's new priority; a
+ * no-op for jobs that are not queued (active jobs never reorder).
+ *
+ * v5.0.4 (team review F7): the old level-only version set the moved
+ * job's priority EQUAL to the neighbour above it, and the seq
+ * tie-break then kept the neighbour first - the first "move up"
+ * press visibly did nothing and only a second press moved the row.
+ * Exchanging both keys makes one press move exactly one step, at
+ * equal levels and at distinct levels alike, with no inflation.
  */
 function movePriority(jobs, id, dir) {
   const list = [...(jobs || [])];
@@ -68,16 +76,32 @@ function movePriority(jobs, id, dir) {
   if (!job) return 0;
   const mine = priorityOf(job);
   if (job.status !== 'queued' || !dir) return mine;
-  const others = list
-    .filter((j) => j && j !== job && j.status === 'queued')
-    .map(priorityOf);
-  if (dir > 0) {
-    const above = others.filter((p) => p > mine);
-    job.priority = above.length ? Math.min(...above) : mine + 1;
-  } else {
-    const below = others.filter((p) => p < mine);
-    job.priority = below.length ? Math.max(...below) : mine - 1;
+  const queued = list.filter((j) => j && j.status === 'queued');
+  // Materialize implicit seq values (the array-index fallback the
+  // sorter otherwise uses) so the swap below has concrete keys to
+  // exchange even for jobs that never got an explicit seq.
+  for (const j of queued) {
+    if (!Number.isFinite(j.seq)) j.seq = list.indexOf(j);
+    if (!Number.isFinite(j.priority)) j.priority = priorityOf(j);
   }
+  const ordered = [...queued].sort((a, b) => {
+    const dp = priorityOf(b) - priorityOf(a);
+    if (dp) return dp;
+    return seqOf(a, list.indexOf(a)) - seqOf(b, list.indexOf(b));
+  });
+  const idx = ordered.indexOf(job);
+  const nIdx = dir > 0 ? idx - 1 : idx + 1;
+  const neighbour = nIdx >= 0 && nIdx < ordered.length ? ordered[nIdx] : null;
+  if (!neighbour) {
+    job.priority = mine + (dir > 0 ? 1 : -1);
+    return job.priority;
+  }
+  const nPriority = priorityOf(neighbour);
+  const mySeq = job.seq;
+  job.priority = nPriority;
+  job.seq = neighbour.seq;
+  neighbour.priority = mine;
+  neighbour.seq = mySeq;
   return job.priority;
 }
 

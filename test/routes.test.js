@@ -26,17 +26,16 @@ test('defaults: five platforms auto, aparat direct, unknown auto', () => {
   assert.equal(R.policyOf(null, 'something-else'), 'auto');
 });
 
-test('stored override wins over the default', () => {
+test('stored values are NOT read: the default always wins (v5.0.4 review)', () => {
+  // v4.1-v4.3 stored a per-platform choice; since v4.4 the route
+  // is the app's own decision and the stored map is dead. A stale
+  // value in an old settings file must change nothing.
   const routes = { youtube: 'direct', aparat: 'tunnel', tiktok: 'tunnel' };
-  assert.equal(R.policyOf(routes, 'youtube'), 'direct');
-  assert.equal(R.policyOf(routes, 'aparat'), 'tunnel');
-  assert.equal(R.policyOf(routes, 'tiktok'), 'tunnel');
-  assert.equal(R.policyOf(routes, 'x'), 'auto'); // untouched platform
-});
-
-test('invalid stored value falls back to the platform default', () => {
+  assert.equal(R.policyOf(routes, 'youtube'), 'auto');
+  assert.equal(R.policyOf(routes, 'aparat'), 'direct');
+  assert.equal(R.policyOf(routes, 'tiktok'), 'auto');
+  assert.equal(R.policyOf(routes, 'x'), 'auto');
   assert.equal(R.policyOf({ aparat: 'bogus' }, 'aparat'), 'direct');
-  assert.equal(R.policyOf({ youtube: 'bogus' }, 'youtube'), 'auto');
   assert.equal(R.policyOf({ youtube: '' }, 'youtube'), 'auto');
 });
 

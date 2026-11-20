@@ -46,7 +46,7 @@ const ROUTE_DEFAULTS = {
  *  no imports; aparat.com and its subdomains). */
 function isAparatHost(url) {
   let host = '';
-  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
   catch (_) { return false; }
   return /(^|\.)aparat\.com$/.test(host);
 }
@@ -60,11 +60,14 @@ function routeIdForUrl(url, detect) {
   return id || 'web';
 }
 
-/** The effective policy for a platform id: stored value wins, then
- *  the per-platform default, then 'auto'. */
+/** The effective policy for a platform id: the per-platform
+ *  default, then 'auto'. The first argument is accepted for
+ *  signature compatibility only - stored v4.1-v4.3 values are
+ *  NOT read (v5.0.4, team review: this function used to honor
+ *  them while the module header said they are ignored, so one
+ *  future caller would have silently resurrected a stale
+ *  per-platform route choice the product no longer offers). */
 function policyOf(platformRoutes, platformId) {
-  const stored = platformRoutes && platformId ? platformRoutes[platformId] : undefined;
-  if (ROUTE_POLICIES.includes(stored)) return stored;
   return ROUTE_DEFAULTS[platformId] || 'auto';
 }
 

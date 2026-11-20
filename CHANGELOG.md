@@ -4,6 +4,80 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [5.0.4] - 2026-11-20
+
+The team-review release: after 5.0.3 passed the suite, six
+independent reviewers went through the whole app territory by
+territory (download engines and queue, page scan and sign-in,
+providers/routing/tunnel, renderer and languages, main process
+and IPC, packaging and tests). No critical (P0) findings; ten
+major (P1) findings and dozens of smaller ones - all fixed here,
+each with regression tests. (5.0.3 was built internally and
+folded into this release before anything shipped.)
+
+### Fixed
+
+- **Cancelling a download is final.** The yt-dlp retry ladder
+  could respawn a cancelled job (it finished and showed as
+  "done"), and every cancel was followed by a spurious failure
+  state. All engines now stay silent after a cancel, and the
+  subtitle pass - previously an untracked child that could wedge
+  a queue slot forever and survive quitting the app - is tracked,
+  time-bounded, drained and killed with its job.
+- **Three adult sites in the app's own catalogue were not
+  blocked** (RedGIFs, 4Tube, Fux). The blocklist is 128 domains,
+  and downloads/scan renders now re-check the address after
+  redirects as well as before them.
+- **The scan no longer dies on shield pages.** A 401/403/503 or
+  non-HTML answer (login walls, anti-bot shields) used to fail
+  the scan outright; it now falls through to the rendered scan
+  those pages were the reason for.
+- **A disk error mid-download cannot crash the app.** The web
+  download loop now watches its write stream from the first
+  byte; a full disk ends the job with an error instead of an
+  uncaught exception in the main process.
+- **Sign-in automation respects more kinds of human checks.**
+  Text/image captchas (including the "security code" fields
+  common on local LMS sites) now count as challenges: the app
+  fills the remembered pair but never submits past one.
+- **A slow preview cannot overwrite a newer one.** The detail
+  fetch has the same sequence guard the scan already had, plus
+  the elapsed clock and cancel button the scan page got in 5.0.
+- **Closing the app with the scan sign-in window open quits
+  fully** - no ghost process holding the tunnel and downloads.
+- **The Instagram session is encrypted at rest** with the OS
+  key store (like the remembered scan passwords), and credential
+  material no longer crosses the generic settings channel at
+  all: the renderer gets host names and booleans, never values.
+- **Path handlers are confined to the downloads folder** with a
+  real boundary check (a sibling folder sharing the name prefix
+  no longer passes), and "open" never launches an executable.
+- **A build cannot silently ship without its engines.** A
+  vendor guard runs before every packaging: yt-dlp, ffmpeg,
+  ffprobe, aria2 and the tunnel core must be present, plausibly
+  sized and real executables; the binary fetcher verifies
+  yt-dlp against its published checksums and fails on HTTP
+  errors instead of saving error pages as executables.
+- **The packaged app icon actually applies** to the window and
+  splash (it was loaded from a path outside the shipped file
+  set and silently came up empty).
+- **Renderer correctness pass:** failed searches clear their
+  skeleton cards; "reset settings" says what it did and the UI
+  actually restarts on the defaults; a live language switch
+  repaints the platform header and keeps the site page's own
+  title; empty "download selected" clicks answer instead of
+  going dead; duplicate adds say "already in queue" once;
+  repeated toasts coalesce (a 100-file download no longer stacks
+  100 toasts); the batch-paste failure hint describes what the
+  app really does, in all 7 languages; GitHub and Spotify tiles
+  have bundled icons; Pinterest lookalike domains no longer
+  receive the saved Pinterest sign-in.
+- **Engine hardening:** stall watchdogs no longer kill healthy
+  long post-processing; aria2 downloads stage to a partial file
+  and resume; curl resumes and reports progress; the tunnel's
+  identity-retry can no longer orphan its replacement process;
+  queue "move up" really swaps.
+
 ## [5.0.3] - 2026-11-20
 
 The fix release from the v5.0.1 stress campaign: a bot-walled

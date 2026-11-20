@@ -44,7 +44,7 @@ test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)'
 test('site files ride the web session first, before every plain downloader (v4.9/v4.10)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   const fnAt = src.indexOf('_downloadFile(job, proxy) {');
-  const body = src.slice(fnAt, fnAt + 16000);
+  const body = src.slice(fnAt, fnAt + 30000);
   const scanAt = body.indexOf('const useSession');
   assert.notEqual(scanAt, -1, 'a session-eligibility rule must exist');
   assert.match(body, /\(job\.fromScan \|\| job\.viaSession\)/,
@@ -135,7 +135,7 @@ test('the clipboard link catcher is gone entirely (v4.10, owner order)', () => {
 test('scan jobs get the web session cookies and site files the session flag (v4.10, main)', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /job\.fromScan && !job\.cookiesFile/, 'scan jobs resolve a cookies file');
-  assert.match(main, /scanCookiesFile\(\)/, 'the pagescan session exports its cookies');
+  assert.match(main, /scanCookiesFile\(job\.url\)/, 'the pagescan session exports cookies scoped to the job host');
   assert.match(main, /job\.kind === 'file' && !job\.headers\) job\.viaSession = true/,
     'headerless file jobs are flagged for the web session');
   assert.match(main, /fetchWebFileOnce/, 'the session fetch has a hardened single attempt');
@@ -298,13 +298,13 @@ test('web session download: a failed rename reports an error, never done (v5.0)'
 test('legacy file engines carry time caps (v5.0)', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   const fnAt = src.indexOf('_downloadFile(job, proxy) {');
-  const body = src.slice(fnAt, fnAt + 16000);
+  const body = src.slice(fnAt, fnAt + 30000);
   assert.match(body, /'--connect-timeout', '20', '--max-time', '21600'/,
     'curl: a dead route fails fast and the whole transfer is capped');
   assert.match(body, /'--connect-timeout=20', '--timeout=60'/,
     'aria2: connect and request timeouts are set');
   assert.match(src, /aria2c:-x 16 -s 16 -k 1M .*--connect-timeout=20 --timeout=60/,
     'the yt-dlp external-downloader aria2c args carry the same caps');
-  assert.equal((body.match(/rename-failed/g) || []).length, 2,
-    'both the session and the curl branch report a failed rename');
+  assert.equal((body.match(/rename-failed/g) || []).length, 4,
+    'every branch (session, curl, aria2, node) reports a failed rename');
 });

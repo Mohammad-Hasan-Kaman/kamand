@@ -12,7 +12,7 @@ const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
 const { YtdlpService, isBotWall } = require('./src/yt');
-const { getI18n, isRtl } = require('./src/i18n');
+const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
 const streammatch = require('./src/streammatch');
@@ -186,7 +186,11 @@ function showSplash() {
     alwaysOnTop: true,
     skipTaskbar: true,
     backgroundColor: theme === 'light' ? '#f4f1ea' : '#101216',
-    icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
+    // The icon loads from the renderer's copy (v5.0.4, team
+    // review): assets/ is not in the packaged file set, so the
+    // old assets/icon.png path silently produced an empty image
+    // in every shipped build.
+    icon: nativeImage.createFromPath(path.join(__dirname, 'renderer', 'assets', 'app-icon.png')),
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
   splashWin.on('closed', () => { splashWin = null; });
@@ -227,7 +231,7 @@ function createWindow(isDev) {
     minHeight: 640,
     show: false,
     title: 'Kemand',
-    icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
+    icon: nativeImage.createFromPath(path.join(__dirname, 'renderer', 'assets', 'app-icon.png')),
     backgroundColor: '#0b0e17',
     autoHideMenuBar: true,
     webPreferences: {
@@ -299,20 +303,43 @@ ipcMain.handle('lang:get', () => ({
   rtl: isRtl(state.get('language', 'fa')),
 }));
 ipcMain.handle('lang:set', (_e, lang) => {
-  state.set('language', lang);
-  const payload = { language: lang, strings: getI18n(lang), rtl: isRtl(lang) };
+  // Only a language the dictionaries actually carry may be
+  // stored (v5.0.4, team review): an arbitrary string used to be
+  // persisted verbatim and then silently masked by the i18n
+  // fallback on every later read.
+  const valid = I18N_LANGS.includes(lang) ? lang : 'fa';
+  state.set('language', valid);
+  const payload = { language: valid, strings: getI18n(valid), rtl: isRtl(valid) };
   if (win) win.webContents.send('lang:updated', payload);
   return payload;
 });
 
 // Settings
-ipcMain.handle('settings:get', (_e, key) => state.get(key, null));
+/* Credential-bearing keys never cross the generic settings
+ * channel (v5.0.4, team review): the Instagram session header
+ * and the remembered scan sign-ins live in the store for the
+ * main process's own use; the renderer gets purpose-built,
+ * value-free answers instead (ig:sessionGet's booleans,
+ * page:scan-creds' host list). */
+const SETTINGS_SECRET_KEYS = new Set(['igWebSession', 'playSessionV1', 'scanLoginCreds']);
+ipcMain.handle('settings:get', (_e, key) => (SETTINGS_SECRET_KEYS.has(key) ? null : state.get(key, null)));
 ipcMain.handle('settings:set', (_e, key, value) => {
+  if (SETTINGS_SECRET_KEYS.has(key)) return false;
   state.set(key, value);
   return true;
 });
 ipcMain.handle('settings:reset', () => {
   state.reset();
+  // A reset means a clean slate (v5.0.4, team review): the
+  // exported cookie files of every login flow used to survive
+  // it on disk. The sessions themselves live in their Chromium
+  // partitions; the plaintext exports do not get to stay.
+  try {
+    const dir = path.join(app.getPath('userData'), 'weblogin-cookies');
+    for (const f of fs.readdirSync(dir)) {
+      if (f.endsWith('.txt')) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) { /* ignore */ } }
+    }
+  } catch (_) { /* no cookie dir yet */ }
   if (tunnel) tunnel.stop();
   return true;
 });
@@ -338,11 +365,19 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 });
 
 // Theme / tunnel mode
-ipcMain.handle('theme:get', () => state.get('theme', 'dark'));
-ipcMain.handle('theme:set', (_e, theme) => { state.set('theme', theme); return true; });
+ipcMain.handle('theme:get', () => state.get('theme', 'system'));
+ipcMain.handle('theme:set', (_e, theme) => {
+  state.set('theme', ['system', 'light', 'dark'].includes(theme) ? theme : 'system');
+  return true;
+});
 ipcMain.handle('tunnelMode:get', () => state.get('tunnelMode', 'auto'));
 ipcMain.handle('tunnelMode:set', (_e, mode) => {
-  state.set('tunnelMode', mode);
+  // Normalize to the three modes the tunnel understands
+  // (v5.0.4, team review): anything else used to be stored
+  // verbatim and silently behaved as 'auto' at every read.
+  const clean = ['auto', 'tunnel', 'direct'].includes(mode) ? mode : 'auto';
+  state.set('tunnelMode', clean);
+  mode = clean;
   if (tunnel) {
     if (mode === 'direct') tunnel.stop();
     else tunnel.ensure().catch(() => {});
@@ -646,11 +681,49 @@ async function playInfo(url, proxy) {
  * Browser mode resolves to no session - nothing in the app ever
  * materialises a browser's cookies outside yt-dlp (see src/ig.js).
  */
+/* The stored Instagram session is a bearer credential (the
+ * full cookie header, sessionid included), so at rest it gets
+ * the same treatment as the remembered scan passwords (v5.0.4,
+ * team review): safeStorage ciphertext or nothing. When OS
+ * encryption is unavailable the session lives only in memory
+ * for this run - the persistent login partition can always
+ * re-derive it on the next poll. */
+let igSessionMem = null;
+function igStoreSession(built) {
+  igSessionMem = built || null;
+  if (!built) { state.set('igWebSession', null); return; }
+  if (safeStorage && safeStorage.isEncryptionAvailable()) {
+    try {
+      state.set('igWebSession', { enc: safeStorage.encryptString(JSON.stringify(built)).toString('base64') });
+      return;
+    } catch (_) { /* fall through to memory-only */ }
+  }
+  state.set('igWebSession', null);
+}
+function igLoadSession() {
+  if (igSessionMem) return igSessionMem;
+  const stored = state.get('igWebSession');
+  if (!stored) return null;
+  if (stored.enc) {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) return null;
+    try {
+      const parsed = JSON.parse(safeStorage.decryptString(Buffer.from(String(stored.enc), 'base64')));
+      if (parsed && parsed.header) { igSessionMem = parsed; return parsed; }
+    } catch (_) { /* corrupt entry */ }
+    return null;
+  }
+  if (stored.header) {
+    // Legacy plaintext entry from before v5.0.4: use it, and
+    // re-store it encrypted so the plaintext does not stay.
+    igStoreSession(stored);
+    return stored;
+  }
+  return null;
+}
+
 async function igSession(opts) {
   if (opts && opts.igWebLogin) {
-    const stored = state.get('igWebSession');
-    if (stored && stored.header) return stored;
-    return null;
+    return igLoadSession();
   }
   if (opts && opts.cookiesFile) {
     try { return ig.cookieHeaderFromText(fs.readFileSync(String(opts.cookiesFile), 'utf8')); }
@@ -687,7 +760,7 @@ async function igReadWebSession() {
 async function igPollLogin() {
   const built = await igReadWebSession();
   if (built) {
-    state.set('igWebSession', built);
+    igStoreSession(built);
     igSessionEvent({ loggedIn: true, challenge: false });
     if (igLoginWin && !igLoginWin.isDestroyed()) igLoginWin.close();
     return true;
@@ -735,17 +808,16 @@ ipcMain.handle('ig:logout', async () => {
     }
     await ses.clearStorageData({ storages: ['localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {});
   } catch (_) { /* nothing to clear */ }
-  state.set('igWebSession', null);
+  igStoreSession(null);
   igSessionEvent({ loggedIn: false, challenge: false });
   return true;
 });
 ipcMain.handle('ig:sessionGet', async () => {
-  const stored = state.get('igWebSession');
-  if (stored && stored.header) return { loggedIn: true, challenge: false };
+  if (igLoadSession()) return { loggedIn: true, challenge: false };
   // A login may have completed in a previous run: the partition is
   // persistent, so re-read it once before declaring logged-out.
   const built = await igReadWebSession();
-  if (built) { state.set('igWebSession', built); return { loggedIn: true, challenge: false }; }
+  if (built) { igStoreSession(built); return { loggedIn: true, challenge: false }; }
   return { loggedIn: false, challenge: false };
 });
 
@@ -1060,8 +1132,18 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   // status event and stale after any reconnect. When the renderer did not
   // pin a route, wait for the tunnel attempt to settle first: a download
   // spawned on the wrong route hangs in extraction at 0% with no fallback.
+  // The wait is bounded exactly like settleRoute's (v5.0.4, team
+  // review): this was the one call site that kept the unbounded
+  // form, so a download started during a tunnel rebuild could
+  // sit at 0% for the whole four-protocol scan before yt-dlp
+  // was even spawned.
   if (!proxy && tunnel) {
-    try { await tunnel.ensure(); } catch (_) { /* proceed on current route */ }
+    try {
+      await Promise.race([
+        tunnel.ensure(),
+        new Promise((r) => setTimeout(r, 2500)),
+      ]);
+    } catch (_) { /* proceed on current route */ }
   }
   // An in-app login rides the job as a flag; it becomes the
   // derived cookies file here, before the engine (and its
@@ -1077,7 +1159,7 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   // as a file here (v4.10) - without them a course stream behind
   // the academy's login only ever met the sign-in page.
   if (job && job.fromScan && !job.cookiesFile) {
-    const f = await scanCookiesFile().catch(() => null);
+    const f = await scanCookiesFile(job.url).catch(() => null);
     if (f) job.cookiesFile = f;
   }
   // Plain site files (no API headers) ride the web session first,
@@ -1179,7 +1261,7 @@ function throwIfScanAborted(ctl) {
   if (ctl && ctl.signal.aborted) throw new Error('scan-cancelled');
 }
 
-function scanSession(mode) {
+async function scanSession(mode) {
   const ses = session.fromPartition('persist:pagescan');
   let rules = '';
   if (mode && mode !== 'direct' && mode !== 'tunnel') {
@@ -1187,11 +1269,18 @@ function scanSession(mode) {
   } else if (mode !== 'direct' && tunnel && tunnel.usingTunnel) {
     rules = `socks5://127.0.0.1:${tunnel.port}`;
   }
-  ses.setProxy({
-    mode: rules ? 'fixed_servers' : 'direct',
-    proxyRules: rules,
-    proxyBypassRules: '<local>',
-  }).catch(() => {});
+  // The proxy change is AWAITED (v5.0.4, team review): the old
+  // fire-and-forget call let an attempt - or the sign-in window -
+  // start on the PREVIOUS route (a "direct" attempt silently
+  // riding the tunnel, or a sign-in page loading over the wrong
+  // route on a filtered connection).
+  try {
+    await ses.setProxy({
+      mode: rules ? 'fixed_servers' : 'direct',
+      proxyRules: rules,
+      proxyBypassRules: '<local>',
+    });
+  } catch (_) { /* a failed proxy set must not sink the scan */ }
   return ses;
 }
 
@@ -1235,7 +1324,7 @@ async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
 }
 
 async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
-  const ses = scanSession(lastScanMode || undefined);
+  const ses = await scanSession(lastScanMode || undefined);
   const ctl = new AbortController();
   const onAbort = () => { try { ctl.abort(); } catch (_) { /* ignore */ } };
   if (signal) {
@@ -1261,8 +1350,24 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     const res = await ses.fetch(url, { headers: SCAN_UA, signal: ctl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!res.body) throw new Error('empty response');
+    // The session fetch follows redirects silently - the host it
+    // LANDED on is checked before a single byte is written
+    // (v5.0.4, team review): an allowed address that redirects
+    // to a blocked host must not download blocked content.
+    if (providers.isBlocked(res.url || url)) throw new Error('blocked by the built-in filter');
     const total = Number(res.headers.get('content-length')) || 0;
     const out = fs.createWriteStream(partPath);
+    // Write errors are captured from the START (v5.0.4, team
+    // review): the old loop awaited 'drain' with no 'error'
+    // listener attached, so a mid-download disk-full escaped
+    // as an uncaught exception in the main process - and a loop
+    // parked on the drain promise never settled at all, beyond
+    // the reach of the watchdog and the hard cap alike.
+    let outErr = null;
+    let outErrReject = null;
+    const outFailed = new Promise((_, rej) => { outErrReject = rej; });
+    outFailed.catch(() => { /* raced in the loop; never unhandled */ });
+    out.on('error', (e) => { if (!outErr) { outErr = e; outErrReject(e); } });
     const reader = res.body.getReader();
     let received = 0;
     // The rate floor judges the BODY, not the wait for headers:
@@ -1274,6 +1379,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (outErr) throw outErr;
         armWatchdog();
         received += value.length;
         const now = Date.now();
@@ -1285,7 +1391,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
           floorWindowBytes = received;
         }
         if (!out.write(Buffer.from(value))) {
-          await new Promise((r) => out.once('drain', r));
+          await Promise.race([new Promise((r) => out.once('drain', r)), outFailed]);
         }
         if (onProgress) onProgress(received, total);
       }
@@ -1295,8 +1401,8 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     }
     if (watchdog) clearTimeout(watchdog);
     await new Promise((resolve, reject) => {
-      out.once('error', reject);
-      out.end(() => resolve());
+      if (outErr) { reject(outErr); return; }
+      out.end(() => (outErr ? reject(outErr) : resolve()));
     });
     return { size: received };
   } finally {
@@ -1336,9 +1442,14 @@ function webCookiesText(cookies) {
   return lines.length > 1 ? lines.join('\n') + '\n' : '';
 }
 
-async function scanCookiesFile() {
+async function scanCookiesFile(forUrl) {
   let cookies = [];
-  try { cookies = await session.fromPartition('persist:pagescan').cookies.get({}); }
+  // Scoped to the job's own URL (v5.0.4, team review): the old
+  // export wrote EVERY cookie of the scan session - every site
+  // ever scanned or signed into, session tokens included - into
+  // one standing plaintext file. cookies.get({ url }) returns
+  // exactly what a request to that address would carry.
+  try { cookies = await session.fromPartition('persist:pagescan').cookies.get(forUrl ? { url: forUrl } : {}); }
   catch (_) { return null; }
   const text = webCookiesText(cookies);
   const file = path.join(app.getPath('userData'), 'weblogin-cookies', 'pagescan.txt');
@@ -1474,7 +1585,7 @@ async function renderPageForScan(ses, url, ctl, deadline) {
  * attempt open for minutes - and auto mode runs two attempts -
  * behind a single static "scanning…" line. */
 async function attemptScan(url, mode, ctl, overallDeadline) {
-  const ses = scanSession(mode);
+  const ses = await scanSession(mode);
   const deadline = Math.min(Date.now() + 60000, overallDeadline || Infinity);
   const left = () => Math.max(0, deadline - Date.now());
   throwIfScanAborted(ctl);
@@ -1485,16 +1596,21 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   let probeUrl = url;
   try {
     const res = await ses.fetch(url, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(15000, left())) });
-    probeUrl = res.url || url;
-    if (!res.ok) throw new Error('page-scan-failed');
+    probeUrl = pagescan.scanResolve(res.url || url, url) || url;
     const ctype = String(res.headers.get('content-type') || '');
-    if (!/text\/html|xhtml/i.test(ctype)) {
-      if (/^(video|audio)\//i.test(ctype) || /^application\/octet-stream/i.test(ctype) || /^application\/pdf/i.test(ctype)) {
-        return { title: '', items: [{ url: probeUrl, name: pagescan.scanNameOf(probeUrl), kind: 'file', ext: pagescan.scanExtOf(probeUrl) }] };
-      }
-      throw new Error('page-scan-failed');
+    if (/^(video|audio)\//i.test(ctype) || /^application\/octet-stream/i.test(ctype) || /^application\/pdf/i.test(ctype)) {
+      return { title: '', items: [{ url: probeUrl, name: pagescan.scanNameOf(probeUrl), kind: 'file', ext: pagescan.scanExtOf(probeUrl) }] };
     }
-    probeHtml = (await res.text()).slice(0, 8 * 1024 * 1024);
+    if (res.ok && /text\/html|xhtml/i.test(ctype)) {
+      probeHtml = (await res.text()).slice(0, 8 * 1024 * 1024);
+    }
+    // Anything else - an HTTP error status (401/403/503 from a
+    // shield or an auth layer), a missing or odd content type -
+    // is NOT a scan failure (v5.0.4, team review): the hidden
+    // render below exists precisely for those pages - it runs
+    // the shield's JavaScript and earns the clearance cookie.
+    // The old gate threw page-scan-failed here and the render
+    // never ran, so shielded and login pages failed outright.
   } catch (e) {
     if (e && e.message === 'page-scan-failed') throw e;
     throwIfScanAborted(ctl);
@@ -1512,6 +1628,11 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   throwIfScanAborted(ctl);
   const html = (rendered && rendered.html) || probeHtml;
   const finalUrl = (rendered && rendered.finalUrl) || probeUrl;
+  // A redirect may not smuggle the scan onto a blocked host
+  // (v5.0.4, team review): the entry check saw only the address
+  // as typed - the page actually reached is checked again here,
+  // before its files are listed.
+  if (providers.isBlocked(finalUrl)) throw new Error('blocked-by-user-list');
   if (!html) throw new Error('page-scan-failed');
   const parsed = pagescan.parsePageFiles(html, finalUrl);
   const items = parsed.items.slice();
@@ -1541,6 +1662,7 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
       if (!r.ok) continue;
       const ct = String(r.headers.get('content-type') || '');
       const furl = r.url || link.url;
+      if (providers.isBlocked(furl)) continue; // redirect to a blocked host (v5.0.4)
       if (/text\/html|xhtml/i.test(ct)) {
         const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
         for (const it of pagescan.parsePageFiles(fh, furl).items) {
@@ -1578,6 +1700,12 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
 
 ipcMain.handle('page:scan', async (_e, url, proxy) => {
   assertNotBlocked(url);
+  // Only web pages are scannable (v5.0.4, team review): every
+  // other URL entry point in this file already requires http(s);
+  // without the check a file:// address reached loadURL in the
+  // session-carrying scan window and turned the scanner into a
+  // local-file reader.
+  if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('invalid-url');
   // One scan at a time (v5.0): a second concurrent scan raced
   // the first one's remembered route and doubled the hidden
   // render windows. The renderer disables its button while a
@@ -1597,7 +1725,13 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
     const overallDeadline = Date.now() + 120000;
     const directKind = pagescan.scanKindOf(url);
     if (directKind) {
-      return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
+      // The shortcut returns the address as given - strip any
+      // embedded credentials first (v5.0.4, team review): this
+      // path never passed through scanResolve, so a pasted
+      // user:password@host link leaked the pair into the result
+      // list, the download job and the history.
+      const cleanUrl = pagescan.scanResolve(url, url) || url;
+      return { title: '', items: [{ url: cleanUrl, name: pagescan.scanNameOf(cleanUrl), kind: directKind, ext: pagescan.scanExtOf(cleanUrl) }] };
     }
     // Route modes for this scan (routes.js semantics): 'direct'
     // pins the direct route, an explicit proxy pins it, auto ('')
@@ -1710,6 +1844,20 @@ function loadScanCreds(host) {
   } catch (_) { return null; }
 }
 
+/* The renderer's value-free view of the remembered pairs
+ * (v5.0.4, team review): which hosts have one on file, and
+ * forgetting one. The pairs themselves never cross IPC - the
+ * generic settings channel refuses this key outright. */
+ipcMain.handle('page:scan-creds', () => Object.keys(scanCredsAll()));
+ipcMain.handle('page:scan-creds-forget', (_e, host) => {
+  if (!host || typeof host !== 'string') return false;
+  const all = scanCredsAll();
+  if (!(host in all)) return false;
+  delete all[host];
+  state.set('scanLoginCreds', all);
+  return true;
+});
+
 /**
  * Watch the scan login window for a completed sign-in and close
  * it once the user is in (v5.0.1). The rescan only ever ran when
@@ -1771,7 +1919,8 @@ function watchScanLogin(win, targetUrl) {
   let streak = 0;
   let sawPassword = false;
   let stopped = false;
-  let timer = null;
+  let pollTimer = null;
+  let formPresent = false;
   const state = { formHost: null, verdict: false };
   // The pair the form shows, folded poll by poll; the handler
   // files it under the form host when the sign-in completes.
@@ -1791,7 +1940,7 @@ function watchScanLogin(win, targetUrl) {
     slog('watch: stopped');
     stopped = true;
     clearTimeout(grace);
-    if (timer) clearInterval(timer);
+    if (pollTimer) clearTimeout(pollTimer);
   };
   // One probe per tick: the password verdict plus the transfer
   // test. isTransferPage travels into the page as source - it is
@@ -1805,10 +1954,10 @@ function watchScanLogin(win, targetUrl) {
     + ' hasPassword: !!document.querySelector("input[type=\\"password\\"]") },'
     + ' (' + pagescan.probeSignInForm.toString() + ')())';
   const runPageScript = (src) => {
-    if (stopped || win.isDestroyed()) return;
+    if (stopped || win.isDestroyed()) return Promise.resolve(null);
     try {
-      raceTimeout(win.webContents.executeJavaScript(src, true), LOGIN_WATCH_PROBE_MS, null);
-    } catch (_) { /* the page may have navigated away mid-fill */ }
+      return raceTimeout(win.webContents.executeJavaScript(src, true), LOGIN_WATCH_PROBE_MS, null);
+    } catch (_) { /* the page may have navigated away mid-fill */ return Promise.resolve(null); }
   };
   /* A poll that found the sign-in form: fold the pair it shows
    * into the buffer, trace the challenge as it comes and goes,
@@ -1836,6 +1985,18 @@ function watchScanLogin(win, targetUrl) {
     if (!saved) return;
     if (!fillAttempted) {
       fillAttempted = true;
+      // Never fight the user for the form (v5.0.4, team review):
+      // if the fields already hold a DIFFERENT pair, the user is
+      // signing in themselves - another account, a new password -
+      // and overwriting their typing with the stale saved pair
+      // would cost a failed attempt on strict sites. Their own
+      // success still overwrites the saved pair via credBox.
+      const userDriving = (probe.pass && probe.pass !== saved.pass)
+        || (probe.user && saved.user && probe.user !== saved.user);
+      if (userDriving) {
+        slog('watch: form holds a different pair - user is driving, no autofill');
+        return;
+      }
       const submitNow = pagescan.shouldAutoSubmit({
         hasPassword: true, hasChallenge: !!probe.hasChallenge,
         attempted: submitAttempted, hasCreds: true,
@@ -1847,11 +2008,15 @@ function watchScanLogin(win, targetUrl) {
     }
     // Filled on an earlier poll, with a challenge holding the
     // submit back: the form is still here and the challenge is
-    // gone - finish the sign-in the user started.
+    // gone - finish the sign-in the user started. The form must
+    // still show the SAVED pair (v5.0.4): if the earlier fill
+    // never landed (the page navigated mid-script), submitting
+    // whatever the form happens to hold would send the wrong
+    // thing - the user's own submit is the fallback there.
     if (pagescan.shouldAutoSubmit({
       hasPassword: true, hasChallenge: !!probe.hasChallenge,
       attempted: submitAttempted, hasCreds: true,
-    })) {
+    }) && probe.user === saved.user && probe.pass === saved.pass) {
       submitAttempted = true;
       slog('watch: autosubmit after challenge host=' + currentHost);
       runPageScript(pagescan.buildAutoSubmitScript());
@@ -1883,6 +2048,7 @@ function watchScanLogin(win, targetUrl) {
       + ' streak=' + streak
       + ' isLoading=' + win.webContents.isLoading());
     if (!probe || typeof probe !== 'object') return; /* probe failed: ignore this tick */
+    formPresent = !!probe.hasPassword;
     // The FIRST host a password form appears on is where the
     // account lives; a later form (the scanned site's own,
     // after a handoff that did not take) does not rewrite it.
@@ -1914,8 +2080,22 @@ function watchScanLogin(win, targetUrl) {
   };
   const grace = setTimeout(() => {
     if (stopped) return;
-    timer = setInterval(check, LOGIN_WATCH_POLL_MS);
-    if (timer && typeof timer.unref === 'function') timer.unref();
+    // A self-scheduling loop, not setInterval (v5.0.4, team
+    // review): a slow probe (up to the 3 s race) can no longer
+    // overlap the next tick and double-count the verdict streak,
+    // and while the sign-in form is on screen the loop polls at
+    // typing speed (700 ms) - at the old flat 2 s, a fast
+    // sign-in could file a TRUNCATED password as the remembered
+    // pair, because the buffer only ever holds the last poll's
+    // reading of the form.
+    const loop = async () => {
+      if (stopped) return;
+      await check();
+      if (stopped) return;
+      pollTimer = setTimeout(loop, formPresent ? 700 : LOGIN_WATCH_POLL_MS);
+      if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+    };
+    loop();
   }, LOGIN_WATCH_GRACE_MS);
   if (grace && typeof grace.unref === 'function') grace.unref();
   win.on('closed', stop);
@@ -1935,6 +2115,10 @@ ipcMain.handle('page:scan-login', async (_e, payload) => {
   slog('scan-login invoked url=' + openUrl + ' target=' + targetUrl);
   assertNotBlocked(openUrl);
   assertNotBlocked(targetUrl);
+  // http(s) only, like page:scan (v5.0.4, team review): a
+  // file:// or other local scheme must never load in the
+  // session-carrying sign-in window.
+  if (!/^https?:\/\//i.test(String(openUrl || ''))) throw new Error('invalid-url');
   if (scanLoginWin && !scanLoginWin.isDestroyed()) {
     slog('scan-login: existing window focused, no new window');
     scanLoginWin.focus();
@@ -1942,12 +2126,13 @@ ipcMain.handle('page:scan-login', async (_e, payload) => {
   }
   let host = 'Kemand';
   try { host = new URL(openUrl).host || host; } catch (_) { /* keep default */ }
+  const scanSes = await scanSession(lastScanMode || undefined);
   scanLoginWin = new BrowserWindow({
     width: 1020,
     height: 780,
     title: host,
     autoHideMenuBar: true,
-    webPreferences: { session: scanSession(lastScanMode || undefined), sandbox: true, contextIsolation: true },
+    webPreferences: { session: scanSes, sandbox: true, contextIsolation: true },
   });
   const win = scanLoginWin;
   slog('scan-login: window created');
@@ -2036,12 +2221,39 @@ ipcMain.handle('paths:pickFile', async () => {
   if (r.canceled) return null;
   return r.filePaths[0];
 });
+/* Downloads-tree confinement for the path handlers (v5.0.4,
+ * team review). The old delete guard was a raw startsWith on
+ * resolved strings: a sibling folder sharing the name prefix
+ * (Videos-backup next to Videos) passed it, while a differently
+ * cased drive letter failed it the other way. path.relative is
+ * boundary-correct: inside means the root itself or a relative
+ * path with no '..' hop out of it. */
+function downloadsRoot() {
+  const saved = state.get('downloadDir');
+  return path.resolve(saved && fs.existsSync(saved) ? saved : app.getPath('videos'));
+}
+function insideDownloads(p) {
+  if (!p || typeof p !== 'string') return false;
+  let rel;
+  try { rel = path.relative(downloadsRoot(), path.resolve(p)); } catch (_) { return false; }
+  if (rel === '') return true;
+  if (path.isAbsolute(rel)) return false;
+  const norm = process.platform === 'win32' ? rel.toLowerCase() : rel;
+  return norm !== '..' && !norm.startsWith('..' + path.sep);
+}
+const EXECUTABLE_EXTS = new Set(['.exe', '.bat', '.cmd', '.lnk', '.msi', '.com', '.scr',
+  '.ps1', '.vbs', '.js', '.jse', '.wsf', '.wsh', '.msc', '.reg', '.hta', '.cpl']);
 ipcMain.handle('paths:open', async (_e, p) => {
   if (!p || typeof p !== 'string') return false;
+  // Confined to the downloads tree, and never an executable
+  // (v5.0.4, team review): shell.openPath LAUNCHES .exe/.bat/
+  // .lnk targets, and this handler used to accept any path on
+  // the disk. Downloads and their folders are all it is for.
+  if (EXECUTABLE_EXTS.has(path.extname(p).toLowerCase())) return false;
   try {
-    if (fs.existsSync(p)) { shell.openPath(p); return true; }
+    if (insideDownloads(p) && fs.existsSync(p)) { shell.openPath(p); return true; }
     const dir = path.dirname(p);
-    if (fs.existsSync(dir)) { shell.openPath(dir); return true; }
+    if (insideDownloads(dir) && fs.existsSync(dir)) { shell.openPath(dir); return true; }
   } catch (_) { /* ignore */ }
   return false;
 });
@@ -2077,8 +2289,7 @@ function mediaKind(ext) {
   return null;
 }
 ipcMain.handle('library:list', async () => {
-  const dir = state.get('downloadDir') && fs.existsSync(state.get('downloadDir'))
-    ? state.get('downloadDir') : app.getPath('videos');
+  const dir = downloadsRoot();
   const out = [];
   const walk = (d, depth) => {
     let entries = [];
@@ -2141,10 +2352,10 @@ ipcMain.handle('library:list', async () => {
 });
 ipcMain.handle('library:delete', async (_e, p) => {
   if (!p || typeof p !== 'string') return false;
-  const dir = state.get('downloadDir') || app.getPath('videos');
   const resolved = path.resolve(p);
-  // only ever delete inside the downloads folder tree
-  if (!resolved.startsWith(path.resolve(dir))) return false;
+  // Only ever delete inside the downloads folder tree - with a
+  // real boundary check, not a string prefix (v5.0.4).
+  if (!insideDownloads(resolved)) return false;
   try { fs.rmSync(resolved, { force: true }); return true; } catch (_) { return false; }
 });
 // Local thumbnail inside a completed download's own folder (history
@@ -2157,6 +2368,10 @@ ipcMain.handle('library:delete', async (_e, p) => {
 // grabbed frame of that video (shared cache with the Library).
 ipcMain.handle('paths:thumbInDir', async (_e, dir) => {
   if (!dir || typeof dir !== 'string') return '';
+  // Download folders only (v5.0.4, team review): this handler
+  // lists a directory and frame-grabs from it, and used to do
+  // so for any path on the disk.
+  if (!insideDownloads(dir)) return '';
   try {
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return '';
     const names = fs.readdirSync(dir);
@@ -2181,7 +2396,7 @@ ipcMain.handle('paths:thumbInDir', async (_e, dir) => {
 
 // GIF conversion of a downloaded video (bundled ffmpeg).
 ipcMain.handle('media:toGif', async (_e, p) => {
-  if (!p || typeof p !== 'string' || !fs.existsSync(p)) {
+  if (!p || typeof p !== 'string' || !fs.existsSync(p) || !insideDownloads(p)) {
     return { ok: false, error: 'file not found' };
   }
   return yt.toGif(p);
@@ -2206,6 +2421,18 @@ function closeLoginWindows() {
   }
   for (const t of wlTimers.values()) clearInterval(t);
   wlTimers.clear();
+  // The scan sign-in window and an in-flight scan belong to the
+  // main window too (v5.0.4, team review): until now neither was
+  // torn down here, so closing the main window with the scan
+  // sign-in open left the whole app - tunnel, download children,
+  // timers - running with no UI anywhere, the v4.7 ghost in a
+  // newer coat. Closing the sign-in window resolves its pending
+  // handler as a manual close, exactly as if the user had shut
+  // it themselves.
+  if (scanLoginWin && !scanLoginWin.isDestroyed()) scanLoginWin.close();
+  scanLoginWin = null;
+  if (scanCtl) { try { scanCtl.abort(); } catch (_) { /* ignore */ } }
+  if (scanRenderWin && !scanRenderWin.isDestroyed()) scanRenderWin.destroy();
 }
 
 /**
@@ -2230,6 +2457,13 @@ app.on('before-quit', () => {
   }
   watchdogTimer = retryTimer = monitorTimer = null;
   closeLoginWindows();
+  // The scan session's exported cookies are per-job working
+  // material (v5.0.4): they are re-exported, scoped to the job's
+  // own address, whenever a scan download needs them - they do
+  // not get to sit on disk between runs.
+  try {
+    fs.unlinkSync(path.join(app.getPath('userData'), 'weblogin-cookies', 'pagescan.txt'));
+  } catch (_) { /* none */ }
   if (yt && typeof yt.killAll === 'function') yt.killAll();
   if (tunnel) tunnel.stop();
 });

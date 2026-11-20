@@ -156,8 +156,8 @@ test('v501 cross-host login: the renderer files and reuses the learned sign-in h
     'a pairing is only filed when the form host differs from the scanned host');
   assert.match(appJs, /learned \? 'https:\/\/' \+ learned \+ '\/' : targetUrl/,
     'with a learned host, the login button opens https://<formHost>/ directly');
-  assert.match(appJs, /if \(!res \|\| res\.loggedIn\) runScan\(\);/,
-    'the rescan runs on the reported sign-in, as it did on the old bare true');
+  assert.match(appJs, /if \(!res \|\| res\.loggedIn\) \{[\s\S]{0,700}?runScan\(\);/,
+    'the rescan runs on the reported sign-in, as it did on the old bare true (v5.0.4: via the pendingLoginCheck bookkeeping)');
 });
 
 test('v501 cross-host login: the other-site form rides the same window flow', () => {
@@ -240,12 +240,12 @@ test('v501 challenges: auto-submit waits for the user, then finishes alone', () 
 });
 
 test('v501 remembered sign-ins: the renderer offers the note and the forget action', () => {
-  assert.match(appJs, /K\.settingGet\('scanLoginCreds'\)/,
-    'the renderer loads the saved-pair map (keys only, for the note)');
+  assert.match(appJs, /K\.scanCredsHosts\(\)/,
+    'the renderer loads the saved-pair HOST LIST only (v5.0.4: the pairs never cross IPC)');
   assert.match(appJs, /delete scanLoginCreds\[host\];/,
-    'forgetting removes the pair for the sign-in host');
-  assert.match(appJs, /K\.settingSet\('scanLoginCreds', scanLoginCreds\)/,
-    'the forget is written back to the settings store');
+    'forgetting removes the host from the local presence map');
+  assert.match(appJs, /K\.scanCredsForget\(host\)/,
+    'the forget itself is a main-side delete through the dedicated channel');
   assert.match(appJs, /updateScanLoginAutoNote\(\);/,
     'the login offer refreshes the saved-account note when it appears');
   assert.match(indexHtml, /id="scan-login-auto"/,

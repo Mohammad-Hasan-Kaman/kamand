@@ -14,10 +14,17 @@ const { execFileSync } = require('child_process');
 const zlib = require('zlib');
 
 // curl.exe is used for everything (it honours the proxy env vars that
-// restricted networks need; Node's fetch does not).
+// restricted networks need; Node's fetch does not). --fail is part of
+// the deal (v5.0.4, team review): without it an HTTP error page could
+// be saved as yt-dlp.exe and the script still printed "ok".
 const PROXY = process.env.https_proxy || process.env.HTTPS_PROXY || '';
 function curlArgs(extra) {
-  return ['-sSL', '--retry', '5', '--retry-all-errors', ...(PROXY ? ['-x', PROXY] : []), ...extra];
+  return ['-fsSL', '--retry', '5', '--retry-all-errors', ...(PROXY ? ['-x', PROXY] : []), ...extra];
+}
+
+function sha256Of(file) {
+  const crypto = require('crypto');
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
 function dl(url, dest) {
@@ -68,10 +75,23 @@ async function main() {
   fs.copyFileSync(path.join(tmp, 'aether.exe'), path.join(vendor, 'aether', 'aether.exe'));
   console.log('aether ok');
 
-  // 2) yt-dlp
+  // 2) yt-dlp - verified against the release's own SHA2-256SUMS
+  //    (v5.0.4, team review): a download that is not the real
+  //    binary never reaches vendor/.
   const ydlUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
-  dl(ydlUrl, path.join(vendor, 'yt-dlp', 'yt-dlp.exe'));
-  console.log('yt-dlp ok');
+  const ydlDest = path.join(vendor, 'yt-dlp', 'yt-dlp.exe');
+  dl(ydlUrl, ydlDest);
+  const sumsPath = path.join(tmp, 'SHA2-256SUMS');
+  dl('https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS', sumsPath);
+  const sums = fs.readFileSync(sumsPath, 'utf8');
+  const line = sums.split(/\r?\n/).find((l) => /yt-dlp\.exe\s*$/.test(l.trim()));
+  if (!line) throw new Error('yt-dlp.exe not listed in SHA2-256SUMS');
+  const expected = line.trim().split(/\s+/)[0].toLowerCase();
+  const actual = sha256Of(ydlDest);
+  if (actual !== expected) {
+    throw new Error(`yt-dlp.exe checksum mismatch (expected ${expected}, got ${actual})`);
+  }
+  console.log('yt-dlp ok (sha256 verified)');
 
   // 3) ffmpeg essentials (just the two exe files) - asset names are versioned,
   //    so pick the one matching ..._essentials_build.zip from the latest release
@@ -109,6 +129,14 @@ async function main() {
   console.log('aria2 ok');
 
   fs.rmSync(tmp, { recursive: true, force: true });
+
+  // Final sanity (v5.0.4): every binary present, plausibly sized
+  // and a real Windows executable - the same guard predist runs.
+  const { checkVendor } = require('./check-vendor');
+  const problems = checkVendor(vendor);
+  if (problems.length) {
+    throw new Error('fetched binaries failed verification: ' + problems.join('; '));
+  }
   console.log('ALL BINARIES READY');
 }
 

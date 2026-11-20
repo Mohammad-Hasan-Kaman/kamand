@@ -10,7 +10,9 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const https = require('https');
+const http = require('http');
 const aparat = require('./aparat');
+const { isBlocked } = require('./providers');
 const files = require('./files');
 
 /* ------------------------------------------- YouTube bot-wall rotation
@@ -71,9 +73,31 @@ class YtdlpService extends EventEmitter {
     this._ffmpeg = null;
     this._aria2 = undefined;
     this._jobs = new Map(); // id -> child process
+    // Cancellation registry (v5.0.4, team review F1/F2): every run of
+    // download()/_downloadFile() creates a fresh control object and
+    // registers it here; cancel() flips its flag. Engine close/error
+    // handlers close over THEIR run's object, so a run the user
+    // cancelled stays silent (no retry-ladder resurrection, no
+    // spurious error event) while a later legitimate re-run of the
+    // same job id - which creates a new object - is unaffected.
+    this._ctls = new Map(); // id -> { canceled: boolean }
+    this._subJobs = new Map(); // id -> subtitle-pass child process
+    this._destClaims = new Map(); // id -> landing path claimed in _activeDests
     // Optional main-process hook (v4.9): fetch a page-scan file
     // through the scan session itself - see _downloadFile.
     this._fetchViaSession = hooks.fetchViaSession || null;
+  }
+
+  /** Fresh cancellation control for one run of a job id. */
+  _newCtl(id) {
+    const ctl = { canceled: false };
+    this._ctls.set(id, ctl);
+    return ctl;
+  }
+
+  _isCanceled(id) {
+    const ctl = this._ctls.get(id);
+    return !!(ctl && ctl.canceled);
   }
 
   binPath() {
@@ -113,11 +137,17 @@ class YtdlpService extends EventEmitter {
 
   _exec(args, timeoutMs) {
     return new Promise((resolve, reject) => {
-      execFile(this.binPath(), args, {
+      const child = execFile(this.binPath(), args, {
         windowsHide: true,
         maxBuffer: 256 * 1024 * 1024,
         timeout: timeoutMs || 120000,
       }, (err, stdout, stderr) => {
+        // A timed-out yt-dlp is a PyInstaller one-file build: killing
+        // the bootloader alone can leave its inner process running
+        // (v5.0.4 team review F13). Take the whole tree down.
+        if (err && child.pid && process.platform === 'win32') {
+          try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { /* ignore */ }
+        }
         const out = String(stdout || '').trim();
         // yt-dlp prints a literal `null` on some failures
         if (err || !out || out === 'null' || out.toLowerCase().startsWith('error:')) {
@@ -676,6 +706,7 @@ class YtdlpService extends EventEmitter {
     // one output file interleave their progress lines (the bar jumped
     // back and forth) and corrupt each other's .part files.
     if (this._jobs.has(id)) return id;
+    const ctl = this._newCtl(id);
 
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
 
@@ -690,6 +721,12 @@ class YtdlpService extends EventEmitter {
 
     // One subtitle-only pass: same output template, same route and
     // account options as the main run, media skipped.
+    // v5.0.4 (team review F3): the pass is TRACKED - registered in
+    // _subJobs so cancel()/killAll() can reach it, bounded by a
+    // 120 s timeout, and its stdout is drained (an undrained pipe
+    // blocks the child mid-write at 64 KB). Before this the pass
+    // could hang forever: the job sat in "merging", its queue slot
+    // leaked, cancel was a no-op, and the child survived app quit.
     const fetchSubsOnce = () => new Promise((resolve) => {
       const sArgs = [
         '--no-warnings', '--skip-download', '--no-playlist',
@@ -708,9 +745,23 @@ class YtdlpService extends EventEmitter {
         resolve({ ok: false, rateLimited: false });
         return;
       }
+      this._subJobs.set(id, sChild);
+      let doneOnce = false;
+      const finish = (r) => {
+        if (doneOnce) return;
+        doneOnce = true;
+        clearTimeout(killTimer);
+        if (this._subJobs.get(id) === sChild) this._subJobs.delete(id);
+        resolve(r);
+      };
+      const killTimer = setTimeout(() => {
+        this._killChild(sChild);
+        finish({ ok: false, rateLimited: false });
+      }, 120000);
+      if (sChild.stdout) sChild.stdout.on('data', () => { /* drain */ });
       if (sChild.stderr) sChild.stderr.on('data', (c) => { errText += c.toString(); });
-      sChild.on('error', () => resolve({ ok: false, rateLimited: false }));
-      sChild.on('close', (c) => resolve({
+      sChild.on('error', () => finish({ ok: false, rateLimited: false }));
+      sChild.on('close', (c) => finish({
         ok: c === 0,
         rateLimited: /429|Too Many Requests/i.test(errText),
       }));
@@ -731,11 +782,21 @@ class YtdlpService extends EventEmitter {
       // Stall watchdog measures PROGRESS, not output: yt-dlp retry warnings
       // on stderr used to reset the old activity timer forever, so a job on
       // a dead route sat at 0% indefinitely and held its queue slot.
+      // v5.0.4 (team review F4): two healthy phases emit no parsable
+      // progress lines and were killed as "stalled" - extraction before
+      // the first progress line (its real work shows on stdout, so any
+      // stdout activity refreshes the timer; stderr deliberately does
+      // not) and post-processing (a long merge / audio re-encode runs
+      // minutes after its single log line, so that phase gets a
+      // 10-minute budget instead of 3).
       let lastProgress = Date.now();
+      let stallBudget = 180000;
       const hangWatch = setInterval(() => {
-        if (Date.now() - lastProgress > 180000) {
+        if (ctl.canceled) { clearInterval(hangWatch); return; }
+        if (Date.now() - lastProgress > stallBudget) {
           clearInterval(hangWatch);
           this._jobs.delete(id);
+          this._ctls.delete(id);
           settled = true;
           const { spawn: sp } = require('child_process');
           try { sp('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { child.kill('SIGTERM'); }
@@ -759,18 +820,22 @@ class YtdlpService extends EventEmitter {
         return parts[curPart];
       };
       const pushProgress = (speedKb, eta) => {
+        // Any progress-shaped line is activity - including the ones
+        // whose total is unknown (live/HLS downloads), which used to
+        // leave the watchdog blind until it killed a healthy job.
+        lastProgress = Date.now();
         let tot = 0;
         let down = 0;
         for (const p of parts) { tot += p.totalKb || 0; down += p.downKb || 0; }
         if (!tot) return;
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
-        lastProgress = Date.now();
         const bucket = Math.floor(shownPct * 10);
         if (bucket === lastSentBucket) return;
         lastSentBucket = bucket;
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
       };
       child.stdout.on('data', (chunk) => {
+        lastProgress = Date.now(); // extraction-phase activity (F4)
         for (const line of chunk.toString().split('\n')) {
           const dest = /\[download\] Destination: (.+)$/.exec(line);
           if (dest) {
@@ -805,6 +870,7 @@ class YtdlpService extends EventEmitter {
             pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
             lastProgress = Date.now();
+            stallBudget = 600000; // post-processing may run silently for minutes (F4)
             send({ type: 'merging', message: 'merging' });
           }
         }
@@ -825,15 +891,20 @@ class YtdlpService extends EventEmitter {
         // 'downloading' forever and its queue slot leaks.
         clearInterval(hangWatch);
         this._jobs.delete(id);
+        // A cancelled run stays silent (F1/F2): cancel() already
+        // emitted the only terminal event this run may produce.
+        if (ctl.canceled) { settled = true; return; }
         if (!settled) {
           settled = true;
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
+          this._ctls.delete(id);
           send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
         }
       });
 
       child.on('close', (code) => {
         this._jobs.delete(id);
+        if (ctl.canceled) { settled = true; return; } // F1/F2: no ladder, no error, no done
         if (settled) return;
         settled = true;
         if (code !== 0) {
@@ -846,21 +917,26 @@ class YtdlpService extends EventEmitter {
             return;
           }
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
+          this._ctls.delete(id);
           send({ type: 'error', message: lastError || `exited with code ${code}` });
           return;
         }
         const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
-        if (!subArgs.length) { send(doneEv); return; }
+        if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
         // The media is complete; subtitles follow as their own step. A
         // rate-limited (429) pass is retried once after a pause; any other
         // failure only warns - it never fails the finished download.
+        // A cancel during this phase (the pass is tracked in _subJobs,
+        // so cancel() reaches it) suppresses both sends (F3).
         send({ type: 'merging', message: 'subtitles' });
         (async () => {
           let r = await fetchSubsOnce();
-          if (!r.ok && r.rateLimited) {
+          if (!r.ok && r.rateLimited && !ctl.canceled) {
             await new Promise((res) => setTimeout(res, 8000));
-            r = await fetchSubsOnce();
+            if (!ctl.canceled) r = await fetchSubsOnce();
           }
+          this._ctls.delete(id);
+          if (ctl.canceled) return;
           if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
           send(doneEv);
         })();
@@ -980,9 +1056,16 @@ class YtdlpService extends EventEmitter {
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     if (this._jobs.has(id)) return id;
     const name = this._uniqueLandingName(outDir, wanted);
+    const ctl = this._newCtl(id);
+    // Registered so cancel() can release the landing claim even for
+    // engines whose cancel path is deliberately silent (F9: a leaked
+    // claim suffixed every later download of the same file " (2)").
+    this._destClaims.set(id, path.join(outDir, name));
     const send = (e) => {
-      if ((e.type === 'done' || e.type === 'error') && this._activeDests) {
-        this._activeDests.delete(path.join(outDir, name));
+      if (e.type === 'done' || e.type === 'error') {
+        if (this._activeDests) this._activeDests.delete(path.join(outDir, name));
+        this._destClaims.delete(id);
+        this._ctls.delete(id);
       }
       this.emit('event', { id, ...e, url: job.url, title: job.title });
     };
@@ -1033,7 +1116,11 @@ class YtdlpService extends EventEmitter {
           });
         } catch (e) {
           this._jobs.delete(id);
-          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          // The partial stays on disk (v5.0.4): the legacy fallback
+          // below resumes it (curl -C -, aria2 --continue, Range) -
+          // deleting it here forced every flaky-route retry to start
+          // from byte 0. A wrong-content partial cannot occur on this
+          // path (verification happens after a complete fetch).
           // A cancel already emitted its own event - stay silent.
           if (controller.signal.aborted) return;
           // A network-level failure gets one more chance on the
@@ -1083,8 +1170,19 @@ class YtdlpService extends EventEmitter {
           if (v) headerArgs.push('-H', `${k}: ${v}`);
         }
       }
+      // Resume (v5.0.4, F12): a surviving .part from an earlier
+      // attempt (a killed app, a failed session-engine try) is
+      // continued, not restarted - but only when it exists, since
+      // -C - against a range-less server fails a fresh download.
+      let resumePart = false;
+      try { resumePart = fs.statSync(part).size > 0; } catch (_) { /* fresh */ }
       const args = [
         '-sS', '-L', '--fail', '--retry', '2', '--retry-delay', '3',
+        ...(resumePart ? ['-C', '-'] : []),
+        // Stall floor (v5.0.4, F6): under 1 KB/s for a full minute
+        // is a trickle, not a slow download - abort so the queue
+        // slot frees instead of pinning for the 6 h cap.
+        '--speed-limit', '1024', '--speed-time', '60',
         // Time caps (v5.0): a wedged route (SOCKS accepts, never
         // answers) otherwise holds the job at 0 speed forever.
         // The connect cap fails a dead route fast; the overall
@@ -1123,13 +1221,15 @@ class YtdlpService extends EventEmitter {
       child.on('error', (err) => {
         clearInterval(timer);
         this._jobs.delete(id);
+        if (ctl.canceled) return; // F2: cancel already spoke for this run
         send({ type: 'error', message: `failed to start curl: ${(err && err.message) || err}` });
       });
       child.on('close', async (code) => {
         clearInterval(timer);
         this._jobs.delete(id);
+        if (ctl.canceled) return; // F2
         if (code !== 0) {
-          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          // The .part stays: a retry resumes it via -C - (F12).
           send({ type: 'error', message: lastError || `curl download failed (exit ${code})` });
           return;
         }
@@ -1167,12 +1267,22 @@ class YtdlpService extends EventEmitter {
         // Time caps (v5.0), mirroring the curl branch: a route
         // that accepts and never answers must fail, not hang.
         '--connect-timeout=20', '--timeout=60',
+        // Stall floor (v5.0.4, F6): a sub-1 KB/s trickle closes
+        // and retries instead of pinning its queue slot for hours.
+        '--lowest-speed-limit=1K',
         '-x', '16', '-s', '16', '-k', '1M',
         '--allow-overwrite=true', '--auto-file-renaming=false',
+        // Stage into .part and verify before the rename, like every
+        // other engine (v5.0.4, F5): aria2 used to download straight
+        // to the final name, so a cancelled/killed run left a
+        // truncated file wearing the real name - and the landing
+        // uniquifier then treated it as a completed download.
+        // --continue resumes the staged partial on a retry.
+        '--continue=true',
         ...headerArgs,
         ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--max-overall-download-limit', `${job.rateLimitKb}K`] : []),
         ...(proxy && /^https?:\/\//i.test(proxy) ? ['--all-proxy', proxy] : []),
-        '--dir', outDir, '--out', name, '--', job.url,
+        '--dir', outDir, '--out', `${name}.part`, '--', job.url,
       ];
       const child = spawn(aria, args, { windowsHide: true });
       this._jobs.set(id, child);
@@ -1192,37 +1302,56 @@ class YtdlpService extends EventEmitter {
       });
       child.on('error', (err) => {
         this._jobs.delete(id);
+        if (ctl.canceled) return; // F2
         send({ type: 'error', message: `failed to start aria2c: ${(err && err.message) || err}` });
       });
       child.on('close', async (code) => {
         this._jobs.delete(id);
+        if (ctl.canceled) return; // F2 - the .part stays for a resume
         if (code !== 0) {
           send({ type: 'error', message: lastError || `aria2c exited with code ${code}` });
           return;
         }
+        const part = path.join(outDir, `${name}.part`);
         const landed = path.join(outDir, name);
-        const verdict = await this._verifyFile(landed, job, name);
+        const verdict = await this._verifyFile(part, job, name);
         if (verdict.ok) {
-          send({ type: 'done', title: job.title, dir: outDir });
+          let renameErr = null;
+          try { fs.renameSync(part, landed); } catch (e) { renameErr = e; }
+          try { fs.rmSync(`${part}.aria2`, { force: true }); } catch (_) { /* ignore */ }
+          if (renameErr) {
+            send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
+          } else {
+            send({ type: 'done', title: job.title, dir: outDir });
+          }
         } else {
-          try { fs.rmSync(landed, { force: true }); } catch (_) { /* ignore */ }
+          try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+          try { fs.rmSync(`${part}.aria2`, { force: true }); } catch (_) { /* ignore */ }
           send({ type: 'error', message: verdict.message });
         }
       });
       return;
     }
 
-    // Node https fallback: follow redirects, stream to a .part file,
-    // rename on completion. Direct route only (no proxy support).
+    // Node http(s) fallback: follow redirects, stream to a .part
+    // file, verify, then rename. Direct route only (no proxy).
+    // v5.0.4 (team review F8/F11/F12 + providers R3-2): plain-http
+    // URLs work (the module follows the URL's protocol - https.get
+    // used to throw synchronously and strand the job with no
+    // terminal event); a surviving .part is resumed with a Range
+    // request; redirect hops are re-checked against the blocklist;
+    // and the .part is verified BEFORE it takes the final name,
+    // like every other engine.
     const dest = path.join(outDir, name);
     const part = dest + '.part';
     let req = null;
     let settled = false;
-    const fail = (msg) => {
+    const fail = (msg, keepPart) => {
       if (settled) return;
       settled = true;
       this._jobs.delete(id);
-      try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
+      if (ctl.canceled) return; // F2: cancel already spoke for this run
+      if (!keepPart) { try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ } }
       send({ type: 'error', message: msg });
     };
     const handle = {
@@ -1234,55 +1363,65 @@ class YtdlpService extends EventEmitter {
     let received = 0;
     let total = 0;
     const get = (u, hops) => {
+      if (settled) return;
       if (hops > 5) { fail('too many redirects'); return; }
+      let parsed;
+      try { parsed = new URL(u); } catch (_) { fail('invalid url'); return; }
+      if (hops > 0 && isBlocked(u)) { fail('blocked by the built-in filter'); return; }
+      const mod = parsed.protocol === 'http:' ? http : https;
+      let resumeAt = 0;
+      try { resumeAt = fs.statSync(part).size; } catch (_) { /* fresh */ }
       const reqHeaders = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
         ...((job.headers && typeof job.headers === 'object') ? job.headers : {}),
       };
-      req = https.get(u, { headers: reqHeaders }, (res) => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume();
-          get(new URL(res.headers.location, u).toString(), hops + 1);
-          return;
-        }
-        if (res.statusCode !== 200) { res.resume(); fail(`HTTP ${res.statusCode}`); return; }
-        total = parseInt(res.headers['content-length'] || '0', 10) / 1024;
-        const ws = fs.createWriteStream(part);
-        let lastSentAt = 0;
-        res.on('data', (c) => {
-          received += c.length / 1024;
-          const now = Date.now();
-          if (total > 0 && now - lastSentAt >= 250) {
-            lastSentAt = now;
-            const secs = Math.max(1, (now - startedAt) / 1000);
-            send({
-              type: 'progress',
-              pct: Math.min(99, (received / total) * 100),
-              downloaded: received, total,
-              speed: received / secs, eta: '',
-            });
+      if (resumeAt > 0) reqHeaders.Range = `bytes=${resumeAt}-`;
+      try {
+        req = mod.get(u, { headers: reqHeaders }, (res) => {
+          if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+            res.resume();
+            get(new URL(res.headers.location, u).toString(), hops + 1);
+            return;
           }
-        });
-        res.pipe(ws);
-        ws.on('finish', () => {
-          ws.close(async () => {
-            if (settled) return;
-            try { fs.renameSync(part, dest); } catch (e) { fail(String(e && e.message || e)); return; }
-            const verdict = await this._verifyFile(dest, job, name);
-            if (!verdict.ok) {
-              try { fs.rmSync(dest, { force: true }); } catch (_) { /* ignore */ }
-              fail(verdict.message);
-              return;
+          const append = res.statusCode === 206 && resumeAt > 0;
+          if (res.statusCode !== 200 && !append) { res.resume(); fail(`HTTP ${res.statusCode}`, true); return; }
+          const len = parseInt(res.headers['content-length'] || '0', 10);
+          received = append ? resumeAt / 1024 : 0;
+          total = (append ? resumeAt + len : len) / 1024;
+          const ws = fs.createWriteStream(part, append ? { flags: 'a' } : undefined);
+          let lastSentAt = 0;
+          res.on('data', (c) => {
+            received += c.length / 1024;
+            const now = Date.now();
+            if (total > 0 && now - lastSentAt >= 250) {
+              lastSentAt = now;
+              const secs = Math.max(1, (now - startedAt) / 1000);
+              send({
+                type: 'progress',
+                pct: Math.min(99, (received / total) * 100),
+                downloaded: received, total,
+                speed: received / secs, eta: '',
+              });
             }
-            settled = true;
-            this._jobs.delete(id);
-            send({ type: 'done', title: job.title, dir: outDir });
           });
+          res.pipe(ws);
+          ws.on('finish', () => {
+            ws.close(async () => {
+              if (settled) return;
+              const verdict = await this._verifyFile(part, job, name);
+              if (!verdict.ok) { fail(verdict.message); return; }
+              try { fs.renameSync(part, dest); } catch (e) { fail(`rename-failed: ${String(e && e.message || e)}`, true); return; }
+              settled = true;
+              this._jobs.delete(id);
+              if (ctl.canceled) return;
+              send({ type: 'done', title: job.title, dir: outDir });
+            });
+          });
+          ws.on('error', (e) => fail(String(e && e.message || e), true));
+          res.on('error', (e) => fail(String(e && e.message || e), true));
         });
-        ws.on('error', (e) => fail(String(e && e.message || e)));
-        res.on('error', (e) => fail(String(e && e.message || e)));
-      });
-      req.on('error', (e) => fail(String(e && e.message || e)));
+      } catch (e) { fail(String(e && e.message || e), true); return; }
+      req.on('error', (e) => fail(String(e && e.message || e), true));
       req.setTimeout(30000, () => { req.destroy(new Error('request timed out')); });
     };
     get(job.url, 0);
@@ -1363,12 +1502,26 @@ class YtdlpService extends EventEmitter {
   }
 
   cancel(id) {
+    // Flip this run's cancellation flag FIRST (v5.0.4, F1/F2):
+    // whatever the killed engine's close/error handlers do next,
+    // they see the flag and stay silent - no retry-ladder
+    // resurrection, no spurious error after the canceled event.
+    const ctl = this._ctls.get(id);
+    const had = !!ctl || this._jobs.has(id) || this._subJobs.has(id);
+    if (ctl) ctl.canceled = true;
     const c = this._jobs.get(id);
-    if (c) {
-      this._killChild(c);
-      this._jobs.delete(id);
-      this.emit('event', { id, type: 'canceled' });
-    }
+    if (c) { this._killChild(c); this._jobs.delete(id); }
+    // The subtitle pass outlives its media run in _jobs terms -
+    // it is tracked separately and must die with the cancel too.
+    const sub = this._subJobs.get(id);
+    if (sub) { this._killChild(sub); this._subJobs.delete(id); }
+    // Release the landing-name claim even though the engines stay
+    // silent (F9): their terminal send - the old release point -
+    // never fires for a cancelled run.
+    const claim = this._destClaims.get(id);
+    if (claim && this._activeDests) this._activeDests.delete(claim);
+    this._destClaims.delete(id);
+    if (had) this.emit('event', { id, type: 'canceled' });
   }
 
   /**
@@ -1383,6 +1536,10 @@ class YtdlpService extends EventEmitter {
   killAll() {
     for (const c of this._jobs.values()) this._killChild(c);
     this._jobs.clear();
+    // Subtitle-pass children are tracked separately (F3) - they
+    // must not survive the app either.
+    for (const c of this._subJobs.values()) this._killChild(c);
+    this._subJobs.clear();
   }
 }
 

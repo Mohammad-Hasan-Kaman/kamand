@@ -57,20 +57,31 @@ test('takeNext honours the free-slot count and does not mutate the input', () =>
   assert.equal(jobs.length, 3);
 });
 
-test('movePriority swaps with the nearest queued level and steps past the edge', () => {
+test('movePriority swaps one visible step per press and steps past the edge', () => {
   const jobs = [job('a', { seq: 1 }), job('b', { seq: 2 }), job('c', { seq: 3 })];
-  // raise c above the shared default level
-  assert.equal(Q.movePriority(jobs, 'c', 1), 1);
+  // one press on c swaps it with the neighbour displayed above (b):
+  // same level, exchanged seq - the row visibly moves one step.
+  assert.equal(Q.movePriority(jobs, 'c', 1), 0);
+  assert.deepEqual(Q.takeNext(jobs, 3).map((j) => j.id), ['a', 'c', 'b']);
+  // a second press swaps c with a; c now leads the queue.
+  Q.movePriority(jobs, 'c', 1);
   assert.equal(Q.pickNext(jobs).id, 'c');
-  // raise a onto c's level; a was inserted first, so it wins the tie
-  assert.equal(Q.movePriority(jobs, 'a', 1), 1);
-  assert.equal(Q.pickNext(jobs).id, 'a');
-  // lower c back under a
-  assert.equal(Q.movePriority(jobs, 'c', -1), 0);
-  assert.equal(Q.pickNext(jobs).id, 'a');
-  // lowering the lowest job drops it under everyone
+  assert.deepEqual(Q.takeNext(jobs, 3).map((j) => j.id), ['c', 'a', 'b']);
+  // one press down swaps back.
+  Q.movePriority(jobs, 'c', -1);
+  assert.deepEqual(Q.takeNext(jobs, 3).map((j) => j.id), ['a', 'c', 'b']);
+  // lowering the bottom job steps it one past the end.
   assert.equal(Q.movePriority(jobs, 'b', -1), -1);
   assert.deepEqual(Q.takeNext(jobs, 3).map((j) => j.id), ['a', 'c', 'b']);
+});
+
+test('movePriority: one press passes a higher-priority neighbour (review F7)', () => {
+  // The reported scenario: A (priority 1) sits directly above B
+  // (priority 0). The old level-only code tied B with A and the seq
+  // tie-break kept A first - the press visibly did nothing.
+  const jobs = [job('top', { seq: 1, priority: 1 }), job('low', { seq: 2, priority: 0 })];
+  Q.movePriority(jobs, 'low', 1);
+  assert.equal(Q.pickNext(jobs).id, 'low', 'a single press moves the row up');
 });
 
 test('movePriority never touches a job that is already downloading', () => {

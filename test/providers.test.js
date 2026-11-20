@@ -205,3 +205,34 @@ test('blocklist: a trailing-dot FQDN is the same host and stays blocked (v5.0.3)
   assert.equal(P.isBlocked('https://example.com./x'), false);
   assert.equal(P.hostOf('https://YouTube.com./watch'), 'youtube.com');
 });
+
+/* ------------------------------------------- v5.0.4 review fixes -- */
+
+test('blocklist: catalogue adult sites are blocked too (team review P1)', () => {
+  // These three sat in the app's own supported-site catalogue
+  // while missing from the blocklist entirely.
+  for (const u of [
+    'https://redgifs.com/watch/abc',
+    'https://www.redgifs.com/watch/abc',
+    'https://4tube.com/videos/1',
+    'https://fux.com/video/1',
+    'https://redgifs.com./watch/abc',
+  ]) {
+    assert.equal(P.isBlocked(u, {}), true, u);
+  }
+});
+
+test('blocklist: repeated trailing dots cannot slip past normalization', () => {
+  assert.equal(P.isBlocked('https://pornhub.com../video', {}), true);
+  assert.equal(P.hostOf('https://pornhub.com../video'), 'pornhub.com');
+});
+
+test('providers: pinterest lookalike hosts are not pinterest', () => {
+  // detect() falls back to the generic 'web' platform for unknown
+  // hosts; the property that matters is that a lookalike never
+  // resolves AS pinterest (which would hand it the saved sign-in).
+  assert.equal(P.detect('https://pinterest.com.evil.com/pin/123'), 'web');
+  assert.equal(P.detect('https://pinterest.example.com/pin/123'), 'web');
+  assert.equal(P.detect('https://www.pinterest.com/pin/123'), 'pinterest');
+  assert.equal(P.detect('https://www.pinterest.co.uk/pin/123'), 'pinterest');
+});

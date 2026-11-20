@@ -32,17 +32,25 @@ function file() {
 
 function load() {
   if (data_ === null) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file(), 'utf8'));
-      // Only a plain object is a settings store (v5.0.3, fuzz
-      // finding): valid JSON scalars and arrays parse fine and
-      // then bricked every get/set - `key in null` throws, and a
-      // named property assigned onto an array silently never
-      // reaches the disk. Anything else resets to defaults.
-      data_ = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-    } catch (_) {
-      data_ = {};
+    // A kill landing exactly between the temp write and the
+    // rename in save() leaves a complete <file>.tmp beside a
+    // stale or missing main file (v5.0.4, team review): the tmp
+    // is a whole, newer store, so read it when the main file
+    // cannot be parsed. On Windows the rename itself is atomic
+    // and this path never triggers; the gap is POSIX-side.
+    let parsed = null;
+    for (const candidate of [file(), `${file()}.tmp`]) {
+      try {
+        parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        break;
+      } catch (_) { /* try the next candidate */ }
     }
+    // Only a plain object is a settings store (v5.0.3, fuzz
+    // finding): valid JSON scalars and arrays parse fine and
+    // then bricked every get/set - `key in null` throws, and a
+    // named property assigned onto an array silently never
+    // reaches the disk. Anything else resets to defaults.
+    data_ = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
   }
   return data_;
 }
@@ -65,6 +73,12 @@ module.exports = {
     return key in d ? d[key] : def;
   },
   set(key, value) {
+    // Prototype keys are refused (v5.0.4, team review):
+    // data_['__proto__'] = {...} would not store a setting - it
+    // would swap the store object's prototype, phantom-injecting
+    // every key of the assigned object as a "setting" for the
+    // rest of the session.
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
     load();
     data_[key] = value;
     save();

@@ -71,7 +71,9 @@ const SERVICES = [
 const PRUNED_HOSTS = ['vk.com', 'vkvideo.ru', 'vk.ru'];
 
 function svcHostOf(url) {
-  try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
+  // Same normalization as providers.hostOf (trailing dots stripped), so a
+  // spelling like reddit.com. is recognized here too (v5.0.4 team review).
+  try { return new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
   catch (_) { return ''; }
 }
 

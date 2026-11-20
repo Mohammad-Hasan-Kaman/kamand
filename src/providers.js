@@ -33,7 +33,11 @@ const PROVIDERS = [
     nameKey: 'platformPinterest',
     noteKey: 'notePinterest',
     hosts: ['pinterest.com', 'pin.it'],
-    hostPattern: /(^|\.)pinterest\.[a-z.]+$/,
+    // The tail is a real TLD shape (com, fr, co.uk, com.au, ...) - an open
+    // [a-z.]+ also swallowed lookalikes like pinterest.com.evil.com, which
+    // then received this platform's identity AND its saved sign-in
+    // (v5.0.4 team review).
+    hostPattern: /(^|\.)pinterest\.[a-z]{2,3}(\.[a-z]{2})?$/,
     features: ['featBoards', 'featImages', 'featQualities', 'featChannels'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
@@ -108,7 +112,7 @@ function hostOf(url) {
   // A trailing dot is the same host (pornhub.com. IS pornhub.com
   // to every resolver) - it must not walk past the blocklist or
   // provider matching (v5.0.3, fuzz finding).
-  try { return new URL(String(url)).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase(); }
+  try { return new URL(String(url)).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
   catch (_) { return ''; }
 }
 
@@ -148,7 +152,10 @@ function kindOf(url) {
   if (id === 'youtube') {
     if (/[?&]list=/.test(String(url)) || /\/playlist/.test(path)) return 'kindPlaylist';
     if (/^\/(channel|c|user|@)/.test(path)) return 'kindChannel';
-    return 'kindPlaylist';
+    // A plain watch link is a video, not a playlist (v5.0.4,
+    // team review): the kind line announced "playlist" for it
+    // while the loader mounted a video.
+    return 'kindVideo';
   }
   if (id === 'pinterest') {
     if (/\/pin\//.test(path)) return 'kindProfile'; // single pin, not a listing
@@ -210,6 +217,10 @@ const ADULT_HOSTS = [
   'moviefap.com', 'pornbox.com', 'pornotube.com', 'webcamera.pl',
   'xxxymovies.com', 'zenporn.com', 'rule34video.com', 'pornflip.com',
   'porntop.com',
+  // Adult platforms the app's own site catalogue lists as supported
+  // (v5.0.4 team review): their names carry no adult token, which is how
+  // earlier audits missed them - they block like every other entry here.
+  'redgifs.com', '4tube.com', 'fux.com',
 ];
 
 function hostBlocked(host, list) {
@@ -255,6 +266,8 @@ const ADULT_SITES = [
   'cam4', 'cammodels', 'hellporno', 'lovehomeporn', 'moviefap',
   'nubilesporn', 'pornbox', 'webcamerapl', 'xxxymovies', 'zenporn',
   'pornflip', 'porntop',
+  // v5.0.4 team review: catalogue-listed adult platforms (see ADULT_HOSTS)
+  'redgifs', '4tube', 'fux',
 ];
 
 /**

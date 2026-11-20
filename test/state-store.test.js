@@ -56,3 +56,46 @@ test('state: a normal object round-trips untouched keys', () => {
   assert.equal(out.disk.theme, 'dark');
   assert.equal(out.disk.lang, 'en');
 });
+
+test('state: prototype keys are refused, not stored (v5.0.4)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-state-'));
+  const dir = path.join(home, 'AppData', 'Roaming', 'KamanTube');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{}', 'utf8');
+  const script = `
+    const s = require(${JSON.stringify(STATE)});
+    s.set('__proto__', { polluted: 'yes' });
+    s.set('constructor', { polluted: 'yes' });
+    const out = {
+      polluted: s.get('polluted', 'clean'),
+      protoPolluted: ({}).polluted || 'clean',
+      disk: JSON.parse(require('fs').readFileSync(s.file(), 'utf8')),
+    };
+    console.log(JSON.stringify(out));
+  `;
+  const raw = execFileSync(process.execPath, ['-e', script], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    encoding: 'utf8',
+  });
+  const out = JSON.parse(raw.trim());
+  assert.equal(out.polluted, 'clean');
+  assert.equal(out.protoPolluted, 'clean');
+  assert.equal(out.disk.polluted, undefined);
+});
+
+test('state: a complete leftover .tmp store is read when the main file is broken (v5.0.4)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-state-'));
+  const dir = path.join(home, 'AppData', 'Roaming', 'KamanTube');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{broken json', 'utf8');
+  fs.writeFileSync(path.join(dir, 'settings.json.tmp'), '{"lang":"de"}', 'utf8');
+  const script = `
+    const s = require(${JSON.stringify(STATE)});
+    console.log(JSON.stringify({ lang: s.get('lang', 'fa') }));
+  `;
+  const raw = execFileSync(process.execPath, ['-e', script], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(raw.trim()).lang, 'de');
+});

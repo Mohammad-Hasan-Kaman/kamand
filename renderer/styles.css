@@ -152,7 +152,12 @@ html[dir="rtl"] .nav-btn.active { box-shadow: inset -3px 0 0 var(--accent); }
 .sidebar-foot { margin-top: auto; border-top: 1px solid var(--border); padding-top: 10px; }
 .dir-label { font-size: 11px; color: var(--text-faint); padding: 0 4px; }
 .dir-path {
-  font-size: 11.5px; color: var(--text-dim); direction: ltr; text-align: start;
+  font-size: 11.5px; color: var(--text-dim);
+  /* Clip the START of an over-long path, not its end (v5.0.4,
+   * team review): the folder name at the end is the part the
+   * user needs; an rtl box direction moves the ellipsis to the
+   * left while the Latin path itself still renders in order. */
+  direction: rtl; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px 8px;
 }
 
@@ -364,7 +369,7 @@ textarea {
 .opt-field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-dim); }
 .opt-field select { min-width: 170px; }
 .preview-actions { display: flex; gap: 9px; margin-top: 20px; align-items: center; }
-.check-line { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13.5px; }
+.check-line { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 13.5px; }
 
 /* ---------------- Platform grid ---------------- */
 .platform-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
@@ -725,5 +730,9 @@ html[dir="rtl"] input[type="number"] {
 
 /* Instagram in-app login block on the platform account card. */
 #pf-ig-login { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 4px; }
-#pf-ig-login .ig-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+/* The markup's class is .ig-login-actions (both the Instagram and
+ * the web-login blocks use it); the old selector named a class
+ * that exists nowhere, so the button row never got its layout
+ * (v5.0.4, team review). */
+#pf-ig-login .ig-actions, .ig-login-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 #pf-ig-state { font-weight: 600; font-size: 13px; }
