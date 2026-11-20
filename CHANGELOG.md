@@ -40,6 +40,10 @@ folded into this release before anything shipped.)
   sibling script silently replaced the blocklist's host parser
   inside the page - the helpers now carry private names, with a
   regression test replaying the page's real script order.
+  An empty link field in a right-to-left language now shows
+  its placeholder on the right like every other field; the
+  field itself still turns left-to-right the moment a link
+  is typed or pasted into it.
 - **A disk error mid-download cannot crash the app.** The web
   download loop now watches its write stream from the first
   byte; a full disk ends the job with an error instead of an

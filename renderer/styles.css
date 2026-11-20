@@ -701,6 +701,17 @@ html[dir="rtl"] input[type="number"] {
   direction: ltr;
   text-align: left;
 }
+/* URL fields in an RTL UI (owner's report, 2026-11-20): the field
+ * itself stays LTR - a pasted address must read left-to-right -
+ * but while it is EMPTY the text on show is the placeholder,
+ * which is UI-language text and belongs on the right like every
+ * other field's placeholder. :placeholder-shown matches exactly
+ * while the field is empty, so the moment a link is typed or
+ * pasted the field flips back to LTR on its own. */
+html[dir="rtl"] .url-input:placeholder-shown {
+  direction: rtl;
+  text-align: right;
+}
 
 /* Button side in RTL (owner's test report, 2026-11-19 — supersedes
  * his 2026-11-16 note): the action button of an input row — Go,

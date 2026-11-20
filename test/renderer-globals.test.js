@@ -51,3 +51,9 @@ test('renderer globals: sibling helpers keep their own hosts straight', () => {
     'github parsing uses its own host rule, not a shadowed one');
   assert.ok(w.KamanProviders.detect('https://www.tiktok.com/@a/video/1'));
 });
+
+test('styles: an empty URL field in an RTL UI shows its placeholder on the right', () => {
+  const css = fs.readFileSync(path.join(root, 'renderer', 'styles.css'), 'utf8');
+  assert.match(css, /html\[dir="rtl"\] \.url-input:placeholder-shown \{\s*direction: rtl;\s*text-align: right;/,
+    'the placeholder-shown flip keeps the URL field LTR only once it has content');
+});
