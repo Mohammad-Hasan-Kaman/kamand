@@ -261,4 +261,10 @@ test('v504 live finding: a Chromium error page is not a scan result', () => {
     'a failed render load (chrome-error://) returns null instead of the error page markup');
   assert.match(mainJs, /const html = \(rendered && rendered\.html\) \|\| probeHtml;/,
     'a null render falls back to the probe HTML, and an empty one to page-scan-failed');
+  assert.match(mainJs, /did-fail-load[\s\S]{0,220}mainLoadFailed = true;/,
+    'a failed main-frame load is tracked as the failure signal');
+  assert.match(mainJs, /code !== -3\) mainLoadFailed = true;/,
+    'ERR_ABORTED (a superseded navigation) is not a load failure');
+  assert.match(mainJs, /\|\| mainLoadFailed\) return null;/,
+    'a render whose main load failed returns null like the error page does');
 });

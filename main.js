@@ -1481,6 +1481,22 @@ async function renderPageForScan(ses, url, ctl, deadline) {
   // Registered so page:scan-cancel can destroy the window out
   // from under a wedged load or script call.
   scanRenderWin = w;
+  // Track a failed MAIN-FRAME load (v5.0.4, live finding): when
+  // the network cannot reach the site at all, Chromium parks its
+  // error page in the window under the ORIGINAL address, so
+  // neither getURL() nor the page markup betrays the failure -
+  // the scan read the error page as "a page with nothing on it".
+  // did-fail-load is the truthful signal. A later real
+  // navigation (a shield's script moving on to the real page)
+  // clears the flag; ERR_ABORTED (-3) is a superseded
+  // navigation, not a failure.
+  let mainLoadFailed = false;
+  try {
+    w.webContents.on('did-fail-load', (_e, code, _desc, _validatedUrl, isMainFrame) => {
+      if (isMainFrame && code !== -3) mainLoadFailed = true;
+    });
+    w.webContents.on('did-navigate', () => { mainLoadFailed = false; });
+  } catch (_) { /* tracking is best-effort */ }
   // A plain browser UA: some sites serve a stripped or blocked
   // page to the default Electron UA string.
   try { w.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
@@ -1562,7 +1578,7 @@ async function renderPageForScan(ses, url, ctl, deadline) {
     // dropping it lets the probe HTML (or the honest
     // page-scan-failed, and with it the other route's turn)
     // speak instead.
-    if (/^chrome-error:\/\//i.test(finalUrl)) return null;
+    if (/^chrome-error:\/\//i.test(finalUrl) || mainLoadFailed) return null;
     // Both script calls are raced against ~10 s (and whatever is
     // left of the attempt budget): if the page's main thread
     // never frees up to run them, the scan falls back to the
