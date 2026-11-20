@@ -104,7 +104,12 @@ License     MIT (third-party components keep their own licenses)
   waits through the "transferring to the website" pages some sites
   serve first, runs against one bounded time budget with a working
   cancel, and when a page needs a sign-in before its files show, it
-  offers an in-app login on the site itself. Scan downloads go
+  offers an in-app login on the site itself — or on the sister site
+  where the sign-in actually lives, a route the app remembers for
+  later scans. A sign-in can also be remembered (the password is
+  kept only as an OS-encrypted value), and then later scans sign
+  in by themselves; only a site's human-verification challenge
+  still asks for the user's own click. Scan downloads go
   through the app's own browser session first, so a file the
   signed-in page can see is the file that lands on disk.
 - **Media library** — browse, open and delete the files in your downloads

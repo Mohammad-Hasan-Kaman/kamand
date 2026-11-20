@@ -47,6 +47,23 @@ over from earlier versions unchanged.
   notices on its own that the sign-in landed and closes; after a
   scan's login, the rescan follows automatically instead of waiting
   for the user to close the window by hand.
+- **Sign-in can live on another site.** Some sites take their files
+  behind a login that only exists on a sister site (an academy's
+  course player behind its LMS portal, for example). The scan's
+  login offer now has a "Sign-in happens on another site?" route:
+  name the sign-in site once and the login window opens there; the
+  app waits through the handoff back to the scanned site before it
+  closes the window, and remembers the pairing, so later scans open
+  the sign-in site directly.
+- **Remembered sign-ins.** A successful manual sign-in is
+  remembered for that sign-in site - the password only as an
+  OS-encrypted value - and later scans sign in by themselves: the
+  window opens, the form fills and submits on its own, and the
+  scan continues. A saved sign-in can be forgotten from the same
+  login offer. If a site shows a
+  human-verification challenge, the app fills the form but does
+  not submit; the user passes the challenge and the app finishes
+  the sign-in alone.
 
 ### Fixed
 
@@ -59,6 +76,11 @@ over from earlier versions unchanged.
   modal artwork) and **LMS activity items are named by the title
   the course page itself gives them**, instead of six identical
   `view.php` rows.
+- **A single activity page no longer drags in its neighbours.**
+  Scanning one LMS activity used to follow the page's own
+  navigation links into every sibling activity and list their
+  files too; a leaf activity page now returns only its own files.
+  Course and folder pages still expand into their activities.
 - **The app quits cleanly.** A stale reference left by the
   clipboard-catcher removal made the quit handler throw before it
   cleaned up, orphaning download processes and the tunnel core on
