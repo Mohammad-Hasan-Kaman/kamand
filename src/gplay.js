@@ -24,7 +24,9 @@ let proto = null;
 try { proto = require('./playproto'); } catch (_) { /* renderer: parsers unused */ }
 if (!proto && typeof window !== 'undefined' && window.KamanProto) proto = window.KamanProto;
 
-function hostOf(url) {
+/* Private name (v5.0.4): a plain hostOf here would collide in
+ * the renderer's shared global scope - see providers.js. */
+function gplayHostOf(url) {
   try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
   catch (_) { return ''; }
 }
@@ -39,7 +41,7 @@ function playPackageId(url) {
   if (/^market:\/\/details\?/i.test(raw)) {
     try { return new URL(raw).searchParams.get('id') || null; } catch (_) { return null; }
   }
-  if (hostOf(raw) !== 'play.google.com') return null;
+  if (gplayHostOf(raw) !== 'play.google.com') return null;
   try {
     const u = new URL(raw);
     if (!/^\/store\/apps\/details\/?$/.test(u.pathname)) return null;
@@ -54,7 +56,7 @@ function isPlayUrl(url) {
 
 /** True for the retired APKPure mirror route (legacy queue rows). */
 function isApkMirrorUrl(url) {
-  return hostOf(url) === 'd.apkpure.com';
+  return gplayHostOf(url) === 'd.apkpure.com';
 }
 
 /**

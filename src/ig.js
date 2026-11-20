@@ -46,7 +46,9 @@ function shortcodeToMediaId(code) {
   return id.toString();
 }
 
-function hostOf(url) {
+/* Private name (v5.0.4): a plain hostOf here would collide in
+ * the renderer's shared global scope - see providers.js. */
+function igHostOf(url) {
   try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
   catch (_) { return ''; }
 }
@@ -67,7 +69,7 @@ const RESERVED_SEGMENTS = new Set([
  *   null                              - anything else (incl. other hosts)
  */
 function classifyIgUrl(url) {
-  if (!/(^|\.)instagram\.com$/.test(hostOf(url))) return null;
+  if (!/(^|\.)instagram\.com$/.test(igHostOf(url))) return null;
   let seg = [];
   try { seg = new URL(String(url)).pathname.split('/').filter(Boolean); } catch (_) { return null; }
   if (!seg.length) return null;

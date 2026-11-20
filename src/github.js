@@ -14,7 +14,9 @@
  * lives in the main process.
  */
 
-function hostOf(url) {
+/* Private name (v5.0.4): a plain hostOf here would collide in
+ * the renderer's shared global scope - see providers.js. */
+function ghHostOf(url) {
   try { return new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
   catch (_) { return ''; }
 }
@@ -27,7 +29,7 @@ function hostOf(url) {
  * hosts) -> null.
  */
 function parseReleaseUrl(url) {
-  if (hostOf(url) !== 'github.com') return null;
+  if (ghHostOf(url) !== 'github.com') return null;
   let seg = [];
   try { seg = new URL(String(url)).pathname.split('/').filter(Boolean); } catch (_) { return null; }
   if (seg.length < 3 || seg[2] !== 'releases') return null;

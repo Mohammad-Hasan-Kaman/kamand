@@ -108,7 +108,14 @@ const FALLBACK = {
   },
 };
 
-function hostOf(url) {
+/* Named provHostOf, never plain hostOf (v5.0.4, live finding):
+ * in the renderer every src script shares ONE global scope, and
+ * gplay/ig/github each declared their own global hostOf - the
+ * last-loaded one silently replaced this one for every caller,
+ * and theirs does not strip trailing dots, so the blocklist
+ * mirror in the renderer waved pornhub.com. straight past.
+ * A private name cannot be shadowed. */
+function provHostOf(url) {
   // A trailing dot is the same host (pornhub.com. IS pornhub.com
   // to every resolver) - it must not walk past the blocklist or
   // provider matching (v5.0.3, fuzz finding).
@@ -117,7 +124,7 @@ function hostOf(url) {
 }
 
 function canHandle(provider, url) {
-  const h = hostOf(url);
+  const h = provHostOf(url);
   if (!h) return false;
   // A provider matches when its host pattern matches OR one of its
   // listed hosts does. (The pattern alone missed listed short-link
@@ -230,7 +237,7 @@ function hostBlocked(host, list) {
 
 /** Always-on filter: the built-in list decides, nothing else. */
 function isBlocked(url) {
-  const host = hostOf(url);
+  const host = provHostOf(url);
   if (!host) return false;
   return hostBlocked(host, ADULT_HOSTS);
 }
@@ -316,7 +323,7 @@ function cleanSiteList(names) {
 }
 
 const api = {
-  PROVIDERS, FALLBACK, detect, getProvider, getCapabilities, canHandle, hostOf,
+  PROVIDERS, FALLBACK, detect, getProvider, getCapabilities, canHandle, hostOf: provHostOf,
   kindOf, ADULT_HOSTS, isBlocked, ADULT_SITES, ADULT_FAMILIES, cleanSiteList,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
