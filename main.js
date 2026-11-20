@@ -1005,7 +1005,7 @@ async function githubInfo(url) {
   const parsed = github.parseReleaseUrl(url);
   if (!parsed) return null;
   const res = await sessionFetch(github.apiUrlFor(parsed), {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'KamanTube' },
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Kemand' },
   });
   // A private repo answers 404 to anonymous calls, exactly like a
   // missing release - the UI states that plainly (ghNotFound).
