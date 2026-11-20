@@ -225,7 +225,7 @@ test('v50 home: the connection line lives on Home too (P2)', () => {
 
 test('v50 rename: Kemand is the display name; the data folder keeps its name', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '5.0.0');
+  assert.equal(pkg.version, '5.0.1');
   assert.equal(pkg.productName, 'Kemand', 'the display name changed');
   assert.equal(pkg.build.productName, 'Kemand');
   assert.equal(pkg.name, 'kamantube', 'the package name did NOT change');

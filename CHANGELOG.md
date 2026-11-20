@@ -1,8 +1,80 @@
 # Changelog
 
-All notable changes to KamanTube are documented here. The format follows
+All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
+
+## [5.0.1] - 2026-11-20
+
+The app is renamed, and the site-download path is rebuilt around the
+app's own browser session. This round came out of the owner's test of
+v4.9.0: downloads from sites - above all from his logged-in academy
+(LMS) account - mostly failed, the platform pages and their settings
+were cluttered, and quality was a per-platform setting instead of a
+per-download choice. Settings, sign-ins and the download folder carry
+over from earlier versions unchanged.
+
+### Changed
+
+- **The app is called Kemand now**, with a new icon. The name shows
+  everywhere the product presents itself: window, installer, About.
+- **Site downloads ride the in-app browser session first.** A file a
+  page scan found is fetched through the same signed-in browser
+  session that scanned the page, and only falls back to the plain
+  download engines when that cannot serve it - a page the app can
+  see no longer downloads as the site's challenge HTML.
+- **Quality is chosen per download, not per platform.** The
+  per-platform quality cap and its memory are gone; every download
+  preview and every playlist picker asks for that content's quality
+  and starts at the best.
+- **Platform pages are radically simpler.** The connection/account
+  card is deleted; what remains is one slim sign-in row on the
+  platforms that offer an in-app login, showing the sign-in state
+  and one button.
+
+### Added
+
+- **Page scan waits through protection transfer pages.** Some sites
+  first serve a JavaScript "transferring to the website" page and
+  only then the real page; the scan used to read the transfer page
+  and report nothing. It now waits for the real page to arrive.
+- **One bounded budget for a whole scan** (120 s, shared by every
+  route the scan tries), a visible elapsed clock, and a Cancel
+  button that actually stops the scan - a scan can no longer look
+  like a hang for minutes.
+- **The site login window closes itself.** When a scan or a
+  platform page offers "Log in on the site", the login window now
+  notices on its own that the sign-in landed and closes; after a
+  scan's login, the rescan follows automatically instead of waiting
+  for the user to close the window by hand.
+
+### Fixed
+
+- **A login page's own images no longer suppress the login offer.**
+  A signed-out LMS front page was scanned, its logo counted as the
+  page's one downloadable file, and the in-app login was never
+  offered. A login page whose only finds are its own images now
+  offers the login.
+- **Scan results drop site-chrome images** (favicons, theme and
+  modal artwork) and **LMS activity items are named by the title
+  the course page itself gives them**, instead of six identical
+  `view.php` rows.
+- **The app quits cleanly.** A stale reference left by the
+  clipboard-catcher removal made the quit handler throw before it
+  cleaned up, orphaning download processes and the tunnel core on
+  every exit.
+- **Legacy download engines have timeouts.** The curl engine gained
+  a connect timeout and a total cap, aria2 gained connect and
+  session timeouts, and a session download that trickles below a
+  minimum rate is aborted instead of hanging forever. A file whose
+  final rename fails is reported as failed, not "Done".
+
+### Removed
+
+- **The clipboard link catcher** - the watcher that polled the
+  clipboard and offered copied links in a toast, its Settings
+  toggle and its messages. Pasting links into the app's own input
+  field, including several at once, is unchanged.
 
 ## [4.6.0] - 2026-11-16
 

@@ -1,24 +1,24 @@
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 [![Telegram](https://img.shields.io/badge/Telegram-%40mohaka__programmer-2CA5E0?logo=telegram&logoColor=white)](https://t.me/mohaka_programmer)
 
-# KamanTube — Universal Media Downloader
+# Kemand — Universal Media Downloader
 
 **Your Media. Your Control. Anywhere.**
 
-KamanTube is a desktop downloader for Windows that puts YouTube, Pinterest,
+Kemand is a desktop downloader for Windows that puts YouTube, Pinterest,
 Instagram, TikTok and X behind one interface and one download queue. Paste a
 link and the platform is detected automatically; any other site supported by
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a generic fallback.
 
-On restricted networks (Iranian IPs), KamanTube can route traffic through the
+On restricted networks (Iranian IPs), Kemand can route traffic through the
 [Aether](https://github.com/CluvexStudio/Aether) WARP core automatically —
 direct connections stay direct, and the choice is made per site, not just
 per country.
 
 ```text
 Platforms   YouTube · Pinterest · Instagram · TikTok · X · any yt-dlp site
-Interface   10 sections · 7 languages · dark / light / system themes
-Releases    Windows installer only (KamanTube-Setup-<version>.exe)
+Interface   9 sections · 7 languages · dark / light / system themes
+Releases    Windows installer only (Kemand-Setup-<version>.exe)
 License     MIT (third-party components keep their own licenses)
 ```
 
@@ -58,8 +58,9 @@ License     MIT (third-party components keep their own licenses)
   overridden for every single download. Every video downloads into its
   own folder, so the video and its companion files stay together.
 - **Playlists, channels, profiles and boards** — inside each platform's
-  own page: load a whole listing, review the entries, cap the quality
-  if you like, and queue all of them or just a selection.
+  own page: load a whole listing, review the entries, pick the quality
+  for that listing when you queue it, and queue all of them or just a
+  selection. Quality is chosen per download, never per platform.
 - **In-app YouTube search** — search without leaving the app (20 results,
   videos and playlists), inside the YouTube platform page. The other
   platforms offer no public search for the download core to read, so
@@ -81,8 +82,6 @@ License     MIT (third-party components keep their own licenses)
 - **Direct file links** — a link that names a file (.zip, .pdf, .apk,
   .torrent, installers, fonts, documents) downloads the file itself
   into the downloads folder and the library, no quality picker.
-- **Clipboard link catcher** — optional and off by default: copy a link
-  anywhere and the app offers to fetch it, with a button in a toast.
 - **Popular services on Home, every supported site by link** — the
   home page shows one grid of 24 popular services: the six platforms
   with dedicated pages (YouTube, Instagram, TikTok, Pinterest, X,
@@ -90,8 +89,8 @@ License     MIT (third-party components keep their own licenses)
   Twitch, SoundCloud, Aparat, Telegram, Reddit, Dailymotion,
   Bilibili, VK, Internet Archive, Bandcamp, Rumble, Streamable and
   Apple Music. Each tile opens that service's own page (its link box,
-  its search where the platform has one, its listing loader, its own
-  account card and its own connection setting). There is no giant
+  its search where the platform has one, its listing loader, and a
+  sign-in row on the platforms that offer an in-app login). There is no giant
   site directory to scroll through — but support is just as wide as
   before: paste a link from any site the engine knows and it opens
   that site's own page for the download. A link from a site the app
@@ -101,7 +100,13 @@ License     MIT (third-party components keep their own licenses)
   lists the downloadable files on it: videos, audio, streams and
   documents linked or embedded in the page. Download one, a
   selection, or all of them at once into a folder named after the
-  page — a page with a hundred videos queues all hundred.
+  page — a page with a hundred videos queues all hundred. The scan
+  waits through the "transferring to the website" pages some sites
+  serve first, runs against one bounded time budget with a working
+  cancel, and when a page needs a sign-in before its files show, it
+  offers an in-app login on the site itself. Scan downloads go
+  through the app's own browser session first, so a file the
+  signed-in page can see is the file that lands on disk.
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app, with each file's thumbnail, and convert a
   downloaded video to an animated GIF where it sits.
@@ -124,15 +129,15 @@ License     MIT (third-party components keep their own licenses)
 
 ## Smart routing (Aether)
 
-KamanTube orchestrates the official Aether core binary — unmodified, as a
+Kemand orchestrates the official Aether core binary — unmodified, as a
 separate process — following the same pattern as
 [PattN](https://github.com/patterniha/PattN) (see Credits). You never
 configure anything:
 
 1. The app detects your public IP and country and shows both to you.
-2. In **Auto** mode (default) the tunnel is started **only when your IP is
-   Iranian**. On an unrestricted network the tunnel never starts.
-   **Forced** starts it regardless; **Direct** disables it.
+2. Routing is automatic — there is no routing setting to pick. The
+   tunnel is started **only when your IP is Iranian**. On an
+   unrestricted network the tunnel never starts.
 3. Protocol order is fixed: **MASQUE over HTTP/2 first**, then MASQUE over
    HTTP/3, then WireGuard, then WireGuard over MASQUE. An attempt only
    counts when real traffic verifiably flows through the local SOCKS5
@@ -143,14 +148,11 @@ configure anything:
    direct. Extraction tries the preferred route first and falls back to
    the other; a download that fails with a geo-block error is retried
    once on the direct route.
-5. **Per-platform route policy:** every platform page has a Connection
-   card — Automatic (the behaviour above), Direct (never the tunnel)
-   or Always via tunnel. Aparat defaults to Direct: it is an Iranian
-   service, so the tunnel is a detour for it. A platform pinned to the
-   tunnel never takes the geo-block direct retry. When a platform's
-   route is Direct but a system proxy/VPN is on, the page says so in a
-   quiet inline notice — your own proxy would carry the traffic
-   instead, and turning it off is faster.
+5. **Per-platform routes are the app's own decision,** fixed in the
+   app rather than exposed as a setting: the dedicated platforms
+   follow the automatic behaviour above, while Aparat is always
+   direct — it is an Iranian service, so the tunnel is a detour for
+   it. A site's page shows quietly which route that site is using.
 6. The **WARP identity is created automatically** by Aether on first run,
    kept in the app data folder, and reused while it works. A fresh
    identity is registered only when the stored one is refused. The last
@@ -158,43 +160,42 @@ configure anything:
    tunnel is health-checked in the background, and a dropped tunnel is
    reconnected without blocking the UI. Credentials are never logged.
 
-## Account access (optional, off by default)
+## Account access (optional)
 
 Some sites — Instagram most often, YouTube under bot checks — refuse
-anonymous extraction. KamanTube's answer is deliberately narrow, and it
-lives entirely on each platform's own page — there is no global account
-setting. **Each platform page carries its own account card**, because
-the right choice differs per site:
+anonymous extraction. Kemand's answer is an in-app sign-in on the
+platform's own page, and it is the only account mechanism there is:
+there is no account setting anywhere in the app.
 
-- **Off** (default everywhere): only public content, no session is
-  ever read.
-- **Browser session:** yt-dlp reads the signed-in session from *your own*
-  browser at download time.
-- **cookies.txt file:** you point the app at a cookies file you exported
-  yourself; the app stores only the file path, never the contents.
+Each dedicated platform page carries one slim sign-in row — the
+sign-in state and a Log in button — on the platforms that restrict
+anonymous downloads. The button opens the platform's real login page
+in a window inside the app, in that platform's own private session.
+You type your password on the platform's own page; the app never
+sees, receives or stores it. When the sign-in lands, the window
+closes itself, and the session it captured is what that platform's
+downloads use from then on:
 
-Sites outside the dedicated platforms get no account access at all.
+- Instagram's session feeds the app's Instagram api/v1 reads directly:
+  posts, reels, stories and profile pictures, including full
+  carousels. Highlights are not supported; the reference
+  implementation this mirrors does not resolve them either.
+- For YouTube, TikTok, X and Pinterest, the session is converted into
+  a cookies file in the app's own data folder and fed to yt-dlp —
+  the same session material a browser holds after signing in.
 
-One consumer of the cookies file is Instagram itself: posts, reels,
-stories and profile pictures are read through Instagram's private
-api/v1 using the session from the Instagram account's cookies file
-(browser-session mode cannot feed that API — nothing in the app ever
-materialises a browser's cookies outside yt-dlp — so for Instagram
-the file is the working option). Highlights are not supported; the
-reference implementation this mirrors does not resolve them either.
+Page scan offers the same sign-in for any login-gated page (see Page
+scan above). Signing out from the same row clears that platform's
+session. Sites outside the dedicated platforms get no account access
+of their own.
 
-The app **never asks for, stores, or logs a password or cookie values**,
-and every download preview lets you drop the account for that one download.
-If extraction fails with a login/bot-check error while account access is
-off, the app says so and points at this setting instead of failing silently.
-
-One practical note: while Chrome is running, its cookie database is locked
-and cannot be read — a known yt-dlp limitation, not an app bug. Use another
-browser or the cookies.txt option in that case.
+The app **never asks for, stores, or logs a password**. If extraction
+fails with a login or bot-check error, the app says so and points at
+the platform page's Log in button instead of failing silently.
 
 ## Site blocking
 
-KamanTube ships with a built-in blocklist of adult sites (100+ domains,
+Kemand ships with a built-in blocklist of adult sites (125 domains,
 subdomains included) that is **always on**; downloads, previews and
 playlist loads from those hosts are refused. There is no setting for it:
 the filter cannot be switched off or edited from inside the app.
@@ -211,7 +212,7 @@ bypass it.
 
 ## Install
 
-Download `KamanTube-Setup-<version>.exe` from the
+Download `Kemand-Setup-<version>.exe` from the
 [Releases](https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases)
 page and run it. Releases are **installer-only** — there is no portable or
 raw executable — and each release publishes a SHA-256 checksum next to the
@@ -231,13 +232,13 @@ installer.
 
 - **Instagram without a session is limited.** Instagram's API refuses
   most anonymous reads (HTTP 401/429); the app then shows an
-  account-needed message pointing at the Instagram page's account
-  card. The cookies-file option above is the fix, using your own
-  session. Story highlights are not supported.
+  account-needed message pointing at the Instagram page's sign-in
+  row. Signing in there, with your own account, is the fix (account
+  access above). Story highlights are not supported.
 - **YouTube bot walls happen.** When YouTube demands a bot check, the
   app retries through other player clients (tv, ios, web_safari)
-  automatically; a signed-in session (account access above) remains
-  the stronger answer, and disables the rotation.
+  automatically; signing in on the YouTube page (account access
+  above) remains the stronger answer, and disables the rotation.
 - **Pinterest image pins** are recognised and downloaded as images; the
   engine path is implemented and covered by unit tests, but the live
   sample pins checked during development all exposed video formats, so a
@@ -293,7 +294,7 @@ src/tunnel.js      Aether orchestration: detection, protocols, health checks
 src/yt.js          yt-dlp service: search, info, playlists, downloads
 src/i18n.js        all UI strings for the 7 languages + RTL rules
 src/state.js       persistent settings (JSON in the user data folder)
-renderer/          the interface (11 sections, vanilla JS + CSS)
+renderer/          the interface (9 sections, vanilla JS + CSS)
 scripts/           binary fetching, release upload, CDP smoke/e2e checks
 test/              unit tests (node:test)
 vendor/            runtime binaries, fetched — not in git
@@ -301,18 +302,18 @@ vendor/            runtime binaries, fetched — not in git
 
 ## Privacy
 
-KamanTube collects nothing and has no server of its own: no accounts, no
+Kemand collects nothing and has no server of its own: no accounts, no
 analytics, no telemetry. Your public IP is fetched only to show it to you
 and to decide whether the tunnel is needed. Settings, queue and history
-are stored locally in the app's data folder. Account access, when you
-enable it, is read by yt-dlp directly from your browser or your cookies
-file — see above.
+are stored locally in the app's data folder. A sign-in session, when you
+make one, is captured in the app's own login window and stored locally
+in the app's data folder — see above.
 
 ## Credits and licenses
 
 | Component | License | How it is used |
 |---|---|---|
-| [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; KamanTube never links or modifies its code. |
+| [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; Kemand never links or modifies its code. |
 | [PattN](https://github.com/patterniha/PattN) (patterniha) | GPL-3.0 | Architecture reference only: PattN — a fork of [v2rayN](https://github.com/2dust/v2rayN) — integrates the Aether core into a desktop client the same way. No PattN code is copied or bundled. |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | Search, extraction and downloading. Bundled binary. |
 | [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams and audio extraction. Bundled binary. |
@@ -330,5 +331,5 @@ vulnerability.
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Mohammad Hasan Kaman.
-The MIT license covers KamanTube's own code only; bundled components remain
+The MIT license covers Kemand's own code only; bundled components remain
 under their own licenses as listed above.
