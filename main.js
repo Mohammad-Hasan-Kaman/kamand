@@ -1831,11 +1831,17 @@ function slog(msg) {
 
 let scanLoginWin = null;
 
-/** Login-watch cadence (v5.0.1): a grace period while the user
- * reaches the form and types, then a light probe every couple
- * of seconds; two consecutive "logged in" probes close the
- * window. */
-const LOGIN_WATCH_GRACE_MS = 10000;
+/** Login-watch cadence (v5.0.1): a short grace while the first
+ * page settles, then a light probe every couple of seconds;
+ * two consecutive "logged in" probes close the window. The
+ * grace stays SHORT (v5.0.4, live finding): at 10 s a fast
+ * sign-in - password manager, few fields, instant local site -
+ * could finish before the first probe ever ran, and a watcher
+ * that never saw the form learns no form host, captures no
+ * pair and never closes the window. Verdicts are separately
+ * gated on having seen the form at all, so an early probe can
+ * observe but never misjudge the landing page. */
+const LOGIN_WATCH_GRACE_MS = 3000;
 const LOGIN_WATCH_POLL_MS = 2000;
 const LOGIN_WATCH_PROBE_MS = 3000;
 

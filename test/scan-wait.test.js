@@ -80,8 +80,8 @@ test('v501 follow gate: a leaf activity landing skips the follow expansion', () 
 });
 
 test('v501 login watch: the login window closes itself once the sign-in lands', () => {
-  assert.match(mainJs, /const LOGIN_WATCH_GRACE_MS = 10000;/,
-    'the watch waits out a grace period before its first probe');
+  assert.match(mainJs, /const LOGIN_WATCH_GRACE_MS = 3000;/,
+    'the watch waits out a SHORT grace before its first probe - a fast sign-in must not finish unseen');
   assert.match(mainJs, /const LOGIN_WATCH_POLL_MS = 2000;/,
     'the watch polls every ~2 s');
   assert.match(mainJs, /const LOGIN_WATCH_PROBE_MS = 3000;/,
