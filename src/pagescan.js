@@ -218,10 +218,38 @@ function isTransferPage(html) {
   return false;
 }
 
+/**
+ * Decide what a finished scan attempt means (v5.0.1): the item
+ * list to show, and whether the page is really a login gate
+ * whose offer should replace the list. The main process feeds
+ * in every login signal it collected - a login-shaped final
+ * path, a password field seen in the rendered page or in the
+ * raw HTML, a same-host link to the login page.
+ *
+ * The defect this settles: a login page is still a page, and
+ * its chrome parses like content - the Ravin login page yielded
+ * exactly one item, its logo image. With an item on the list
+ * the renderer's login offer (which needs an empty list) never
+ * fired, so the user got a results list holding a logo instead
+ * of the "log in on the site" button. Rule: on a login page,
+ * images alone are page decoration, not content - unless a
+ * real item (video, audio, file, stream) rides along, the
+ * login offer wins and the images are dropped. A page with a
+ * real item always keeps its list, login signals or not.
+ */
+function scanOutcome(signals) {
+  const s = signals || {};
+  const items = Array.isArray(s.items) ? s.items : [];
+  const loginPage = !!(s.loginPath || s.hasPassword || s.htmlHasPassword || s.hasLoginLink);
+  const hasRealItem = items.some((i) => i && i.kind !== 'image');
+  if (loginPage && !hasRealItem) return { items: [], needsLogin: true };
+  return { items, needsLogin: false };
+}
+
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
-  hasLoginLink, isTransferPage,
+  hasLoginLink, isTransferPage, scanOutcome,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

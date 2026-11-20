@@ -49,3 +49,12 @@ test('v501 scan clock: the ticker re-queries its readout on every tick', () => {
   assert.match(appJs, /scanTicker = setInterval\(paintElapsed, 500\);/,
     'the interval paints through that re-querying helper');
 });
+
+test('v501 scan outcome: attemptScan routes its verdict through pagescan.scanOutcome', () => {
+  assert.match(mainJs, /const outcome = pagescan\.scanOutcome\(\{/,
+    'the attempt result is decided by the pure outcome helper, not an inline items.length gate');
+  assert.match(mainJs, /hasLoginLink: pagescan\.hasLoginLink\(html, finalUrl\)/,
+    'the login-link signal is fed into the helper');
+  assert.match(mainJs, /return \{ title: parsed\.title, items: outcome\.items, needsLogin: outcome\.needsLogin \};/,
+    'the attempt returns exactly what the helper decided');
+});

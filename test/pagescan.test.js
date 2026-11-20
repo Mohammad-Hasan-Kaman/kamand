@@ -197,3 +197,41 @@ test('hasLoginLink: a same-host login link counts, others do not (v5.0)', () => 
   assert.equal(P.hasLoginLink('<a href="/login">x</a>', 'not a url'), false,
     'an unparseable page address yields false, not a throw');
 });
+
+test('scanOutcome: a login page with only its logo image offers the login (v5.0.1)', () => {
+  // The Ravin defect: the login page parsed to exactly one
+  // item - its logo - and that single item suppressed the
+  // login offer, leaving the user a results list with a logo.
+  const logo = { url: 'https://lms.example.com/media/blog_storage/image/2024/racvin.png', name: 'racvin.png', kind: 'image', ext: 'png' };
+  const r = P.scanOutcome({ items: [logo], loginPath: true, hasPassword: true, htmlHasPassword: true, hasLoginLink: false });
+  assert.deepEqual(r.items, [], 'page chrome images are dropped on a login page');
+  assert.equal(r.needsLogin, true, 'the login offer wins');
+});
+
+test('scanOutcome: login signals with zero items offer the login (v5.0.1)', () => {
+  const r = P.scanOutcome({ items: [], loginPath: false, hasPassword: true, htmlHasPassword: false, hasLoginLink: false });
+  assert.deepEqual(r.items, []);
+  assert.equal(r.needsLogin, true);
+  const linked = P.scanOutcome({ items: [], loginPath: false, hasPassword: false, htmlHasPassword: false, hasLoginLink: true });
+  assert.equal(linked.needsLogin, true, 'a bare login link with no items also counts');
+});
+
+test('scanOutcome: a real item keeps the list even with login signals (v5.0.1)', () => {
+  const video = { url: 'https://x.example.com/lecture.mp4', name: 'lecture.mp4', kind: 'video', ext: 'mp4' };
+  const r = P.scanOutcome({ items: [video], loginPath: false, hasPassword: false, htmlHasPassword: false, hasLoginLink: true });
+  assert.deepEqual(r.items, [video], 'a real video item survives a login link');
+  assert.equal(r.needsLogin, false);
+  const pdf = { url: 'https://x.example.com/slides.pdf', name: 'slides.pdf', kind: 'file', ext: 'pdf' };
+  const withForm = P.scanOutcome({ items: [pdf], loginPath: false, hasPassword: true, htmlHasPassword: true, hasLoginLink: false });
+  assert.deepEqual(withForm.items, [pdf], 'a real PDF survives a password field on the page');
+  assert.equal(withForm.needsLogin, false);
+});
+
+test('scanOutcome: no login signals keeps image lists (a normal gallery) (v5.0.1)', () => {
+  const img = { url: 'https://x.example.com/a.jpg', name: 'a.jpg', kind: 'image', ext: 'jpg' };
+  const r = P.scanOutcome({ items: [img], loginPath: false, hasPassword: false, htmlHasPassword: false, hasLoginLink: false });
+  assert.deepEqual(r.items, [img], 'images are content when nothing says login page');
+  assert.equal(r.needsLogin, false);
+  const empty = P.scanOutcome({ items: [], loginPath: false, hasPassword: false, htmlHasPassword: false, hasLoginLink: false });
+  assert.deepEqual(empty, { items: [], needsLogin: false }, 'a plain empty page stays a plain empty result');
+});

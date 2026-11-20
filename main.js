@@ -1537,11 +1537,19 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   // A page that merely LINKS to its login page counts too (v5.0):
   // an academy front page with no form and no files of its own
   // used to earn a plain "no downloadable files here", sending
-  // the user nowhere, when the login offer was the answer.
-  const needsLogin = items.length === 0
-    && (loginPath || (rendered && rendered.hasPassword) || /type\s*=\s*["']password["']/i.test(html)
-      || pagescan.hasLoginLink(html, finalUrl));
-  return { title: parsed.title, items, needsLogin: !!needsLogin };
+  // the user nowhere, when the login offer was the answer. And a
+  // login page whose only "items" are its own chrome images is
+  // still a login page (v5.0.1): pagescan.scanOutcome drops the
+  // decoration so the login offer can fire - the Ravin login
+  // page's logo used to pose as the scan's one result.
+  const outcome = pagescan.scanOutcome({
+    items,
+    loginPath,
+    hasPassword: !!(rendered && rendered.hasPassword),
+    htmlHasPassword: /type\s*=\s*["']password["']/i.test(html),
+    hasLoginLink: pagescan.hasLoginLink(html, finalUrl),
+  });
+  return { title: parsed.title, items: outcome.items, needsLogin: outcome.needsLogin };
 }
 
 ipcMain.handle('page:scan', async (_e, url, proxy) => {
