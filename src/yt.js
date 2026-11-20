@@ -134,19 +134,44 @@ class YtdlpService extends EventEmitter {
    * fails with a bot-wall error and rotation clients remain, retry
    * with the next client. Any other error aborts immediately - a
    * dead route or a removed video is not a bot wall.
+   *
+   * budgetMs (optional) bounds the WHOLE rotation: each attempt
+   * receives the remaining budget as its timeout (attemptFn's
+   * second argument, capped at 90 s), no new attempt starts once
+   * the budget is spent, and when the budget runs out mid-rotation
+   * the bot-wall error - the actionable answer - is thrown in
+   * preference to a bare timeout. Without a budget the behaviour
+   * is exactly the unbounded original.
+   * (Field report, v5.0.1 stress campaign: one bot-walled video's
+   * preview spun past 15 minutes - four clients x 90 s x two
+   * routes plus the playlist probe - with no process alive at
+   * check time and no error ever surfacing.)
    */
-  async _runWithRotation(clients, attemptFn) {
+  async _runWithRotation(clients, attemptFn, budgetMs) {
     const sequence = [null, ...(Array.isArray(clients) ? clients : [])];
+    const deadline = budgetMs ? Date.now() + budgetMs : Infinity;
     let lastErr = null;
+    let lastBotErr = null;
     for (let i = 0; i < sequence.length; i++) {
+      const remaining = deadline - Date.now();
+      if (i > 0 && remaining <= 0) break;
+      const attemptTimeout = budgetMs
+        ? Math.min(90000, remaining)
+        : undefined;
       try {
-        return await attemptFn(sequence[i]);
+        return await attemptFn(sequence[i], attemptTimeout);
       } catch (e) {
         lastErr = e;
-        if (i === sequence.length - 1 || !isBotWall(e && e.message)) throw e;
+        if (isBotWall(e && e.message)) lastBotErr = e;
+        if (i === sequence.length - 1) break;
+        if (!isBotWall(e && e.message)) {
+          if (budgetMs && Date.now() >= deadline && lastBotErr) break;
+          throw e;
+        }
+        if (budgetMs && Date.now() >= deadline) break;
       }
     }
-    throw lastErr || new Error('request failed');
+    throw lastBotErr || lastErr || new Error('request failed');
   }
 
   /**
@@ -268,16 +293,16 @@ class YtdlpService extends EventEmitter {
     const key = `${url}|${proxy || ''}|${(opts && opts.cookiesFile) || ''}|${(opts && opts.cookiesBrowser) || ''}`;
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
-    const p = this._runWithRotation(rotationClients(url, opts), async (client) => {
+    const p = this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
       const extra = ['--dump-single-json', url];
       if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-      const stdout = await this._exec(this._commonArgs(proxy, extra, opts), 90000);
+      const stdout = await this._exec(this._commonArgs(proxy, extra, opts), attemptTimeout || 90000);
       const o = JSON.parse(stdout);
       if (o._type === 'playlist' && o.entries) {
         return this._playlistShape(o);
       }
       return this._videoShape(o, url);
-    });
+    }, 150000);
     this._infoCache.set(key, { t: Date.now(), p });
     p.catch(() => {
       const c = this._infoCache.get(key);

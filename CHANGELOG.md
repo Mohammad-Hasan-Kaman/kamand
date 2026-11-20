@@ -4,6 +4,25 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [5.0.2] - 2026-11-20
+
+A fix release from the v5.0.1 stress campaign: a bot-walled
+YouTube video's preview could spin indefinitely.
+
+### Fixed
+
+- **Video info fetches are time-bounded.** The player-client
+  rotation behind a preview now runs against a 150-second total
+  budget (each attempt gets the remaining time, capped at 90 s),
+  a second network route is no longer tried after a bot-wall
+  answer, and the bot wall itself - with its "sign in to confirm"
+  guidance - reaches the user instead of a bare failure after a
+  long spinner. The playlist probe no longer runs after a
+  bot-walled info fetch either.
+- **The brand mark matches the app icon.** The sidebar and About
+  marks now sit on the same solid deep-blue tile as the icon
+  instead of rendering in the legacy amber.
+
 ## [5.0.1] - 2026-11-20
 
 The app is renamed, and the site-download path is rebuilt around the

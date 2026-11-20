@@ -11,7 +11,7 @@ const { execFile } = require('child_process');
 const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
-const { YtdlpService } = require('./src/yt');
+const { YtdlpService, isBotWall } = require('./src/yt');
 const { getI18n, isRtl } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
@@ -439,10 +439,17 @@ function routeOrder() {
   const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
   return t ? [t, ''] : [''];
 }
-async function withRouteFallback(fn) {
+async function withRouteFallback(fn, opts) {
   let lastErr = null;
   for (const p of routeOrder()) {
-    try { return await fn(p); } catch (e) { lastErr = e; }
+    try { return await fn(p); } catch (e) {
+      lastErr = e;
+      // A bot wall is the platform's application-level answer, not
+      // a reachability failure: the other route presents the same
+      // account-less client and gets the same wall, so retrying it
+      // only doubles the user's wait (v5.0.1 stress finding).
+      if (opts && opts.stopOnBotWall && isBotWall(e && e.message)) throw e;
+    }
   }
   throw lastErr || new Error('request failed');
 }
@@ -1037,14 +1044,14 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
     throw new Error('stream-match-failed');
   }
   if (proxy) return yt.info(url, withProxy(proxy), opts || null);
-  return withRouteFallback((p) => yt.info(url, p, opts || null));
+  return withRouteFallback((p) => yt.info(url, p, opts || null), { stopOnBotWall: true });
 });
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
   if (proxy) return yt.playlist(url, withProxy(proxy), opts);
-  return withRouteFallback((p) => yt.playlist(url, p, opts));
+  return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true });
 });
 ipcMain.handle('yt:download', async (_e, job, proxy) => {
   assertNotBlocked(job && job.url);

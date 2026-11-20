@@ -1973,7 +1973,11 @@ async function startFetch(raw, dest, from) {
     const tryInfo = async () => {
       try { return await K.info(url, route, opts); }
       catch (e) {
-        if (e && /ig-account-needed|github-not-found|play-paid|play-not-found|play-not-supported|play-service-down/.test(String(e.message || e))) throw e;
+        // A bot wall is terminal too: probing the playlist endpoint
+        // would hit the same wall and only double the wait, and the
+        // user deserves the bot-check hint friendlyError maps this
+        // error to, not a bare failure after minutes of spinner.
+        if (e && /ig-account-needed|github-not-found|play-paid|play-not-found|play-not-supported|play-service-down|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };

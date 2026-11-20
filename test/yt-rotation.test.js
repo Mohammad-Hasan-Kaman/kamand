@@ -75,6 +75,50 @@ test('rotation sequencing: no clients -> a single default attempt', async () => 
   assert.deepEqual(seen, [null]);
 });
 
+test('rotation budget: attempts get the remaining budget as their timeout, capped at 90 s', async () => {
+  const timeouts = [];
+  const attempt = async (client, timeout) => {
+    timeouts.push(timeout);
+    throw new Error('Sign in to confirm you\u2019re not a bot');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 150000), /not a bot/);
+  assert.equal(timeouts.length, 4); // instant failures: the full sequence still runs
+  assert.ok(timeouts.every((t) => t === 90000)); // every attempt is capped at 90 s of the 150 s budget
+});
+
+test('rotation budget: once the budget is spent no new attempt starts', async () => {
+  const seen = [];
+  const attempt = async (client) => {
+    seen.push(client);
+    await new Promise((r) => setTimeout(r, 60));
+    throw new Error('Sign in to confirm you\u2019re not a bot');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 100), /not a bot/);
+  assert.ok(seen.length >= 1 && seen.length < 4, `expected the budget to cut the sequence, saw ${seen.length} attempts`);
+});
+
+test('rotation budget: a timeout after a bot wall surfaces the bot wall, not the timeout', async () => {
+  let n = 0;
+  const attempt = async () => {
+    n += 1;
+    if (n === 1) throw new Error('Sign in to confirm you\u2019re not a bot');
+    await new Promise((r) => setTimeout(r, 80));
+    throw new Error('Command failed: yt-dlp.exe (killed after timeout)');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 50), /not a bot/);
+});
+
+test('rotation budget: a definitive non-bot error still aborts inside the budget', async () => {
+  const seen = [];
+  const attempt = async (client) => {
+    seen.push(client);
+    if (client === 'tv') throw new Error('ERROR: Video unavailable');
+    throw new Error('Sign in to confirm you\u2019re not a bot');
+  };
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 150000), /unavailable/);
+  assert.deepEqual(seen, [null, 'tv']);
+});
+
 test('estimateFormatSize: filesize, then approx, then tbr x duration estimate', () => {
   assert.deepEqual(estimateFormatSize({ filesize: 5000, filesize_approx: 6000, tbr: 100 }, 60),
     { size: 5000, estimated: false });
