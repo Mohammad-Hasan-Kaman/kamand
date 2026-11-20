@@ -1549,6 +1549,20 @@ function faviconImgForDomain(domain) {
       return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" data-stage="bundled" src="assets/site-icons/${esc(siteIconManifest[parent])}">`;
     }
   }
+  // Harvest-alias fallback (v5.0.3, owner's report): the harvest
+  // keyed a few icons by the extractor's canonical domain, not
+  // the site's public host - Reddit's icon is bundled under
+  // redditmedia.com while every runtime lookup asks for
+  // reddit.com, so the tile fell through to the live chain and
+  // never loaded. The audit table knows both spellings: ask it
+  // for the host's own name before going to the network.
+  const SD = (typeof window !== 'undefined') ? window.KamanSiteData : null;
+  if (SD && SD.domainFor) {
+    const alias = SD.domainFor(parts[0]);
+    if (alias && alias !== domain && siteIconManifest[alias]) {
+      return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" data-stage="bundled" src="assets/site-icons/${esc(siteIconManifest[alias])}">`;
+    }
+  }
   return `<img class="site-favicon fav-pending" loading="lazy" alt="" data-domain="${d}" src="https://${d}/favicon.ico">`;
 }
 /**

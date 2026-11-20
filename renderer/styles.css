@@ -119,16 +119,11 @@ button { cursor: pointer; }
   gap: 8px;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 14px; }
-.brand-mark { color: var(--accent); flex: 0 0 auto; }
-/* The brand chip mirrors the app icon itself: the gold lasso on a
-   solid deep-blue tile, so the in-app mark and the icon agree. */
-.brand-chip {
-  display: inline-flex; align-items: center; justify-content: center;
-  background: #003882; border-radius: 9px; width: 36px; height: 36px;
-  flex: 0 0 auto;
-}
-.brand-chip .brand-mark { color: #eda91c; }
-.brand-chip.big { width: 76px; height: 76px; border-radius: 18px; }
+/* The brand mark IS the app icon (v5.0.3, owner's report: a
+   redrawn lookalike is not the icon) - the packaged icon image
+   itself, in the sidebar and on the About page. */
+.brand-img { width: 36px; height: 36px; border-radius: 9px; flex: 0 0 auto; }
+.brand-img.big { width: 76px; height: 76px; border-radius: 18px; }
 .brand-name { font-size: 17px; font-weight: 700; letter-spacing: .2px; line-height: 1.2; }
 .brand-sub { font-size: 11.5px; color: var(--text-faint); }
 .nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
@@ -549,7 +544,10 @@ fieldset.card legend {
 }
 
 /* ---------------- Toasts & scrollbars ---------------- */
-.toasts { position: fixed; bottom: 18px; inset-inline-end: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+/* Toasts anchor to the physical right in every language (v5.0.3,
+   owner's report): inset-inline-end put them on the LEFT in the
+   RTL languages, which reads as the wrong side of the app. */
+.toasts { position: fixed; bottom: 18px; right: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
 .toast {
   background: var(--bg-raise); border: 1px solid var(--border-strong); border-inline-start: 3px solid var(--accent);
   border-radius: var(--radius-sm); padding: 10px 14px; font-size: 13px; box-shadow: var(--shadow);

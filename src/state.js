@@ -33,7 +33,13 @@ function file() {
 function load() {
   if (data_ === null) {
     try {
-      data_ = JSON.parse(fs.readFileSync(file(), 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(file(), 'utf8'));
+      // Only a plain object is a settings store (v5.0.3, fuzz
+      // finding): valid JSON scalars and arrays parse fine and
+      // then bricked every get/set - `key in null` throws, and a
+      // named property assigned onto an array silently never
+      // reaches the disk. Anything else resets to defaults.
+      data_ = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
     } catch (_) {
       data_ = {};
     }

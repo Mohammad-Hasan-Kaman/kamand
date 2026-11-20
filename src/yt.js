@@ -941,6 +941,33 @@ class YtdlpService extends EventEmitter {
     return { ok: true };
   }
 
+  /**
+   * The landing name for a direct download (v5.0.3, fuzz
+   * finding): a name whose complete file already sits in the
+   * folder - or is claimed by a live job - gains a " (2)",
+   * " (3)"... suffix instead of silently overwriting the
+   * earlier download. A lone .part does NOT force a suffix:
+   * that is this job's own resume, and renaming would orphan
+   * the partial. The claim is held in _activeDests until the
+   * job's terminal event.
+   */
+  _uniqueLandingName(outDir, name) {
+    if (!this._activeDests) this._activeDests = new Set();
+    const taken = (n) => {
+      const dest = path.join(outDir, n);
+      if (this._activeDests.has(dest)) return true;
+      return fs.existsSync(dest) && !fs.existsSync(dest + '.part');
+    };
+    let land = name;
+    if (taken(land)) {
+      const ext = path.extname(name);
+      const stem = ext ? name.slice(0, -ext.length) : name;
+      for (let i = 2; i < 1000 && taken(land); i++) land = `${stem} (${i})${ext}`;
+    }
+    this._activeDests.add(path.join(outDir, land));
+    return land;
+  }
+
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -948,11 +975,17 @@ class YtdlpService extends EventEmitter {
     // mirror routes (APKPure) and CDN URLs (Instagram, GitHub
     // assets) name nothing useful - the card that created the job
     // knows the real file name.
-    const name = job.fileName ? files.sanitizeFileName(job.fileName) || files.fileNameFromUrl(job.url)
+    const wanted = job.fileName ? files.sanitizeFileName(job.fileName) || files.fileNameFromUrl(job.url)
       : files.fileNameFromUrl(job.url);
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     if (this._jobs.has(id)) return id;
-    const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
+    const name = this._uniqueLandingName(outDir, wanted);
+    const send = (e) => {
+      if ((e.type === 'done' || e.type === 'error') && this._activeDests) {
+        this._activeDests.delete(path.join(outDir, name));
+      }
+      this.emit('event', { id, ...e, url: job.url, title: job.title });
+    };
     send({ type: 'start' });
 
     // Site files ride the app's web session first (v4.10; scan

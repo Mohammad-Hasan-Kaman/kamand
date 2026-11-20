@@ -35,9 +35,30 @@ function classifyFileUrl(url) {
   return FILE_EXTS.includes(urlExtension(url)) ? 'file' : null;
 }
 
-/** Strip characters Windows forbids in file names; keep the rest. */
+/** Windows device names: illegal as a file name with ANY extension. */
+const WIN_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/;
+
+/**
+ * Make a name Windows-legal, not merely separator-free (v5.0.3,
+ * fuzz findings): the forbidden characters AND the control range
+ * go, trailing dots/spaces go (Windows strips them itself, so a
+ * name keeping them mismatches what lands on disk), a reserved
+ * device name is prefixed out of the device namespace, and the
+ * result is capped at the 255-character component limit with its
+ * extension kept.
+ */
 function sanitizeFileName(name) {
-  return String(name || '').replace(/[<>:"/\\|?*]/g, '_').trim();
+  let n = String(name || '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_')
+    .trim()
+    .replace(/[. ]+$/, '');
+  if (WIN_RESERVED.test(n.split('.')[0].toUpperCase())) n = `_${n}`;
+  if (n.length > 255) {
+    const dot = n.lastIndexOf('.');
+    const ext = dot > 0 && n.length - dot <= 10 ? n.slice(dot) : '';
+    n = n.slice(0, 255 - ext.length).replace(/[. ]+$/, '') + ext;
+  }
+  return n;
 }
 
 /** The file name a direct download should land under. */
@@ -62,7 +83,7 @@ function extractUrls(text) {
   const seen = new Set();
   const out = [];
   for (const raw of found) {
-    const url = raw.replace(/[.,;:!?]+$/, '');
+    const url = raw.replace(/[.,;:!?\u060c\u061b\u061f\u00bb]+$/, '');
     if (!url || seen.has(url)) continue;
     seen.add(url);
     out.push(url);

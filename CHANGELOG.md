@@ -4,10 +4,13 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
-## [5.0.2] - 2026-11-20
+## [5.0.3] - 2026-11-20
 
-A fix release from the v5.0.1 stress campaign: a bot-walled
-YouTube video's preview could spin indefinitely.
+The fix release from the v5.0.1 stress campaign: a bot-walled
+YouTube video's preview could spin indefinitely, an adversarial
+fuzz pass found eighteen real defects, and the owner reported
+three interface faults. (5.0.2 was built internally and folded
+into this release before anything shipped.)
 
 ### Fixed
 
@@ -19,9 +22,46 @@ YouTube video's preview could spin indefinitely.
   guidance - reaches the user instead of a bare failure after a
   long spinner. The playlist probe no longer runs after a
   bot-walled info fetch either.
-- **The brand mark matches the app icon.** The sidebar and About
-  marks now sit on the same solid deep-blue tile as the icon
-  instead of rendering in the legacy amber.
+- **The brand mark IS the app icon.** The sidebar and About
+  pages show the packaged icon image itself, not a redrawn
+  lookalike.
+- **The Reddit tile's icon loads.** The bundled icon was keyed
+  by the extractor's canonical domain (redditmedia.com) while
+  lookups ask for the public host (reddit.com); the lookup now
+  resolves the alias from the site audit table before falling
+  back to the network.
+- **Toasts sit on the right.** They were anchored with a logical
+  inline-end offset, which put them on the left in right-to-left
+  languages; they now anchor to the physical right everywhere.
+- **The adult blocklist cannot be walked past with a trailing
+  dot.** pornhub.com. is the same host as pornhub.com to every
+  resolver; host normalization now strips the dot before the
+  blocklist (and provider) matching.
+- **A scalar settings file no longer bricks the app.** A
+  settings.json holding valid JSON that is not an object (null,
+  a number, a string, an array) resets to defaults instead of
+  throwing on every read, and writes to it are no longer
+  silently lost.
+- **File names are Windows-legal.** Reserved device names
+  (CON, PRN, AUX, NUL, COM1-9, LPT1-9) are prefixed, trailing
+  dots and spaces are trimmed, control characters are replaced,
+  and names are capped at 255 characters with the extension
+  kept.
+- **Same-name downloads no longer overwrite each other.** A
+  direct download whose name is already taken by a complete
+  file lands as "name (2)", "name (3)"...; a lone partial file
+  still resumes under its own name.
+- **Credentials no longer leak through scans.** Addresses with
+  embedded user:password@ are stripped in scan results, in
+  relative-link resolution, and in the "sign in via another
+  site" address.
+- **Persian punctuation no longer glues to pasted links.** A
+  Persian comma, semicolon or question mark at the end of a
+  pasted URL is treated as sentence punctuation, not as part
+  of the address.
+- **A scanned file's display name cannot carry a path.** An
+  encoded ../ segment in a file name renders as inert text,
+  never as separators.
 
 ## [5.0.1] - 2026-11-20
 

@@ -61,7 +61,11 @@ function scanNameOf(url) {
   try {
     const parts = new URL(String(url || '')).pathname.split('/').filter(Boolean);
     const raw = decodeURIComponent(parts[parts.length - 1] || '');
-    return raw || 'download';
+    // A decoded segment can carry separators of its own
+    // (%2e%2e%2fsecret.mp4 decodes to ../secret.mp4): a display
+    // name never contains a path (v5.0.3, fuzz finding).
+    const name = raw.replace(/[\\/]+/g, '_');
+    return (name && name !== '.' && name !== '..') ? name : 'download';
   } catch (_) { return 'download'; }
 }
 
@@ -165,6 +169,12 @@ function scanResolve(raw, pageUrl) {
     const u = new URL(v, pageUrl);
     if (!/^https?:$/.test(u.protocol)) return '';
     u.hash = '';
+    // Embedded credentials never ride along (v5.0.3, fuzz
+    // finding): a page URL or link carrying user:pass@ would
+    // otherwise leak them into result lists, download jobs and
+    // logs. The app's own sign-in flow owns authentication.
+    u.username = '';
+    u.password = '';
     return u.toString();
   } catch (_) { return ''; }
 }
@@ -412,6 +422,11 @@ function normalizeSignInUrl(raw) {
   try {
     const u = new URL(v);
     if (!/^https?:$/.test(u.protocol)) return '';
+    // A pasted sign-in address keeps no embedded password
+    // (v5.0.3, fuzz finding) - the remembered sign-in store,
+    // encrypted, is where credentials belong.
+    u.username = '';
+    u.password = '';
     return u.toString();
   } catch (_) { return ''; }
 }

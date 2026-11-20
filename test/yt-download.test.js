@@ -263,9 +263,12 @@ test('aria line parsing: byte units and missing ETA; non-aria lines -> null', ()
 
 test('web session download: a failed rename reports an error, never done (v5.0)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-rename-'));
-  // The destination name is occupied by a directory: the rename
-  // of the finished .part onto it fails on every platform.
-  fs.mkdirSync(path.join(dir, 'pic.png'));
+  // The rename itself is forced to fail (v5.0.3: an occupied name
+  // no longer reaches the rename at all - the landing-name picker
+  // sidesteps it - so the failure is injected at the fs call).
+  const realRename = fs.renameSync;
+  fs.renameSync = () => { throw new Error('EPERM: operation not permitted'); };
+  process.on('exit', () => { fs.renameSync = realRename; });
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
   const svc = new YtdlpService('/nonexistent-vendor-dir', {
     fetchViaSession: async (url, part) => {
@@ -284,6 +287,7 @@ test('web session download: a failed rename reports an error, never done (v5.0)'
       viaSession: true, outDir: dir,
     }, '');
   });
+  fs.renameSync = realRename;
   const last = events[events.length - 1];
   assert.equal(last.type, 'error', 'a failed rename is an error, not a silent done');
   assert.match(last.message || '', /^rename-failed/, 'the renderer maps this token to a plain-language hint');

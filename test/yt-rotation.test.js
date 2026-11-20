@@ -154,3 +154,24 @@ test('download args: a rotation client lands as extractor args', () => {
   assert.ok(i > 0);
   assert.equal(rotated[i + 1], 'youtube:player_client=ios');
 });
+
+test('unique landing name: an existing complete file gains a suffix, a resume does not', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-land-'));
+  const svc2 = new YtdlpService('/nonexistent-vendor-dir');
+  // Nothing there: the wanted name lands as-is (and is claimed).
+  assert.equal(svc2._uniqueLandingName(dir, 'a.mp4'), 'a.mp4');
+  // Claimed by the live job above: a second job cannot take it.
+  assert.equal(svc2._uniqueLandingName(dir, 'a.mp4'), 'a (2).mp4');
+  // A complete file on disk with no partial: suffix.
+  fs.writeFileSync(path.join(dir, 'b.mp4'), 'x');
+  assert.equal(svc2._uniqueLandingName(dir, 'b.mp4'), 'b (2).mp4');
+  // A complete file PLUS its own .part is a resume in progress:
+  // the name stays so the partial is picked up, not orphaned.
+  fs.writeFileSync(path.join(dir, 'c.mp4'), 'x');
+  fs.writeFileSync(path.join(dir, 'c.mp4.part'), 'y');
+  const svc3 = new YtdlpService('/nonexistent-vendor-dir');
+  assert.equal(svc3._uniqueLandingName(dir, 'c.mp4'), 'c.mp4');
+});

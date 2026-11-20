@@ -542,3 +542,17 @@ test('normalizeSignInUrl: bare hosts gain a scheme, full addresses pass through'
   assert.equal(P.normalizeSignInUrl('ftp://files.example.com'), '');
   assert.equal(P.normalizeSignInUrl(null), '');
 });
+
+test('scan: embedded credentials never reach the result list (v5.0.3)', () => {
+  const r = P.parsePageFiles('<a href="https://user:secret@example.com/f.mp4">x</a>', 'https://example.com/');
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].url, 'https://example.com/f.mp4');
+  const r2 = P.parsePageFiles('<a href="g.mp4">x</a>', 'https://user:secret@example.com/dir/');
+  assert.equal(r2.items[0].url, 'https://example.com/dir/g.mp4');
+  assert.equal(P.normalizeSignInUrl('https://user:pass@lms.example.com/login'), 'https://lms.example.com/login');
+});
+
+test('scanNameOf: an encoded traversal segment yields no separators (v5.0.3)', () => {
+  assert.equal(P.scanNameOf('https://example.com/%2e%2e%2fsecret.mp4'), '.._secret.mp4');
+  assert.equal(P.scanNameOf('https://example.com/..'), 'download');
+});

@@ -96,3 +96,30 @@ test('pasteAction: links inside prose still batch; one link or none passes throu
   // is a single-link paste, not a batch.
   assert.equal(F.pasteAction('https://a.example/1\nhttps://a.example/1').type, 'pass');
 });
+
+test('sanitizeFileName: windows device names are prefixed out of the device namespace (v5.0.3)', () => {
+  for (const n of ['CON', 'CON.mp4', 'con.zip', 'PRN', 'AUX.txt', 'NUL', 'COM1', 'LPT9.log']) {
+    assert.ok(F.sanitizeFileName(n).startsWith('_'), n);
+  }
+  assert.equal(F.sanitizeFileName('console.mp4'), 'console.mp4');
+  assert.equal(F.sanitizeFileName('contact.zip'), 'contact.zip');
+});
+
+test('sanitizeFileName: trailing dots/spaces, control chars, length cap (v5.0.3)', () => {
+  assert.equal(F.sanitizeFileName('file.'), 'file');
+  assert.equal(F.sanitizeFileName('file. '), 'file');
+  assert.equal(F.sanitizeFileName('name. '), 'name');
+  assert.equal(F.sanitizeFileName('ab.mp4'), 'a_b.mp4');
+  assert.equal(F.sanitizeFileName('..'), '');
+  assert.equal(F.sanitizeFileName('.'), '');
+  const long = F.sanitizeFileName(`${'x'.repeat(300)}.mp4`);
+  assert.equal(long.length, 255);
+  assert.ok(long.endsWith('.mp4'));
+  assert.equal(F.fileNameFromUrl('https://example.com/CON.zip'), '_CON.zip');
+});
+
+test('extractUrls: persian sentence punctuation does not glue to links (v5.0.3)', () => {
+  assert.deepEqual(
+    F.extractUrls('این لینک رو ببین: https://example.com/v.mp4، و این یکی https://a.b/x.mp4؛'),
+    ['https://example.com/v.mp4', 'https://a.b/x.mp4']);
+});

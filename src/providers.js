@@ -105,7 +105,10 @@ const FALLBACK = {
 };
 
 function hostOf(url) {
-  try { return new URL(String(url)).hostname.replace(/^www\./, '').toLowerCase(); }
+  // A trailing dot is the same host (pornhub.com. IS pornhub.com
+  // to every resolver) - it must not walk past the blocklist or
+  // provider matching (v5.0.3, fuzz finding).
+  try { return new URL(String(url)).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase(); }
   catch (_) { return ''; }
 }
 

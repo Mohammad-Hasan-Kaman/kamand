@@ -197,3 +197,11 @@ test('site list: non-site extractors dropped by the v4.5 audit', () => {
   const out = P.cleanSiteList(['AdultSwim', 'Bandcamp', 'CamtasiaEmbed']);
   assert.deepEqual(out, ['AdultSwim', 'Bandcamp']);
 });
+
+test('blocklist: a trailing-dot FQDN is the same host and stays blocked (v5.0.3)', () => {
+  assert.equal(P.isBlocked('https://pornhub.com./video'), true);
+  assert.equal(P.isBlocked('https://www.pornhub.com./video'), true);
+  assert.equal(P.isBlocked('https://sub.xvideos.com./x'), true);
+  assert.equal(P.isBlocked('https://example.com./x'), false);
+  assert.equal(P.hostOf('https://YouTube.com./watch'), 'youtube.com');
+});
