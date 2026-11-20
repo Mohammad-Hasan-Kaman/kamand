@@ -84,8 +84,18 @@ test('v501 login watch: the login window closes itself once the sign-in lands', 
     'the probe looks for a password field on the current page');
   assert.match(watch, /\\\/login\|\\\/signin\|\\\/auth\\b/,
     'a login-shaped path never counts as logged in');
-  assert.match(watch, /if \(hasPassword === null\) return;/,
+  assert.match(watch, /if \(!probe \|\| typeof probe !== 'object'\) return;/,
     'a failed probe is ignored, never counted');
+  assert.match(watch, /let sawPassword = false;/,
+    'the watch starts out never having seen the login form');
+  assert.match(watch, /if \(probe\.hasPassword\) \{ sawPassword = true; streak = 0; return; \}/,
+    'a page carrying the form marks it seen and resets the streak');
+  assert.match(watch, /if \(!sawPassword\) return;/,
+    'before the form was seen, no page can count as logged in - a transfer shell cannot close the window');
+  assert.match(watch, /pagescan\.isTransferPage\.toString\(\)/,
+    'the probe runs the transfer-page detector inside the login window');
+  assert.match(watch, /if \(probe\.transfer\) \{ streak = 0; return; \}/,
+    'a transfer page never counts toward the logged-in streak, even after the form was seen');
   assert.match(watch, /if \(streak >= 2\) \{\s*stop\(\);\s*try \{ win\.close\(\); \}/,
     'two consecutive logged-in probes close the window');
   assert.match(watch, /win\.on\('closed', stop\);/,

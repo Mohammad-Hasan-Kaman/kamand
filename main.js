@@ -1660,9 +1660,21 @@ const LOGIN_WATCH_PROBE_MS = 3000;
  * resets the streak rather than counting either way; a failed
  * probe is ignored outright. Manual close works exactly as
  * before - the watcher simply stops with the window.
+ *
+ * The verdict is gated on the form having been SEEN first
+ * (v5.0.1 fix): before any password field has appeared, no page
+ * can count as logged in. A protection transfer shell - path
+ * "/", no password field, sitting out its script countdown -
+ * otherwise passes every test above and closes the window
+ * before the real form ever renders, which is exactly what the
+ * owner hit: he opened the sign-in and the app still ended up
+ * saying login was needed. Transfer pages stay excluded even
+ * after the form was seen, in case a later navigation crosses
+ * another shield.
  */
 function watchScanLogin(win) {
   let streak = 0;
+  let sawPassword = false;
   let stopped = false;
   let timer = null;
   const stop = () => {
@@ -1670,19 +1682,31 @@ function watchScanLogin(win) {
     clearTimeout(grace);
     if (timer) clearInterval(timer);
   };
+  // One probe per tick: the password verdict plus the transfer
+  // test. isTransferPage travels into the page as source - it is
+  // self-contained (see src/pagescan.js), so the probe can run
+  // it against the live document, like the scan render does.
+  const probeExpr = '({ transfer: (' + pagescan.isTransferPage.toString()
+    + ')(document.documentElement ? document.documentElement.outerHTML : ""),'
+    + ' hasPassword: !!document.querySelector("input[type=\\"password\\"]") })';
   const check = async () => {
     if (stopped || win.isDestroyed()) { stop(); return; }
     let path = '';
     try { path = new URL(win.webContents.getURL()).pathname; } catch (_) { /* unparseable: not a verdict */ }
-    if (!path || /\/login|\/signin|\/auth\b/i.test(path)) { streak = 0; return; }
-    if (win.webContents.isLoading()) { streak = 0; return; }
-    const hasPassword = await raceTimeout(
-      win.webContents.executeJavaScript(
-        '!!document.querySelector("input[type=\\"password\\"]")', true),
+    if (!path) { streak = 0; return; }
+    const probe = await raceTimeout(
+      win.webContents.executeJavaScript(probeExpr, true),
       LOGIN_WATCH_PROBE_MS, null);
     if (stopped || win.isDestroyed()) return;
-    if (hasPassword === null) return; /* probe failed: ignore this tick */
-    if (hasPassword) { streak = 0; return; }
+    if (!probe || typeof probe !== 'object') return; /* probe failed: ignore this tick */
+    if (probe.hasPassword) { sawPassword = true; streak = 0; return; }
+    // No form on screen: until one has been seen, this page -
+    // a transfer shell, a landing redirect - proves nothing,
+    // and the window simply stays open for the user.
+    if (!sawPassword) return;
+    if (/\/login|\/signin|\/auth\b/i.test(path)) { streak = 0; return; }
+    if (probe.transfer) { streak = 0; return; }
+    if (win.webContents.isLoading()) { streak = 0; return; }
     streak += 1;
     if (streak >= 2) {
       stop();
