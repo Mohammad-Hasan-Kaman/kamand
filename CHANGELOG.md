@@ -31,7 +31,10 @@ folded into this release before anything shipped.)
 - **The scan no longer dies on shield pages.** A 401/403/503 or
   non-HTML answer (login walls, anti-bot shields) used to fail
   the scan outright; it now falls through to the rendered scan
-  those pages were the reason for.
+  those pages were the reason for. And a page the network cannot
+  reach at all is reported as a failed scan, not as "no files
+  here": the browser's own error page no longer poses as the
+  scanned page.
 - **A disk error mid-download cannot crash the app.** The web
   download loop now watches its write stream from the first
   byte; a full disk ends the job with an error instead of an

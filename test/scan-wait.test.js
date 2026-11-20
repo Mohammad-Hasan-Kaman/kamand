@@ -255,3 +255,10 @@ test('v501 remembered sign-ins: the renderer offers the note and the forget acti
   assert.match(indexHtml, /id="scan-login-forget" data-i18n="scanLoginForget"/,
     'the forget button rides the note, labelled by scanLoginForget');
 });
+
+test('v504 live finding: a Chromium error page is not a scan result', () => {
+  assert.match(mainJs, /chrome-error:[\s\S]{0,80}return null;/,
+    'a failed render load (chrome-error://) returns null instead of the error page markup');
+  assert.match(mainJs, /const html = \(rendered && rendered\.html\) \|\| probeHtml;/,
+    'a null render falls back to the probe HTML, and an empty one to page-scan-failed');
+});

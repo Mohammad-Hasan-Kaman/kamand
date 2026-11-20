@@ -1553,6 +1553,16 @@ async function renderPageForScan(ses, url, ctl, deadline) {
       await new Promise((r) => setTimeout(r, Math.min(1200, Math.max(0, left() - 12000))));
     }
     const finalUrl = w.webContents.getURL();
+    // A failed load leaves Chromium's own error page in the
+    // window (v5.0.4, live finding): its markup has no password
+    // field and no files, so the scan read it as "a page with
+    // nothing on it" and reported scanNone for sites the network
+    // simply could not reach - an unreachable site is a failed
+    // scan, not an empty one. The error page is not a result:
+    // dropping it lets the probe HTML (or the honest
+    // page-scan-failed, and with it the other route's turn)
+    // speak instead.
+    if (/^chrome-error:\/\//i.test(finalUrl)) return null;
     // Both script calls are raced against ~10 s (and whatever is
     // left of the attempt budget): if the page's main thread
     // never frees up to run them, the scan falls back to the
