@@ -170,10 +170,58 @@ function hasLoginLink(html, pageUrl) {
   return false;
 }
 
+/**
+ * Is this HTML a protection interstitial rather than the real
+ * page? (v5.0.1) Shields like ArvanCloud answer the first load
+ * with a "Transferring to the website…" shell - HTTP 200, no
+ * files, no login form - whose own script navigates on to the
+ * real page a moment later. A scan that reads the shell reports
+ * "no files here" and never offers the login, which is exactly
+ * the owner's Ravin failure. Two shapes count:
+ *   - shield assets (/cdn-cgi/) together with transfer/waiting
+ *     wording, or waiting wording on a nearly empty page;
+ *   - a near-empty JS-redirect shell (a script or meta refresh
+ *     does the navigating, there is almost nothing to read).
+ * A page carrying a password field is a real page by definition
+ * here - the login offer keys off it - and ordinary content is
+ * far too wordy for either shape, so a normal page that merely
+ * loads a /cdn-cgi/ helper script (Cloudflare's email decoder
+ * rides on countless real pages) stays negative.
+ *
+ * Deliberately SELF-CONTAINED - literals and the parameter
+ * only: the main process stringifies this function and runs it
+ * inside the scanned page as its cheap transfer probe.
+ */
+function isTransferPage(html) {
+  const text = String(html || '');
+  if (!text) return false;
+  if (/type\s*=\s*["']password["']/i.test(text)) return false;
+  const visible = text
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const hasShieldAssets = /\/cdn-cgi\//i.test(text);
+  // The transfer phrase is specific enough to trust on its own
+  // when shield assets ride along.
+  if (hasShieldAssets
+    && /transferring to the website|در حال انتقال/i.test(text)) return true;
+  // Generic waiting wording needs the page to be nearly empty
+  // too - real articles say "please wait" in passing.
+  const waiting = /please wait|just a moment|لطفاً? صبر کنید|منتظر بمانید|در حال بررسی/i.test(text);
+  if (hasShieldAssets && waiting && visible.length < 400) return true;
+  // A redirect shell: navigation is scripted, content is not
+  // there yet (or never will be, on this document).
+  const jsRedirect = /location\.(href|replace|assign)|window\.location|<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(text);
+  if (jsRedirect && visible.length < 200) return true;
+  return false;
+}
+
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
-  hasLoginLink,
+  hasLoginLink, isTransferPage,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

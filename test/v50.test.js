@@ -151,7 +151,8 @@ test('v50 scan: every wait in the scan path is bounded (source pins)', () => {
     || /raceTimeout\([\s\S]{0,120}?executeJavaScript/.test(mainJs),
     'the render script calls are raced');
   assert.match(mainJs, /Math\.min\(10000, left\(\)\)/, 'script calls cap at ~10 s of remaining budget');
-  assert.match(mainJs, /const deadline = Date\.now\(\) \+ 60000;/, 'one ~60 s deadline per attempt');
+  assert.match(mainJs, /const deadline = Math\.min\(Date\.now\(\) \+ 60000, overallDeadline \|\| Infinity\);/,
+    'one ~60 s deadline per attempt, capped by the shared overall deadline (v5.0.1)');
   assert.match(mainJs, /ipcMain\.handle\('page:scan-cancel'/, 'the cancel handler is registered');
   assert.match(mainJs, /if \(scanCtl\) throw new Error\('scan-busy'\)/, 'the concurrency guard is in the handler');
 });

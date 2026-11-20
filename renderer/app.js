@@ -2070,9 +2070,16 @@ function setScanRunningUi(on) {
   if (scanTicker) { clearInterval(scanTicker); scanTicker = null; }
   if (on) {
     const startedAt = Date.now();
-    const el = qs('#scan-elapsed');
-    el.textContent = scanElapsedText(0);
-    scanTicker = setInterval(() => { el.textContent = scanElapsedText(Date.now() - startedAt); }, 500);
+    // The readout is re-queried on every tick (v5.0.1): the
+    // status area re-renders while a scan runs, and a held
+    // element reference can end up detached - the clock then
+    // silently freezes on the node nobody sees.
+    const paintElapsed = () => {
+      const el = qs('#scan-elapsed');
+      if (el) el.textContent = scanElapsedText(Date.now() - startedAt);
+    };
+    paintElapsed();
+    scanTicker = setInterval(paintElapsed, 500);
   }
 }
 

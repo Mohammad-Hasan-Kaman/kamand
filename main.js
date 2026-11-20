@@ -1377,6 +1377,63 @@ async function renderPageForScan(ses, url, ctl, deadline) {
     throwIfScanAborted(ctl);
     // A short settle for scripts that fill the page after load.
     if (left() > 0) await new Promise((r) => setTimeout(r, Math.min(700, left())));
+    // Wait for the real page (v5.0.1): protection shields such
+    // as ArvanCloud answer the first load with a "Transferring
+    // to the website…" interstitial whose own script navigates
+    // on to the real page a moment later. Grabbing outerHTML
+    // after the flat settle above scanned THAT shell - no files,
+    // no login form - and burned the attempt; this is the
+    // owner's Ravin failure. Poll cheaply until the page stops
+    // being a transfer page, bounded by the attempt deadline;
+    // ~12 s stays reserved for the final grabs below, so a
+    // transfer that never completes degrades to the old
+    // behaviour (the shell is what gets scanned) inside the
+    // same budget instead of hanging or failing outright.
+    // isTransferPage travels into the page as source - it is
+    // pure and self-contained for exactly this.
+    const probeExpr = '({ transfer: (' + pagescan.isTransferPage.toString()
+      + ')(document.documentElement ? document.documentElement.outerHTML : ""),'
+      + ' ready: document.readyState,'
+      + ' hasPassword: !!document.querySelector("input[type=\\"password\\"]") })';
+    let knownUrl = '';
+    try { knownUrl = w.webContents.getURL(); } catch (_) { /* ignore */ }
+    let blindProbes = 0;
+    for (;;) {
+      throwIfScanAborted(ctl);
+      if (left() <= 12000) break;
+      let nowUrl = knownUrl;
+      try { nowUrl = w.webContents.getURL(); } catch (_) { /* ignore */ }
+      if (nowUrl && knownUrl && nowUrl !== knownUrl) {
+        // The transfer navigated: judge the new page only once
+        // its load has finished. Raced, so a page that finished
+        // before this subscription - or one that trickles
+        // forever - cannot hold the loop open past the race;
+        // the probe below tells the truth either way.
+        await raceTimeout(new Promise((resolve) => {
+          try { w.webContents.once('did-finish-load', () => resolve()); }
+          catch (_) { resolve(); }
+        }), Math.min(5000, left()), null);
+        throwIfScanAborted(ctl);
+      }
+      if (nowUrl) knownUrl = nowUrl;
+      const probe = await raceTimeout(
+        w.webContents.executeJavaScript(probeExpr, true),
+        Math.min(5000, left()), null);
+      throwIfScanAborted(ctl);
+      if (probe && typeof probe === 'object') {
+        blindProbes = 0;
+        if (!probe.transfer
+          && (probe.ready === 'complete' || probe.ready === 'interactive')) break;
+      } else if (++blindProbes >= 2) {
+        // The page will not answer script at all (a wedged main
+        // thread, a context stuck mid-navigation). The final
+        // grabs below are raced too and fall back to the probe
+        // HTML - waiting longer here buys nothing.
+        break;
+      }
+      if (left() <= 12000) break;
+      await new Promise((r) => setTimeout(r, Math.min(1200, Math.max(0, left() - 12000))));
+    }
     const finalUrl = w.webContents.getURL();
     // Both script calls are raced against ~10 s (and whatever is
     // left of the attempt budget): if the page's main thread
@@ -1403,14 +1460,15 @@ async function renderPageForScan(ses, url, ctl, deadline) {
  * decides whether another route gets a turn. Throws
  * 'scan-cancelled' the moment the user cancels.
  *
- * One overall deadline (~60 s) covers the whole attempt (v5.0):
- * probe, render and follow fetches each get at most what is left
- * of the budget. The unbounded version could hold one attempt
- * open for minutes - and auto mode runs two attempts - behind a
- * single static "scanning…" line. */
-async function attemptScan(url, mode, ctl) {
+ * One deadline covers the whole attempt (v5.0): ~60 s, and
+ * never past the scan's shared overall deadline (v5.0.1) -
+ * probe, render and follow fetches each get at most what is
+ * left of the budget. The unbounded version could hold one
+ * attempt open for minutes - and auto mode runs two attempts -
+ * behind a single static "scanning…" line. */
+async function attemptScan(url, mode, ctl, overallDeadline) {
   const ses = scanSession(mode);
-  const deadline = Date.now() + 60000;
+  const deadline = Math.min(Date.now() + 60000, overallDeadline || Infinity);
   const left = () => Math.max(0, deadline - Date.now());
   throwIfScanAborted(ctl);
   // Probe on the scan session first: a non-page response is itself
@@ -1497,6 +1555,14 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
   scanCtl = ctl;
   try {
     await settleRoute(proxy);
+    // One overall budget for the whole scan (v5.0.1): 120 s
+    // from here, shared by every route attempt. Each attempt
+    // caps its own ~60 s deadline at what is left of this, and
+    // once it is spent no further mode is started - without the
+    // shared cap, two bounded attempts plus the render waits
+    // inside them could still stack up into minutes of spinner
+    // on a shielded site.
+    const overallDeadline = Date.now() + 120000;
     const directKind = pagescan.scanKindOf(url);
     if (directKind) {
       return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
@@ -1509,10 +1575,18 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
     else if (proxy) modes = [String(proxy)];
     else modes = (tunnel && tunnel.usingTunnel) ? ['tunnel', 'direct'] : ['direct'];
     let lastErr = null;
+    let lastResult = null;
+    let lastResultMode = '';
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i];
+      // The shared budget is spent (v5.0.1): do not start
+      // another attempt - the best answer already produced
+      // stands, instead of a fresh attempt born with no time.
+      if (lastResult && Date.now() >= overallDeadline) break;
       try {
-        const r = await attemptScan(url, mode, ctl);
+        const r = await attemptScan(url, mode, ctl, overallDeadline);
+        lastResult = r;
+        lastResultMode = mode;
         if (r.items.length || r.needsLogin || i === modes.length - 1) {
           lastScanMode = mode;
           return r;
@@ -1525,6 +1599,10 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
       }
     }
     throwIfScanAborted(ctl);
+    if (lastResult) {
+      lastScanMode = lastResultMode;
+      return lastResult;
+    }
     throw lastErr || new Error('page-scan-failed');
   } finally {
     if (scanCtl === ctl) scanCtl = null;

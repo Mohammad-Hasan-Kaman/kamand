@@ -79,6 +79,109 @@ test('parsePageFiles: a followed Moodle activity page names the pluginfile', () 
   assert.equal(r.items[0].name, 'lecture-1.mp4');
 });
 
+/* v5.0.1: protection interstitials (ArvanCloud & friends) are
+ * not the real page. The shield answers the first load with a
+ * "Transferring to the website…" shell - no files, no login
+ * form - and its script navigates on a moment later. A scan
+ * that cannot tell the shell from a page reports "no files
+ * here" on exactly the sites that need the wait (the owner's
+ * Ravin academy runs behind ArvanCloud). */
+const ARVAN_TRANSFER = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>ArvanCloud</title>
+<link rel="stylesheet" href="/cdn-cgi/styles/arvan.css">
+</head><body>
+<div class="transfer-box">
+  <h1>ArvanCloud</h1>
+  <p class="subtitle">Transferring to the website...</p>
+  <p>Please wait while we transfer you to the website.</p>
+</div>
+<script src="/cdn-cgi/scripts/transfer.js"></script>
+<script>
+  setTimeout(function () { window.location.href = 'https://lms.ravinacademy.com/'; }, 1200);
+</script>
+</body></html>`;
+
+const ARVAN_TRANSFER_FA = `<!DOCTYPE html>
+<html lang="fa"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/cdn-cgi/styles/arvan.css">
+</head><body>
+<div class="transfer-box"><p>در حال انتقال به وب‌سایت…</p></div>
+<script src="/cdn-cgi/scripts/transfer.js"></script>
+</body></html>`;
+
+const JS_REDIRECT_SHELL = `<!DOCTYPE html>
+<html><head><title>Redirect</title></head>
+<body><p>Redirecting…</p>
+<script>location.replace('https://example.com/real-page');</script>
+</body></html>`;
+
+const MOODLE_LOGIN = `<!DOCTYPE html>
+<html lang="en"><head><title>Academy: Log in to the site</title>
+<link rel="stylesheet" href="/theme/boost/style.css">
+</head><body>
+<header>Academy home Courses Calendar Help</header>
+<main>
+<h1>Log in to the site</h1>
+<form method="post" action="/login/index.php">
+  <label>Username <input type="text" name="username"></label>
+  <label>Password <input type="password" name="password"></label>
+  <button type="submit">Log in</button>
+</form>
+<p>Forgotten your username or password? Cookies must be enabled in your
+browser. Some courses may allow guest access, and self enrolment is open
+for the public lectures this term.</p>
+</main>
+<script src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script>
+</body></html>`;
+
+const ARTICLE_PAGE = `<!DOCTYPE html>
+<html lang="en"><head><title>How downloads work</title>
+<script src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script>
+</head><body>
+<article>
+<h1>How downloads work</h1>
+<p>When a download starts, your browser asks the server for the file and
+the server answers with a stream of bytes. If the connection drops, please
+wait for the retry before starting another copy, because two writers on
+one file will corrupt both.</p>
+<p>A download manager splits the file into ranges and fetches them in
+parallel, then stitches the parts back together in order. Large course
+recordings benefit the most: a lecture video that once took an evening
+now lands in minutes, and a dropped connection resumes where it stopped
+instead of starting over from zero.</p>
+<p>None of this needs a shield page or a holding screen; the article you
+are reading is the whole page, exactly as served.</p>
+</article>
+</body></html>`;
+
+test('isTransferPage: the ArvanCloud transfer shell counts (v5.0.1)', () => {
+  assert.equal(P.isTransferPage(ARVAN_TRANSFER), true,
+    'cdn-cgi assets + "Transferring to the website..."');
+  assert.equal(P.isTransferPage(ARVAN_TRANSFER_FA), true,
+    'the Persian transfer wording counts too');
+  assert.equal(P.isTransferPage(JS_REDIRECT_SHELL), true,
+    'a near-empty script-redirect shell counts even without shield assets');
+});
+
+test('isTransferPage: real pages do not count (v5.0.1)', () => {
+  assert.equal(P.isTransferPage(MOODLE_LOGIN), false,
+    'a Moodle login page is real - its password form is the point');
+  assert.equal(P.isTransferPage(ARTICLE_PAGE), false,
+    'a content page that merely loads a /cdn-cgi/ helper script is real');
+  assert.equal(P.isTransferPage(''), false);
+  assert.equal(P.isTransferPage('<p>nothing here</p>'), false);
+});
+
+test('isTransferPage: survives being stringified and revived (the in-page probe)', () => {
+  // main.js injects this function's source into the scanned
+  // page; it must work with no module scope around it.
+  const revived = eval('(' + P.isTransferPage.toString() + ')'); // eslint-disable-line no-eval
+  assert.equal(revived(ARVAN_TRANSFER), true);
+  assert.equal(revived(MOODLE_LOGIN), false);
+  assert.equal(revived(ARTICLE_PAGE), false);
+});
+
 test('hasLoginLink: a same-host login link counts, others do not (v5.0)', () => {
   const page = 'https://academy.example.com/';
   assert.equal(P.hasLoginLink('<a href="/login/index.php">Log in</a>', page), true,
