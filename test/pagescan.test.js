@@ -63,10 +63,96 @@ const MOODLE_SECTION = `<!doctype html><html><head><title>Section</title></head>
 test('parseFollowLinks: Moodle resource/folder activities, same host, deduped', () => {
   const links = P.parseFollowLinks(MOODLE_SECTION, 'https://training.example.com/course/section.php?id=1221');
   assert.deepEqual(links, [
-    'https://training.example.com/mod/resource/view.php?id=101',
-    'https://training.example.com/mod/resource/view.php?id=102',
-    'https://training.example.com/mod/folder/view.php?id=103',
+    { url: 'https://training.example.com/mod/resource/view.php?id=101', text: 'Lecture 1 video' },
+    { url: 'https://training.example.com/mod/resource/view.php?id=102', text: 'Slides' },
+    { url: 'https://training.example.com/mod/folder/view.php?id=103', text: 'All files' },
   ]);
+});
+
+/* v5.0.1: the owner's logged-in Ravin scan listed the site's
+ * furniture next to the course files - the favicon, a theme
+ * graphic, a modal backdrop - and six identical rows named
+ * "view.php" for the activities whose files are served AT the
+ * activity address. Chrome images are dropped; activity items
+ * take the anchor text of the link that names them. */
+const MOODLE_COURSE_PAGE = `<!doctype html><html><head><title>CEH course</title></head><body>
+<a href="https://lms.example.com/theme/image.php/boost/theme/1699/favicon.png">theme favicon</a>
+<a href="https://lms.example.com/pix/spacer.gif">spacer</a>
+<a href="https://lms.example.com/theme/boost/img/logo-wide.png">theme logo</a>
+<a href="https://lms.example.com/assets/user-modal-background.jpg">modal backdrop</a>
+<a href="https://lms.example.com/pluginfile.php/77/mod_resource/content/0/diagram.png">Diagram</a>
+<a href="https://lms.example.com/pluginfile.php/77/mod_resource/content/0/Lab%208.mp4">Lab 8</a>
+<a href="https://lms.example.com/pluginfile.php/77/mod_resource/content/0/background-reading.pdf">Reading</a>
+</body></html>`;
+
+test('parsePageFiles: site chrome images are dropped, content survives (v5.0.1)', () => {
+  const r = P.parsePageFiles(MOODLE_COURSE_PAGE, 'https://lms.example.com/course/view.php?id=9');
+  const urls = r.items.map((i) => i.url);
+  assert.ok(!urls.some((u) => u.includes('favicon.png')), 'the favicon is chrome');
+  assert.ok(!urls.some((u) => u.includes('/pix/')), 'Moodle /pix/ assets are chrome');
+  assert.ok(!urls.some((u) => u.includes('/theme/')), 'theme-tree images are chrome');
+  assert.ok(!urls.some((u) => u.includes('user-modal-background.jpg')), 'a modal backdrop is chrome');
+  assert.ok(urls.includes('https://lms.example.com/pluginfile.php/77/mod_resource/content/0/diagram.png'),
+    'a pluginfile course image is content and stays');
+  const video = r.items.find((i) => i.url.endsWith('Lab%208.mp4'));
+  assert.ok(video && video.kind === 'video', 'the lecture video stays');
+  const pdf = r.items.find((i) => i.url.endsWith('background-reading.pdf'));
+  assert.ok(pdf && pdf.kind === 'file',
+    'the chrome filter gates on images only - a file named "background-…" is content');
+});
+
+test('isChromeImage: the narrow rules, and only those (v5.0.1)', () => {
+  assert.equal(P.isChromeImage('https://x.example/favicon.ico'), true, 'favicon at the root');
+  assert.equal(P.isChromeImage('https://x.example/img/blank.gif'), true, 'a blank gif');
+  assert.equal(P.isChromeImage('https://x.example/pluginfile.php/1/mod_resource/content/0/photo.jpg'), false,
+    'a course upload is not chrome');
+  assert.equal(P.isChromeImage('https://x.example/course/images/lecture-slide.png'), false,
+    'an ordinary content image is not chrome');
+  assert.equal(P.isChromeImage('not a url'), false, 'garbage stays safe');
+});
+
+test('anchorNameFor: an activity item takes its link text (v5.0.1)', () => {
+  const act = 'https://lms.example.com/mod/resource/view.php?id=55';
+  assert.equal(P.anchorNameFor(act, 'view.php', 'Lab 8'), 'Lab 8',
+    'the view.php address names nothing; the anchor names the activity');
+  assert.equal(P.anchorNameFor('https://cdn.example.com/get.php?id=3', 'get.php', 'Week 2 slides'),
+    'Week 2 slides', 'a bare script name yields to the anchor too');
+  assert.equal(P.anchorNameFor(act, 'view.php', 'click here'), 'view.php',
+    'a placeholder anchor is no label at all');
+  assert.equal(P.anchorNameFor(act, 'view.php', 'view.php'), 'view.php',
+    'an anchor repeating the script name changes nothing');
+  assert.equal(P.anchorNameFor(act, 'view.php', 'https://lms.example.com/mod/resource/view.php?id=55'),
+    'view.php', 'an anchor that is just the address changes nothing');
+  assert.equal(P.anchorNameFor(act, 'view.php', ''), 'view.php', 'no anchor, no rename');
+  assert.equal(P.anchorNameFor('https://x.example/docs/report.pdf', 'report.pdf', 'Quarterly report'),
+    'report.pdf', 'an ordinary file keeps its real filename - the anchor only rescues nameless items');
+});
+
+test('cleanAnchorText: visible text only, collapsed and capped (v5.0.1)', () => {
+  assert.equal(
+    P.cleanAnchorText('<span class="instancename">Lab 8<span class="accesshide"> File</span></span>'),
+    'Lab 8', 'screen-reader-only accesshide text is not visible text');
+  assert.equal(P.cleanAnchorText('  Week   1\n quiz '), 'Week 1 quiz', 'whitespace collapses');
+  assert.equal(P.cleanAnchorText('Tom &amp; Jerry &lt;3'), 'Tom & Jerry <3', 'entities decode');
+  assert.equal(P.cleanAnchorText('x'.repeat(200)).length, 80, 'the label is capped at ~80 chars');
+  assert.equal(P.cleanAnchorText(''), '');
+});
+
+test('parseFollowLinks: the anchor text rides along, accesshide stripped (v5.0.1)', () => {
+  const html = `<a href="/mod/resource/view.php?id=301"><span class="instancename">Lab 8<span class="accesshide"> File</span></span></a>
+  <a href="/mod/resource/view.php?id=302">click here</a>`;
+  const links = P.parseFollowLinks(html, 'https://lms.example.com/course/view.php?id=9');
+  assert.equal(links.length, 2);
+  assert.equal(links[0].text, 'Lab 8', 'the followed item can be named by its activity label');
+  assert.equal(links[1].text, 'click here',
+    'generic text is carried as-is; anchorNameFor is what refuses it');
+});
+
+test('parsePageFiles: anchor text never renames an ordinary file (v5.0.1)', () => {
+  const html = `<a href="docs/report.pdf">Quarterly financial report</a>`;
+  const r = P.parsePageFiles(html, 'https://example.com/dir/page.html');
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].name, 'report.pdf', 'a real filename beats any link text');
 });
 
 test('parsePageFiles: a followed Moodle activity page names the pluginfile', () => {

@@ -58,3 +58,36 @@ test('v501 scan outcome: attemptScan routes its verdict through pagescan.scanOut
   assert.match(mainJs, /return \{ title: parsed\.title, items: outcome\.items, needsLogin: outcome\.needsLogin \};/,
     'the attempt returns exactly what the helper decided');
 });
+
+test('v501 follow naming: followed items are named by the activity anchor', () => {
+  assert.match(mainJs, /pagescan\.parseFollowLinks\(html, finalUrl\)/,
+    'the follow loop still reads its links from the pure parser');
+  assert.match(mainJs, /ses\.fetch\(link\.url,/,
+    'the loop fetches the URL the parser carried');
+  assert.match(mainJs, /pagescan\.anchorNameFor\(it\.url, it\.name, link\.text\)/,
+    'an item parsed off the activity page is renamed by the anchor when its address names nothing');
+  assert.match(mainJs, /pagescan\.anchorNameFor\(furl, pagescan\.scanNameOf\(furl\), link\.text\)/,
+    'a file served AT the activity address (the six "view.php" rows) is named by the anchor');
+});
+
+test('v501 login watch: the login window closes itself once the sign-in lands', () => {
+  assert.match(mainJs, /const LOGIN_WATCH_GRACE_MS = 10000;/,
+    'the watch waits out a grace period before its first probe');
+  assert.match(mainJs, /const LOGIN_WATCH_POLL_MS = 2000;/,
+    'the watch polls every ~2 s');
+  assert.match(mainJs, /const LOGIN_WATCH_PROBE_MS = 3000;/,
+    'each password probe is raced at ~3 s');
+  assert.match(mainJs, /watchScanLogin\(win\);/,
+    'every fresh login window is watched');
+  const watch = mainJs.slice(mainJs.indexOf('function watchScanLogin'), mainJs.indexOf("ipcMain.handle('page:scan-login'"));
+  assert.match(watch, /input\[type=\\\\"password\\\\"\]/,
+    'the probe looks for a password field on the current page');
+  assert.match(watch, /\\\/login\|\\\/signin\|\\\/auth\\b/,
+    'a login-shaped path never counts as logged in');
+  assert.match(watch, /if \(hasPassword === null\) return;/,
+    'a failed probe is ignored, never counted');
+  assert.match(watch, /if \(streak >= 2\) \{\s*stop\(\);\s*try \{ win\.close\(\); \}/,
+    'two consecutive logged-in probes close the window');
+  assert.match(watch, /win\.on\('closed', stop\);/,
+    'the watch stops when the window closes by any path');
+});

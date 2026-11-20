@@ -23,7 +23,9 @@
  *     data-* attribute).
  * Plain <img> tags are NOT harvested - a page's thumbnails and
  * icons would bury the real files; an image only appears when it
- * is linked as a download like everything else.
+ * is linked as a download like everything else. Even then, site
+ * chrome (favicons, theme/pix assets, backdrop graphics) is
+ * dropped: it is the page's furniture, not its content.
  */
 
 const SCAN_VIDEO_EXTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v', 'ts'];
@@ -63,6 +65,99 @@ function scanNameOf(url) {
   } catch (_) { return 'download'; }
 }
 
+/**
+ * Is this IMAGE a piece of the site's own furniture rather than
+ * content? (v5.0.1) A logged-in course page parses like any
+ * other page, and its theme graphics ride the same markup as
+ * the course files: the owner's Ravin result list carried the
+ * favicon, a theme logo and a modal backdrop next to the real
+ * lecture videos. The rules stay deliberately narrow and
+ * name/path-shaped - a favicon, Moodle's /pix/ and /theme/
+ * asset trees, and the classic decorative filenames - so
+ * course imagery (pluginfile.php uploads and friends) is never
+ * touched. Only ever applied to items whose kind is 'image';
+ * videos, audio, files and streams are not chrome by decree.
+ */
+function isChromeImage(url) {
+  let path = '';
+  try { path = new URL(String(url || '')).pathname; } catch (_) { return false; }
+  const lower = path.toLowerCase();
+  if (lower.includes('/pix/') || lower.includes('/theme/')) return true;
+  let name = lower.split('/').pop() || '';
+  try { name = decodeURIComponent(name); } catch (_) { /* keep the raw segment */ }
+  if (name.startsWith('favicon')) return true;
+  return /background|modal|spacer|blank/.test(name);
+}
+
+/**
+ * The VISIBLE text of an anchor: markup stripped, entities
+ * decoded, whitespace collapsed, capped at ~80 characters.
+ * Screen-reader-only spans (Moodle marks them class
+ * "accesshide" - "File", "URL" and friends trail every
+ * activity name for assistive tech) are not visible text and
+ * are cut first, so an activity keeps the name its readers
+ * actually see.
+ */
+function cleanAnchorText(innerHtml) {
+  let t = String(innerHtml || '');
+  t = t.replace(/<[^>]*\baccesshide\b[^>]*>[\s\S]*?<\/[a-z]+>/gi, ' ');
+  t = t.replace(/<[^>]+>/g, ' ');
+  t = t.replace(/&#(\d+);/g, (m, n) => {
+    try { return String.fromCodePoint(Number(n)); } catch (_) { return ' '; }
+  });
+  t = t.replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+  return t.replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+/** Anchor texts that name nothing: empty, the script's own
+ * name, the classic placeholder, or the address itself. */
+function isGenericAnchor(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  if (/^view\.php$/i.test(t)) return true;
+  if (/^click here$/i.test(t)) return true;
+  if (/^https?:\/\//i.test(t) || t.includes('://')) return true;
+  return false;
+}
+
+/** A link target shaped like a platform activity page: the
+ * file hides behind a script, so the address names nothing. */
+function isActivityUrl(url) {
+  let path = '';
+  try { path = new URL(String(url || '')).pathname; } catch (_) { return false; }
+  return /\/view\.php$/i.test(path) || /\/mod\/[^/]+\/view\.php$/i.test(path);
+}
+
+/** A derived display name that is just a bare script name
+ * ("view.php" and its cousins) - six identical rows of it in
+ * the owner's Ravin list named nothing at all. */
+function isBareScriptName(name) {
+  return /^[a-z0-9_-]+\.(?:php|aspx?|jsp|cfm)$/i.test(String(name || '').trim());
+}
+
+/**
+ * Name an item by its link's anchor text when the address
+ * itself names nothing (v5.0.1): the item's URL is an activity
+ * /view.php-style target, or its derived name is a bare script
+ * name. The anchor is the one human-chosen label the page
+ * offers - a Moodle section page calls the activity "Lab 8"
+ * while every address behind it is the same view.php. Generic
+ * anchors ("click here", the address itself) and ordinary
+ * items keep the name they already have: a real filename is a
+ * better label than any link text.
+ */
+function anchorNameFor(url, name, anchorText) {
+  const clean = cleanAnchorText(anchorText);
+  if (!clean || isGenericAnchor(clean)) return name;
+  if (isActivityUrl(url) || isBareScriptName(name)) return clean;
+  return name;
+}
+
 function scanResolve(raw, pageUrl) {
   const v = String(raw || '').trim().replace(/&amp;/gi, '&');
   if (!v || /^(data:|javascript:|blob:|#)/i.test(v)) return '';
@@ -86,6 +181,23 @@ function parsePageFiles(html, pageUrl) {
   const title = titleM
     ? titleM[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
     : '';
+  // Anchor texts by resolved address, gathered first: an item
+  // whose address names nothing (an activity view.php, a bare
+  // script name) is labelled by the text of a link pointing at
+  // it. The first usable text wins; a generic one ("click
+  // here") yields to a later, better label for the same file.
+  const anchorTextByUrl = new Map();
+  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+    const url = scanResolve(m[1], pageUrl);
+    if (!url) continue;
+    const clean = cleanAnchorText(m[2]);
+    if (!clean) continue;
+    const prev = anchorTextByUrl.get(url);
+    if (prev === undefined || (isGenericAnchor(prev) && !isGenericAnchor(clean))) {
+      anchorTextByUrl.set(url, clean);
+    }
+  }
+
   const seen = new Set();
   const items = [];
   const add = (raw) => {
@@ -93,8 +205,13 @@ function parsePageFiles(html, pageUrl) {
     if (!url || seen.has(url)) return;
     const kind = scanKindOf(url);
     if (!kind) return;
+    // Site chrome is not a result (v5.0.1): the favicon and
+    // the theme's backdrop graphics are images too, and a
+    // course list that carries them buries the real files.
+    if (kind === 'image' && isChromeImage(url)) return;
     seen.add(url);
-    items.push({ url, name: scanNameOf(url), kind, ext: scanExtOf(url) });
+    const name = anchorNameFor(url, scanNameOf(url), anchorTextByUrl.get(url) || '');
+    items.push({ url, name, kind, ext: scanExtOf(url) });
   };
 
   // 1) Media tags first - the page's own videos and audio, in the
@@ -118,7 +235,12 @@ function parsePageFiles(html, pageUrl) {
  * directly - a section page links to an activity page
  * (/mod/resource/view.php?id=...) and only that page names or
  * redirects to the real file (pluginfile.php/...). Returns the
- * de-duplicated absolute URLs, same host only, capped at 12.
+ * de-duplicated absolute URLs, same host only, capped at 12 -
+ * each as { url, text }, where text is the link's visible
+ * anchor text (v5.0.1): when the followed page yields a file
+ * whose own address names nothing (the file served AT the
+ * view.php address), the anchor is the only human label it
+ * has, and the caller names the item by it.
  */
 const FOLLOW_PATHS = [
   /\/mod\/resource\/view\.php$/i,
@@ -130,7 +252,7 @@ function parseFollowLinks(html, pageUrl) {
   try { host = new URL(String(pageUrl || '')).host; } catch (_) { return []; }
   const seen = new Set();
   const out = [];
-  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']/gi)) {
+  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
     const url = scanResolve(m[1], pageUrl);
     if (!url || seen.has(url)) continue;
     let u;
@@ -138,7 +260,7 @@ function parseFollowLinks(html, pageUrl) {
     if (u.host !== host) continue;
     if (!FOLLOW_PATHS.some((re) => re.test(u.pathname))) continue;
     seen.add(url);
-    out.push(url);
+    out.push({ url, text: cleanAnchorText(m[2]) });
     if (out.length >= 12) break;
   }
   return out;
@@ -250,6 +372,7 @@ const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
   hasLoginLink, isTransferPage, scanOutcome,
+  isChromeImage, cleanAnchorText, isGenericAnchor, anchorNameFor,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

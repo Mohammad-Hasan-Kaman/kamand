@@ -1512,23 +1512,31 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   // Follow activity links one level: the activity page names the
   // file, or itself redirects to it (the fetch follows redirects,
   // so res.url is the real file address then). The loop stops
-  // when the attempt budget is nearly spent.
+  // when the attempt budget is nearly spent. An item the follow
+  // yields whose address names nothing - the file served AT the
+  // view.php address was six identical "view.php" rows in the
+  // owner's Ravin list - takes the activity link's anchor text
+  // as its name (v5.0.1): "Lab 8" is a label, "view.php" is not.
   for (const link of pagescan.parseFollowLinks(html, finalUrl).slice(0, 8)) {
     if (left() <= 2000) break;
     throwIfScanAborted(ctl);
     try {
-      const r = await ses.fetch(link, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(12000, left())) });
+      const r = await ses.fetch(link.url, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(12000, left())) });
       if (!r.ok) continue;
       const ct = String(r.headers.get('content-type') || '');
-      const furl = r.url || link;
+      const furl = r.url || link.url;
       if (/text\/html|xhtml/i.test(ct)) {
         const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
         for (const it of pagescan.parsePageFiles(fh, furl).items) {
-          if (!seen.has(it.url)) { seen.add(it.url); items.push(it); }
+          if (!seen.has(it.url)) {
+            seen.add(it.url);
+            it.name = pagescan.anchorNameFor(it.url, it.name, link.text);
+            items.push(it);
+          }
         }
       } else if (!seen.has(furl)) {
         seen.add(furl);
-        items.push({ url: furl, name: pagescan.scanNameOf(furl), kind: pagescan.scanKindOf(furl) || 'file', ext: pagescan.scanExtOf(furl) });
+        items.push({ url: furl, name: pagescan.anchorNameFor(furl, pagescan.scanNameOf(furl), link.text), kind: pagescan.scanKindOf(furl) || 'file', ext: pagescan.scanExtOf(furl) });
       }
     } catch (_) { /* one dead activity must not sink the scan */ }
   }
@@ -1629,6 +1637,67 @@ ipcMain.handle('page:scan-cancel', async () => {
 });
 
 let scanLoginWin = null;
+
+/** Login-watch cadence (v5.0.1): a grace period while the user
+ * reaches the form and types, then a light probe every couple
+ * of seconds; two consecutive "logged in" probes close the
+ * window. */
+const LOGIN_WATCH_GRACE_MS = 10000;
+const LOGIN_WATCH_POLL_MS = 2000;
+const LOGIN_WATCH_PROBE_MS = 3000;
+
+/**
+ * Watch the scan login window for a completed sign-in and close
+ * it once the user is in (v5.0.1). The rescan only ever ran when
+ * the user closed the window by hand, and nothing said so: the
+ * owner logged in, kept browsing his course in that window, and
+ * the app sat on "login needed" behind him. A page counts as
+ * logged in when it carries no password field and its path is
+ * not a login path; two consecutive such checks (a lone one
+ * could be a mid-redirect frame) close the window, and the
+ * ordinary 'closed' path resolves the handler and rescans.
+ * A page still loading has not presented its final form, so it
+ * resets the streak rather than counting either way; a failed
+ * probe is ignored outright. Manual close works exactly as
+ * before - the watcher simply stops with the window.
+ */
+function watchScanLogin(win) {
+  let streak = 0;
+  let stopped = false;
+  let timer = null;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(grace);
+    if (timer) clearInterval(timer);
+  };
+  const check = async () => {
+    if (stopped || win.isDestroyed()) { stop(); return; }
+    let path = '';
+    try { path = new URL(win.webContents.getURL()).pathname; } catch (_) { /* unparseable: not a verdict */ }
+    if (!path || /\/login|\/signin|\/auth\b/i.test(path)) { streak = 0; return; }
+    if (win.webContents.isLoading()) { streak = 0; return; }
+    const hasPassword = await raceTimeout(
+      win.webContents.executeJavaScript(
+        '!!document.querySelector("input[type=\\"password\\"]")', true),
+      LOGIN_WATCH_PROBE_MS, null);
+    if (stopped || win.isDestroyed()) return;
+    if (hasPassword === null) return; /* probe failed: ignore this tick */
+    if (hasPassword) { streak = 0; return; }
+    streak += 1;
+    if (streak >= 2) {
+      stop();
+      try { win.close(); } catch (_) { /* already gone */ }
+    }
+  };
+  const grace = setTimeout(() => {
+    if (stopped) return;
+    timer = setInterval(check, LOGIN_WATCH_POLL_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }, LOGIN_WATCH_GRACE_MS);
+  if (grace && typeof grace.unref === 'function') grace.unref();
+  win.on('closed', stop);
+}
+
 ipcMain.handle('page:scan-login', async (_e, url) => {
   assertNotBlocked(url);
   if (scanLoginWin && !scanLoginWin.isDestroyed()) {
@@ -1644,13 +1713,17 @@ ipcMain.handle('page:scan-login', async (_e, url) => {
     autoHideMenuBar: true,
     webPreferences: { session: scanSession(lastScanMode || undefined), sandbox: true, contextIsolation: true },
   });
-  try { scanLoginWin.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
+  const win = scanLoginWin;
+  try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
   // The promise resolves when the window closes: the renderer
-  // then rescans, with the session now logged in.
+  // then rescans, with the session now logged in. The window
+  // closes by the user's hand or, once the sign-in is detected,
+  // by the watcher above - either way this path is the same.
   const closed = new Promise((resolve) => {
-    scanLoginWin.on('closed', () => { scanLoginWin = null; resolve(true); });
+    win.on('closed', () => { if (scanLoginWin === win) scanLoginWin = null; resolve(true); });
   });
-  scanLoginWin.loadURL(url).catch(() => {});
+  win.loadURL(url).catch(() => {});
+  watchScanLogin(win);
   return closed;
 });
 
