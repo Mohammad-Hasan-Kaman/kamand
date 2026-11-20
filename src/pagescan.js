@@ -267,6 +267,33 @@ function parseFollowLinks(html, pageUrl) {
 }
 
 /**
+ * Is this URL a Moodle activity page itself - /mod/<name>/
+ * view.php - rather than a page that LISTS activities?
+ * (v5.0.1) The follow expansion above exists for listing
+ * pages: a course page or a folder page names no file of its
+ * own, so the scan steps one level into the activities it
+ * links to. An activity page is the opposite shape - a
+ * destination, not a listing - yet Moodle still fills it with
+ * links to every SIBLING activity (the activity-navigation
+ * and jump-to menus), all of them follow-shaped. Following
+ * them drags the whole course into one leaf's scan: the
+ * owner's single Lab page came back with six challenges that
+ * live on other pages. So a scan that LANDS on an activity
+ * page skips the follow entirely and reports only what the
+ * page itself holds. The folder activity is the exception
+ * that proves the rule: a folder page IS a listing (it exists
+ * to point at the files inside it), so it keeps the follow.
+ * Invalid input is simply not a leaf page.
+ */
+function isLeafActivityPage(url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch (_) { return false; }
+  const m = /\/mod\/([a-z0-9_-]+)\/view\.php$/i.exec(u.pathname);
+  if (!m) return false;
+  return m[1].toLowerCase() !== 'folder';
+}
+
+/**
  * Does the page link to a login page of its own site? (v5.0)
  * Some sites - an academy front page is the shape that bit us -
  * carry no files and no login form themselves; they only LINK to
@@ -433,7 +460,7 @@ const pageScanApi = {
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, cleanAnchorText, isGenericAnchor, anchorNameFor,
-  normalizeSignInUrl, loginVerdict,
+  normalizeSignInUrl, loginVerdict, isLeafActivityPage,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

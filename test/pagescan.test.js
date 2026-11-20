@@ -354,6 +354,44 @@ test('loginVerdict: cross-host sign-in counts only back on the scanned host', ()
     'an unknown target host disables the gate - the same-host rule governs');
 });
 
+/* v5.0.1 leaf gate: the follow expansion serves listing pages.
+ * A scan that lands on an activity page itself must not follow
+ * that page's sibling-activity links (the jump-to menu) into
+ * the whole course - the owner's single Lab page came back
+ * with six challenges from other pages. */
+test('isLeafActivityPage: Moodle activity view pages are leaves', () => {
+  assert.equal(P.isLeafActivityPage('https://training.ravinacademy.com/mod/resource/view.php?id=6229'), true,
+    'the owner\'s Lab resource page');
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/quiz/view.php?id=7'), true,
+    'any activity module counts, not just resource');
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/forum/view.php?id=8'), true);
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/page/view.php?id=9&section=2'), true,
+    'query strings ride along harmlessly');
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/MOD/RESOURCE/VIEW.PHP?id=1'), true,
+    'path casing does not matter');
+});
+
+test('isLeafActivityPage: listings and ordinary pages are not leaves', () => {
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/folder/view.php?id=103'), false,
+    'a folder page IS a listing - it keeps the follow');
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/Folder/view.php?id=103'), false,
+    'the folder exception is case-insensitive too');
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/course/view.php?id=42'), false,
+    'a course page is the listing the follow exists for');
+  assert.equal(P.isLeafActivityPage('https://example.com/articles/mod-diy-guide'), false,
+    'an ordinary page is not a leaf');
+  assert.equal(P.isLeafActivityPage('https://example.com/'), false);
+  assert.equal(P.isLeafActivityPage('https://lms.example.com/mod/resource/index.php?id=1'), false,
+    'only the view page counts, not the module index');
+});
+
+test('isLeafActivityPage: invalid input is simply not a leaf', () => {
+  assert.equal(P.isLeafActivityPage(''), false);
+  assert.equal(P.isLeafActivityPage('not a url'), false);
+  assert.equal(P.isLeafActivityPage(null), false);
+  assert.equal(P.isLeafActivityPage(undefined), false);
+});
+
 test('normalizeSignInUrl: bare hosts gain a scheme, full addresses pass through', () => {
   assert.equal(P.normalizeSignInUrl('lms.example.com'), 'https://lms.example.com/');
   assert.equal(P.normalizeSignInUrl('  lms.example.com/login  '), 'https://lms.example.com/login');

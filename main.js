@@ -1517,7 +1517,16 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   // view.php address was six identical "view.php" rows in the
   // owner's Ravin list - takes the activity link's anchor text
   // as its name (v5.0.1): "Lab 8" is a label, "view.php" is not.
-  for (const link of pagescan.parseFollowLinks(html, finalUrl).slice(0, 8)) {
+  // But the follow serves LISTING pages: when the scan landed
+  // on an activity page itself, that page is a destination, not
+  // a listing, and its sibling-activity links (Moodle's jump-to
+  // menu) would drag the whole course into one leaf's scan -
+  // so a leaf landing skips the follow and keeps only its own
+  // items (v5.0.1, pagescan.isLeafActivityPage).
+  const followLinks = pagescan.isLeafActivityPage(finalUrl)
+    ? []
+    : pagescan.parseFollowLinks(html, finalUrl).slice(0, 8);
+  for (const link of followLinks) {
     if (left() <= 2000) break;
     throwIfScanAborted(ctl);
     try {

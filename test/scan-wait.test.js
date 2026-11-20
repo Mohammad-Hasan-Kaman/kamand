@@ -72,6 +72,13 @@ test('v501 follow naming: followed items are named by the activity anchor', () =
     'a file served AT the activity address (the six "view.php" rows) is named by the anchor');
 });
 
+test('v501 follow gate: a leaf activity landing skips the follow expansion', () => {
+  assert.match(mainJs, /const followLinks = pagescan\.isLeafActivityPage\(finalUrl\)\s*\?\s*\[\]\s*:\s*pagescan\.parseFollowLinks\(html, finalUrl\)\.slice\(0, 8\);/,
+    'the follow list is empty when the landed page is itself an activity page');
+  assert.match(mainJs, /for \(const link of followLinks\) \{/,
+    'the follow loop iterates the gated list');
+});
+
 test('v501 login watch: the login window closes itself once the sign-in lands', () => {
   assert.match(mainJs, /const LOGIN_WATCH_GRACE_MS = 10000;/,
     'the watch waits out a grace period before its first probe');
