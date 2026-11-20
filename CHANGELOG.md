@@ -34,7 +34,12 @@ folded into this release before anything shipped.)
   those pages were the reason for. And a page the network cannot
   reach at all is reported as a failed scan, not as "no files
   here": the browser's own error page no longer poses as the
-  scanned page.
+  scanned page. The interface's own blocklist check could also
+  be fooled by a trailing dot (pornhub.com.) even though the app
+  itself always refused the site: a same-named helper in a
+  sibling script silently replaced the blocklist's host parser
+  inside the page - the helpers now carry private names, with a
+  regression test replaying the page's real script order.
 - **A disk error mid-download cannot crash the app.** The web
   download loop now watches its write stream from the first
   byte; a full disk ends the job with an error instead of an
