@@ -144,9 +144,36 @@ function parseFollowLinks(html, pageUrl) {
   return out;
 }
 
+/**
+ * Does the page link to a login page of its own site? (v5.0)
+ * Some sites - an academy front page is the shape that bit us -
+ * carry no files and no login form themselves; they only LINK to
+ * their login page. A scan that finds nothing on such a page
+ * should offer the in-app login, not claim the page holds no
+ * downloadable files. Same-host links only, and the path must
+ * name a login/sign-in/auth page the way the final-URL check in
+ * the main process already spells it.
+ */
+function hasLoginLink(html, pageUrl) {
+  const text = String(html || '');
+  let host = '';
+  try { host = new URL(String(pageUrl || '')).host; } catch (_) { return false; }
+  if (!host) return false;
+  for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']/gi)) {
+    const url = scanResolve(m[1], pageUrl);
+    if (!url) continue;
+    let u;
+    try { u = new URL(url); } catch (_) { continue; }
+    if (u.host !== host) continue;
+    if (/\/login|\/signin|\/auth\b/i.test(u.pathname)) return true;
+  }
+  return false;
+}
+
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
+  hasLoginLink,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

@@ -260,3 +260,47 @@ test('aria line parsing: byte units and missing ETA; non-aria lines -> null', ()
   assert.equal(plain._parseAriaLine('[download]  26.0% of 20.00MiB at 1.40MiB/s ETA 00:10'), null);
   assert.equal(plain._parseAriaLine('random output'), null);
 });
+
+test('web session download: a failed rename reports an error, never done (v5.0)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-rename-'));
+  // The destination name is occupied by a directory: the rename
+  // of the finished .part onto it fails on every platform.
+  fs.mkdirSync(path.join(dir, 'pic.png'));
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
+  const svc = new YtdlpService('/nonexistent-vendor-dir', {
+    fetchViaSession: async (url, part) => {
+      fs.writeFileSync(part, png);
+      return { size: png.length };
+    },
+  });
+  const events = await new Promise((resolve) => {
+    const list = [];
+    svc.on('event', (e) => {
+      list.push(e);
+      if (e.type === 'done' || e.type === 'error') resolve(list);
+    });
+    svc.download({
+      kind: 'file', url: 'https://site.example/pic.png', fileName: 'pic.png',
+      viaSession: true, outDir: dir,
+    }, '');
+  });
+  const last = events[events.length - 1];
+  assert.equal(last.type, 'error', 'a failed rename is an error, not a silent done');
+  assert.match(last.message || '', /^rename-failed/, 'the renderer maps this token to a plain-language hint');
+  assert.ok(fs.existsSync(path.join(dir, 'pic.png.part')),
+    'the finished file stays on disk as .part for manual recovery');
+});
+
+test('legacy file engines carry time caps (v5.0)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
+  const fnAt = src.indexOf('_downloadFile(job, proxy) {');
+  const body = src.slice(fnAt, fnAt + 16000);
+  assert.match(body, /'--connect-timeout', '20', '--max-time', '21600'/,
+    'curl: a dead route fails fast and the whole transfer is capped');
+  assert.match(body, /'--connect-timeout=20', '--timeout=60'/,
+    'aria2: connect and request timeouts are set');
+  assert.match(src, /aria2c:-x 16 -s 16 -k 1M .*--connect-timeout=20 --timeout=60/,
+    'the yt-dlp external-downloader aria2c args carry the same caps');
+  assert.equal((body.match(/rename-failed/g) || []).length, 2,
+    'both the session and the curl branch report a failed rename');
+});

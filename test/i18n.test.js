@@ -66,10 +66,10 @@ test('RTL: only fa and ar are right-to-left', () => {
 });
 
 test('lookup: getI18n returns the requested dictionary; t() translates and substitutes', () => {
-  assert.equal(i18n.getI18n('de').appName, 'KamanTube');
+  assert.equal(i18n.getI18n('de').appName, 'Kemand');
   i18n.setLang('en');
   assert.equal(i18n.lang(), 'en');
-  assert.equal(i18n.t('appName'), 'KamanTube');
+  assert.equal(i18n.t('appName'), 'Kemand');
   assert.equal(i18n.t('noSuchKeyAnywhere'), 'noSuchKeyAnywhere'); // falls back to the key
   i18n.setLang('fa');
 });

@@ -89,10 +89,10 @@ test('v47 lifecycle: killAll really kills and empties the job map', () => {
 test('v47 splash: shown at launch, main window hidden until ready', () => {
   assert.ok(fs.existsSync(path.join(ROOT, 'renderer', 'splash.html')), 'splash page exists');
   const splash = read('renderer/splash.html');
-  assert.match(splash, /KamanTube/, 'splash carries the brand');
+  assert.match(splash, /Kemand/, 'splash carries the brand (v5.0 display rename)');
   assert.match(mainJs, /function showSplash\(\)/, 'main creates the splash');
   assert.match(mainJs, /appLoading/, 'the loading word is localized');
-  assert.match(mainJs, /show: false,\s*\n\s*title: 'KamanTube'/, 'main window starts hidden');
+  assert.match(mainJs, /show: false,\s*\n\s*title: 'Kemand'/, 'main window starts hidden');
   assert.match(mainJs, /win\.once\('ready-to-show', \(\) => \{ mainReady = true; tryHandOver\(\); \}\)/, 'hand-over is gated on ready-to-show');
   assert.match(mainJs, /const MIN_SPLASH_MS = 1200;/, 'the splash has a minimum on-screen time (v4.8: it raced its own first paint in v4.7)');
   assert.match(mainJs, /splashPaintedAt/, 'the minimum is counted from the splash\u2019s own first paint');

@@ -438,6 +438,7 @@ function terminalErrorText(j, em) {
     return T.playRouteHint || em.slice(0, 240);
   }
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
+  if (/^rename-failed/.test(em)) return T.renameFailedHint || em.slice(0, 240);
   if (/Sign in to confirm|not a bot/i.test(em)) return T.botCheckHint || em.slice(0, 240);
   if (/login required|sign in|cookies/i.test(em) && !j.cookiesBrowser && !j.cookiesFile) {
     return T.loginNeededHint || em.slice(0, 240);
@@ -1316,19 +1317,19 @@ function renderPfAccountRows() {
   const row = qs('#pf-login-row');
   if (row) row.hidden = !((ig && !ig.hidden) || (wl && !wl.hidden));
 }
-/** Live connection display (v4.5): every connection card - the
- * platform pages' and the site pages' alike - states plainly HOW
- * the app is connected right now: through the user's own
- * connection, or through Aether (the owner's explicit ask: beside
- * the connection MODE he wants the actual route visible). The
- * badge is the short form, the note under it the full sentence.
- * Refreshed on tunnel status events, when a page opens, and after
- * a language switch. Painting hidden pages' elements too is
- * harmless and keeps them fresh. */
+/** Live connection display (v4.5): states plainly HOW the app
+ * is connected right now: through the user's own connection, or
+ * through Aether (the owner's explicit ask: beside the connection
+ * MODE he wants the actual route visible). The badge is the
+ * short form, the note under it the full sentence. Refreshed on
+ * tunnel status events, when a page opens, and after a language
+ * switch. Painting hidden pages' elements too is harmless and
+ * keeps them fresh. */
 function renderPfConnState() {
-  // Since v4.10 this paints only the SITE pages' connection card:
-  // the platform pages no longer carry one (their route is the
-  // app's business, visible on Home and here).
+  // Since v4.10 this paints the SITE pages' connection card -
+  // the platform pages no longer carry one - and, since v5.0,
+  // the quiet status line on Home, which is where the user
+  // actually is when a route problem matters.
   const viaTunnel = !!net.usingTunnel;
   const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
   const lineText = viaTunnel ? (T.routeAether || '') : (T.routeOwn || '');
@@ -1336,6 +1337,8 @@ function renderPfConnState() {
   if (b) { b.textContent = badgeText; b.classList.toggle('via-aether', viaTunnel); }
   const el = qs('#site-conn-state');
   if (el) el.textContent = lineText;
+  const home = qs('#home-conn-state');
+  if (home) home.textContent = lineText;
 }
 // v4.5 name: the painter covers the remaining connection cards.
 // (The old name stays as the definition because earlier guards
@@ -2043,7 +2046,47 @@ qs('#scan-login-btn').addEventListener('click', async () => {
 });
 qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
 
+/* Scan run state (v5.0): one scan at a time. While a scan runs,
+ * the URL field and the scan button are disabled, a Cancel
+ * button shows, and an elapsed clock ticks next to the status
+ * line: a healthy two-route scan can take a minute, and it must
+ * not look like the hang it used to be able to become.
+ * Cancelling bumps scanSeq, so the in-flight run's late settle
+ * is ignored, and tells the main process to tear the scan down. */
+let scanBusy = false;
+let scanSeq = 0;
+let scanTicker = null;
+
+function scanElapsedText(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function setScanRunningUi(on) {
+  scanBusy = on;
+  qs('#scan-go').disabled = on;
+  qs('#scan-url').disabled = on;
+  qs('#scan-cancel-row').hidden = !on;
+  if (scanTicker) { clearInterval(scanTicker); scanTicker = null; }
+  if (on) {
+    const startedAt = Date.now();
+    const el = qs('#scan-elapsed');
+    el.textContent = scanElapsedText(0);
+    scanTicker = setInterval(() => { el.textContent = scanElapsedText(Date.now() - startedAt); }, 500);
+  }
+}
+
+qs('#scan-cancel').addEventListener('click', async () => {
+  if (!scanBusy) return;
+  scanSeq++; // invalidate the in-flight run; its settle is ignored
+  setScanRunningUi(false);
+  const status = qs('#scan-status');
+  status.hidden = false; status.className = 'status-line'; status.textContent = T.scanCancelled;
+  try { await K.scanCancel(); } catch (_) { /* nothing to cancel */ }
+});
+
 async function runScan() {
+  if (scanBusy) return;
   const url = qs('#scan-url').value.trim();
   const status = qs('#scan-status');
   const mount = qs('#scan-results');
@@ -2057,9 +2100,12 @@ async function runScan() {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.blockedMsg;
     return;
   }
+  const mySeq = ++scanSeq;
+  setScanRunningUi(true);
   status.hidden = false; status.className = 'status-line'; status.textContent = T.scanRunning;
   try {
     const r = await K.scanPage(url, routeArgFor(url));
+    if (mySeq !== scanSeq) return; // cancelled while waiting
     const items = (r && r.items) || [];
     if (!items.length && r && r.needsLogin) {
       // The page answered with its login screen (v4.8): offer the
@@ -2077,8 +2123,11 @@ async function runScan() {
     status.textContent = (T.scanFound || '{n}').replace('{n}', items.length);
     mountScanResults(mount, r, url);
   } catch (e) {
+    if (mySeq !== scanSeq) return; // cancelled: the click already painted
     status.hidden = false; status.className = 'status-line err';
     status.textContent = /blocked-by-user-list/.test(String(e && e.message || '')) ? T.blockedMsg : T.scanFailed;
+  } finally {
+    if (mySeq === scanSeq) setScanRunningUi(false);
   }
 }
 

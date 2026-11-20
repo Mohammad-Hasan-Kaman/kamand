@@ -78,3 +78,19 @@ test('parsePageFiles: a followed Moodle activity page names the pluginfile', () 
   assert.equal(r.items[0].kind, 'video');
   assert.equal(r.items[0].name, 'lecture-1.mp4');
 });
+
+test('hasLoginLink: a same-host login link counts, others do not (v5.0)', () => {
+  const page = 'https://academy.example.com/';
+  assert.equal(P.hasLoginLink('<a href="/login/index.php">Log in</a>', page), true,
+    'a Moodle-style login link on the same host');
+  assert.equal(P.hasLoginLink('<a href="https://academy.example.com/signin">Sign in</a>', page), true,
+    'an absolute same-host sign-in link');
+  assert.equal(P.hasLoginLink('<a href="https://other.example.com/login">Log in</a>', page), false,
+    'a login link on another host is not this site\'s login');
+  assert.equal(P.hasLoginLink('<a href="/courses">Courses</a><a href="/about">About</a>', page), false,
+    'ordinary navigation links do not count');
+  assert.equal(P.hasLoginLink('<p>no links at all</p>', page), false);
+  assert.equal(P.hasLoginLink('', page), false);
+  assert.equal(P.hasLoginLink('<a href="/login">x</a>', 'not a url'), false,
+    'an unparseable page address yields false, not a throw');
+});

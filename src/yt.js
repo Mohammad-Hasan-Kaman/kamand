@@ -551,7 +551,7 @@ class YtdlpService extends EventEmitter {
 
     if (useAria) {
       args.push('--external-downloader', this.aria2Path(),
-        '--external-downloader-args', 'aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0');
+        '--external-downloader-args', 'aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0 --connect-timeout=20 --timeout=60');
     } else {
       args.push('--concurrent-fragments', '12');
     }
@@ -987,8 +987,17 @@ class YtdlpService extends EventEmitter {
         this._jobs.delete(id);
         const verdict = await this._verifyFile(part, job, name);
         if (verdict.ok) {
-          try { fs.renameSync(part, dest); } catch (_) { /* keep the .part */ }
-          send({ type: 'done', title: job.title, dir: outDir });
+          // A failed rename must not report success (v5.0): the
+          // file stays on disk as .part - recoverable by hand -
+          // but the queue row has to say so, not claim "done"
+          // for a file the Downloads page cannot even list.
+          let renameErr = null;
+          try { fs.renameSync(part, dest); } catch (e) { renameErr = e; }
+          if (renameErr) {
+            send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
+          } else {
+            send({ type: 'done', title: job.title, dir: outDir });
+          }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
           send({ type: 'error', message: verdict.message });
@@ -1018,6 +1027,12 @@ class YtdlpService extends EventEmitter {
       }
       const args = [
         '-sS', '-L', '--fail', '--retry', '2', '--retry-delay', '3',
+        // Time caps (v5.0): a wedged route (SOCKS accepts, never
+        // answers) otherwise holds the job at 0 speed forever.
+        // The connect cap fails a dead route fast; the overall
+        // cap is generous - a large file on a slow tunnel still
+        // finishes - but finite.
+        '--connect-timeout', '20', '--max-time', '21600',
         // Schannel revocation checks hard-fail when the revocation
         // server is unreachable (this network, through a tunnel):
         // soft-fail them - chain validation stays on, a positively
@@ -1062,8 +1077,16 @@ class YtdlpService extends EventEmitter {
         }
         const verdict = await this._verifyFile(part, job, name);
         if (verdict.ok) {
-          try { fs.renameSync(part, dest); } catch (_) { /* keep the .part */ }
-          send({ type: 'done', title: job.title, dir: outDir });
+          // Same rule as the session branch (v5.0): a failed
+          // rename is an error, never a "done" - the file stays
+          // as .part on disk for the user to recover by hand.
+          let renameErr = null;
+          try { fs.renameSync(part, dest); } catch (e) { renameErr = e; }
+          if (renameErr) {
+            send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
+          } else {
+            send({ type: 'done', title: job.title, dir: outDir });
+          }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
           send({ type: 'error', message: verdict.message });
@@ -1083,6 +1106,9 @@ class YtdlpService extends EventEmitter {
       const args = [
         '--no-conf', '--console-log-level=warn', '--summary-interval=0',
         '--download-result=hide', '--file-allocation=none',
+        // Time caps (v5.0), mirroring the curl branch: a route
+        // that accepts and never answers must fail, not hang.
+        '--connect-timeout=20', '--timeout=60',
         '-x', '16', '-s', '16', '-k', '1M',
         '--allow-overwrite=true', '--auto-file-renaming=false',
         ...headerArgs,

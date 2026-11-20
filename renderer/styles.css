@@ -596,6 +596,9 @@ fieldset.card legend {
  * the status line when the page answered with a login screen. */
 .scan-login-row { margin-top: 12px; }
 .scan-login-row[hidden] { display: none; }
+.scan-cancel-row { margin-top: 10px; display: flex; align-items: center; gap: 12px; }
+.scan-cancel-row[hidden] { display: none; }
+.scan-elapsed { opacity: .72; font-size: 13px; }
 .opt-row[hidden] { display: none; }
 /* Library/History segmented toggle (v4.7): one section, two views. */
 .lib-tabs { margin-bottom: 16px; }

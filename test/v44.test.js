@@ -29,15 +29,17 @@ const media = require('../src/media');
 test('v44 conn: the platform page has NO connection UI anymore (v4.10)', () => {
   // v4.4 gave the platform page a two-state connection switch;
   // v4.10 removed the whole card at the owner's order. The login
-  // row is all that remains; the strings stay in the dictionaries
-  // (the site pages' card still uses them).
+  // row is all that remains. The card's title string stays (the
+  // SITE pages' card still uses it); the mode strings were pruned
+  // from the dictionaries in v5.0 - nothing renders them anymore.
   assert.doesNotMatch(indexHtml, /id="pf-conn-mode"/);
   assert.doesNotMatch(indexHtml, /data-conn="normal"/);
   assert.doesNotMatch(appJs, /function connUiState\(/);
   assert.match(indexHtml, /id="pf-login-row"/, 'only the login row remains');
   for (const lg of Object.keys(DICTS)) {
-    for (const k of ['connTitle', 'connNormal', 'connAccount', 'connAdvanced', 'connSecure', 'connDirect']) {
-      assert.ok(DICTS[lg][k], `${k} present in ${lg}`);
+    assert.ok(DICTS[lg].connTitle, `connTitle present in ${lg} (site card)`);
+    for (const k of ['connNormal', 'connAccount', 'connAdvanced', 'connSecure', 'connDirect', 'connDetails']) {
+      assert.ok(!(k in DICTS[lg]), `${k} pruned in ${lg} (v5.0)`);
     }
   }
 });

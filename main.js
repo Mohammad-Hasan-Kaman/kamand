@@ -32,6 +32,20 @@ let watchdogTimer = null;
 let retryTimer = null;
 let monitorTimer = null;
 
+/* Display rebrand (v5.0): the product is "Kemand" now, and
+ * package.json's productName says so - but Electron derives the
+ * default userData folder from that very productName, so an
+ * unpinned rename would silently move the folder and strand
+ * every existing setting, history entry and saved login session
+ * in the old one. Pin the folder to the name it has always had.
+ * A --user-data-dir switch (dev runs, QA profiles) still wins:
+ * it is an explicit per-launch choice, not the default. */
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  try {
+    app.setPath('userData', path.join(app.getPath('appData'), 'KamanTube'));
+  } catch (_) { /* an unpinnable path keeps the Electron default */ }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   // Another instance owns the app. Quit WITHOUT registering the
@@ -212,7 +226,7 @@ function createWindow(isDev) {
     minWidth: 860,
     minHeight: 640,
     show: false,
-    title: 'KamanTube',
+    title: 'Kemand',
     icon: nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')),
     backgroundColor: '#0b0e17',
     autoHideMenuBar: true,
@@ -1120,6 +1134,44 @@ function scanTimeout(ms) {
   try { return AbortSignal.timeout(ms); } catch (_) { return undefined; }
 }
 
+/** The in-flight scan's cancel handle and its hidden render
+ * window (v5.0). One scan runs at a time: the renderer disables
+ * its scan button while one is in flight, the page:scan handler
+ * refuses a second, and page:scan-cancel reaches the running
+ * scan through these two slots. */
+let scanCtl = null;
+let scanRenderWin = null;
+
+/** Race a promise against a timeout, resolving `fallback` on a
+ * timeout OR a rejection. A wedged page must never hold a scan
+ * open: the unbounded executeJavaScript awaits this replaces
+ * were the Ravin scan hang - the page never became ready to run
+ * script, the call never settled, and the UI sat on "scanning
+ * the page…" with no result, no error and no way out. */
+function raceTimeout(promise, ms, fallback) {
+  return Promise.race([
+    Promise.resolve(promise).then((v) => v, () => fallback),
+    new Promise((r) => {
+      const t = setTimeout(() => r(fallback), Math.max(0, ms));
+      if (t && typeof t.unref === 'function') t.unref();
+    }),
+  ]);
+}
+
+/** One AbortSignal that fires when EITHER the scan is cancelled
+ * or `ms` passes. Where AbortSignal.any is unavailable the plain
+ * timeout signal is used; cancellation is then still honoured
+ * at the phase boundaries via throwIfScanAborted. */
+function scanSignal(ctl, ms) {
+  const t = scanTimeout(ms);
+  if (!ctl) return t;
+  try { return AbortSignal.any([ctl.signal, t]); } catch (_) { return t; }
+}
+
+function throwIfScanAborted(ctl) {
+  if (ctl && ctl.signal.aborted) throw new Error('scan-cancelled');
+}
+
 function scanSession(mode) {
   const ses = session.fromPartition('persist:pagescan');
   let rules = '';
@@ -1152,6 +1204,10 @@ async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
   // the tunnel can stall or drop mid-body, and a single fetch made
   // that the end of the job. A stall watchdog (30 s without a
   // chunk) turns a silent hang into a retryable failure.
+  // The retry is for NETWORK failures only (v5.0): a permanent
+  // HTTP answer (404, 403, ...) would only be served again, and
+  // doubling the wait before the same failure helps no one.
+  // Transient statuses (408, 429, 5xx) keep their second chance.
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal && signal.aborted) throw lastErr || new Error('aborted');
@@ -1160,6 +1216,11 @@ async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
     } catch (e) {
       lastErr = e;
       if (signal && signal.aborted) throw e;
+      const http = /^HTTP (\d{3})\b/.exec(String((e && e.message) || ''));
+      if (http) {
+        const status = Number(http[1]);
+        if (!(status === 408 || status === 429 || status >= 500)) throw e;
+      }
       try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
     }
   }
@@ -1179,6 +1240,16 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     if (watchdog) clearTimeout(watchdog);
     watchdog = setTimeout(onAbort, 30000);
   };
+  // Overall progress deadline (v5.0): the stall watchdog re-arms
+  // on EVERY chunk, so a connection trickling one small chunk
+  // every few seconds would run forever - never finishing, never
+  // failing, pinning its queue slot. Two backstops: a rolling
+  // byte-rate floor (a full minute that delivers under 8 KB is
+  // not a slow download, it is a dead one) and a hard 6 h cap,
+  // the same bound the curl engine carries.
+  const hardCap = setTimeout(onAbort, 6 * 3600 * 1000);
+  let floorWindowAt = Date.now();
+  let floorWindowBytes = 0;
   try {
     const res = await ses.fetch(url, { headers: SCAN_UA, signal: ctl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1187,6 +1258,10 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     const out = fs.createWriteStream(partPath);
     const reader = res.body.getReader();
     let received = 0;
+    // The rate floor judges the BODY, not the wait for headers:
+    // its window opens when the body starts flowing.
+    floorWindowAt = Date.now();
+    floorWindowBytes = 0;
     armWatchdog();
     try {
       for (;;) {
@@ -1194,6 +1269,14 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
         if (done) break;
         armWatchdog();
         received += value.length;
+        const now = Date.now();
+        if (now - floorWindowAt >= 60000) {
+          if (received - floorWindowBytes < 8192) {
+            throw new Error('download stalled: under 8 KB in a minute');
+          }
+          floorWindowAt = now;
+          floorWindowBytes = received;
+        }
         if (!out.write(Buffer.from(value))) {
           await new Promise((r) => out.once('drain', r));
         }
@@ -1211,6 +1294,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     return { size: received };
   } finally {
     if (watchdog) clearTimeout(watchdog);
+    clearTimeout(hardCap);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
@@ -1264,7 +1348,9 @@ async function scanCookiesFile() {
   return file;
 }
 
-async function renderPageForScan(ses, url) {
+async function renderPageForScan(ses, url, ctl, deadline) {
+  throwIfScanAborted(ctl);
+  const left = () => Math.max(0, deadline - Date.now());
   const w = new BrowserWindow({
     show: false,
     width: 1280,
@@ -1274,41 +1360,66 @@ async function renderPageForScan(ses, url) {
       backgroundThrottling: false,
     },
   });
+  // Registered so page:scan-cancel can destroy the window out
+  // from under a wedged load or script call.
+  scanRenderWin = w;
   // A plain browser UA: some sites serve a stripped or blocked
   // page to the default Electron UA string.
   try { w.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
   try {
     await Promise.race([
       w.loadURL(url).catch(() => {}),
-      new Promise((r) => setTimeout(r, 30000)),
+      new Promise((r) => {
+        const t = setTimeout(r, Math.min(30000, left()));
+        if (t && typeof t.unref === 'function') t.unref();
+      }),
     ]);
+    throwIfScanAborted(ctl);
     // A short settle for scripts that fill the page after load.
-    await new Promise((r) => setTimeout(r, 700));
+    if (left() > 0) await new Promise((r) => setTimeout(r, Math.min(700, left())));
     const finalUrl = w.webContents.getURL();
-    const html = await w.webContents.executeJavaScript(
-      'document.documentElement ? document.documentElement.outerHTML : ""', true
-    ).catch(() => '');
-    const hasPassword = await w.webContents.executeJavaScript(
-      '!!document.querySelector("input[type=\\"password\\"]")', true
-    ).catch(() => false);
+    // Both script calls are raced against ~10 s (and whatever is
+    // left of the attempt budget): if the page's main thread
+    // never frees up to run them, the scan falls back to the
+    // probe HTML instead of waiting forever (v5.0, P0).
+    const html = await raceTimeout(
+      w.webContents.executeJavaScript(
+        'document.documentElement ? document.documentElement.outerHTML : ""', true),
+      Math.min(10000, left()), '');
+    const hasPassword = await raceTimeout(
+      w.webContents.executeJavaScript(
+        '!!document.querySelector("input[type=\\"password\\"]")', true),
+      Math.min(10000, left()), false);
+    throwIfScanAborted(ctl);
     return { html: String(html || ''), finalUrl, hasPassword: !!hasPassword };
   } finally {
+    if (scanRenderWin === w) scanRenderWin = null;
     if (!w.isDestroyed()) w.destroy();
   }
 }
 
 /** One scan attempt on one route. Throws 'page-scan-failed' when
  * the route cannot produce a readable page at all; the handler
- * decides whether another route gets a turn. */
-async function attemptScan(url, mode) {
+ * decides whether another route gets a turn. Throws
+ * 'scan-cancelled' the moment the user cancels.
+ *
+ * One overall deadline (~60 s) covers the whole attempt (v5.0):
+ * probe, render and follow fetches each get at most what is left
+ * of the budget. The unbounded version could hold one attempt
+ * open for minutes - and auto mode runs two attempts - behind a
+ * single static "scanning…" line. */
+async function attemptScan(url, mode, ctl) {
   const ses = scanSession(mode);
+  const deadline = Date.now() + 60000;
+  const left = () => Math.max(0, deadline - Date.now());
+  throwIfScanAborted(ctl);
   // Probe on the scan session first: a non-page response is itself
   // the file to grab (the v4.6 behaviour); an HTML response warms
   // the session's cookies for the render below.
   let probeHtml = '';
   let probeUrl = url;
   try {
-    const res = await ses.fetch(url, { headers: SCAN_UA, signal: scanTimeout(15000) });
+    const res = await ses.fetch(url, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(15000, left())) });
     probeUrl = res.url || url;
     if (!res.ok) throw new Error('page-scan-failed');
     const ctype = String(res.headers.get('content-type') || '');
@@ -1321,10 +1432,19 @@ async function attemptScan(url, mode) {
     probeHtml = (await res.text()).slice(0, 8 * 1024 * 1024);
   } catch (e) {
     if (e && e.message === 'page-scan-failed') throw e;
+    throwIfScanAborted(ctl);
     /* a failed probe still leaves the render its chance */
   }
+  throwIfScanAborted(ctl);
   let rendered = null;
-  try { rendered = await renderPageForScan(ses, url); } catch (_) { rendered = null; }
+  if (left() > 0) {
+    try { rendered = await renderPageForScan(ses, url, ctl, deadline); }
+    catch (e) {
+      if (e && e.message === 'scan-cancelled') throw e;
+      rendered = null;
+    }
+  }
+  throwIfScanAborted(ctl);
   const html = (rendered && rendered.html) || probeHtml;
   const finalUrl = (rendered && rendered.finalUrl) || probeUrl;
   if (!html) throw new Error('page-scan-failed');
@@ -1333,10 +1453,13 @@ async function attemptScan(url, mode) {
   const seen = new Set(items.map((i) => i.url));
   // Follow activity links one level: the activity page names the
   // file, or itself redirects to it (the fetch follows redirects,
-  // so res.url is the real file address then).
+  // so res.url is the real file address then). The loop stops
+  // when the attempt budget is nearly spent.
   for (const link of pagescan.parseFollowLinks(html, finalUrl).slice(0, 8)) {
+    if (left() <= 2000) break;
+    throwIfScanAborted(ctl);
     try {
-      const r = await ses.fetch(link, { headers: SCAN_UA, signal: scanTimeout(12000) });
+      const r = await ses.fetch(link, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(12000, left())) });
       if (!r.ok) continue;
       const ct = String(r.headers.get('content-type') || '');
       const furl = r.url || link;
@@ -1353,42 +1476,70 @@ async function attemptScan(url, mode) {
   }
   let loginPath = false;
   try { loginPath = /\/login|\/signin|\/auth\b/i.test(new URL(finalUrl).pathname); } catch (_) { /* keep false */ }
+  // A page that merely LINKS to its login page counts too (v5.0):
+  // an academy front page with no form and no files of its own
+  // used to earn a plain "no downloadable files here", sending
+  // the user nowhere, when the login offer was the answer.
   const needsLogin = items.length === 0
-    && (loginPath || (rendered && rendered.hasPassword) || /type\s*=\s*["']password["']/i.test(html));
+    && (loginPath || (rendered && rendered.hasPassword) || /type\s*=\s*["']password["']/i.test(html)
+      || pagescan.hasLoginLink(html, finalUrl));
   return { title: parsed.title, items, needsLogin: !!needsLogin };
 }
 
 ipcMain.handle('page:scan', async (_e, url, proxy) => {
   assertNotBlocked(url);
-  await settleRoute(proxy);
-  const directKind = pagescan.scanKindOf(url);
-  if (directKind) {
-    return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
-  }
-  // Route modes for this scan (routes.js semantics): 'direct'
-  // pins the direct route, an explicit proxy pins it, auto ('')
-  // tries the tunnel first and direct second.
-  let modes;
-  if (proxy === 'direct') modes = ['direct'];
-  else if (proxy) modes = [String(proxy)];
-  else modes = (tunnel && tunnel.usingTunnel) ? ['tunnel', 'direct'] : ['direct'];
-  let lastErr = null;
-  for (let i = 0; i < modes.length; i++) {
-    const mode = modes[i];
-    try {
-      const r = await attemptScan(url, mode);
-      if (r.items.length || r.needsLogin || i === modes.length - 1) {
-        lastScanMode = mode;
-        return r;
-      }
-      // Empty and silent on this route: the other route gets its
-      // turn before the scan admits defeat.
-    } catch (e) {
-      if (e && e.message === 'blocked-by-user-list') throw e;
-      lastErr = e;
+  // One scan at a time (v5.0): a second concurrent scan raced
+  // the first one's remembered route and doubled the hidden
+  // render windows. The renderer disables its button while a
+  // scan runs; this guard is authoritative behind it.
+  if (scanCtl) throw new Error('scan-busy');
+  const ctl = new AbortController();
+  scanCtl = ctl;
+  try {
+    await settleRoute(proxy);
+    const directKind = pagescan.scanKindOf(url);
+    if (directKind) {
+      return { title: '', items: [{ url, name: pagescan.scanNameOf(url), kind: directKind, ext: pagescan.scanExtOf(url) }] };
     }
+    // Route modes for this scan (routes.js semantics): 'direct'
+    // pins the direct route, an explicit proxy pins it, auto ('')
+    // tries the tunnel first and direct second.
+    let modes;
+    if (proxy === 'direct') modes = ['direct'];
+    else if (proxy) modes = [String(proxy)];
+    else modes = (tunnel && tunnel.usingTunnel) ? ['tunnel', 'direct'] : ['direct'];
+    let lastErr = null;
+    for (let i = 0; i < modes.length; i++) {
+      const mode = modes[i];
+      try {
+        const r = await attemptScan(url, mode, ctl);
+        if (r.items.length || r.needsLogin || i === modes.length - 1) {
+          lastScanMode = mode;
+          return r;
+        }
+        // Empty and silent on this route: the other route gets its
+        // turn before the scan admits defeat.
+      } catch (e) {
+        if (e && (e.message === 'blocked-by-user-list' || e.message === 'scan-cancelled')) throw e;
+        lastErr = e;
+      }
+    }
+    throwIfScanAborted(ctl);
+    throw lastErr || new Error('page-scan-failed');
+  } finally {
+    if (scanCtl === ctl) scanCtl = null;
   }
-  throw lastErr || new Error('page-scan-failed');
+});
+
+/** Cancel the in-flight scan (v5.0): abort its controller (the
+ * phase boundaries and combined fetch signals honour it) and
+ * destroy its hidden render window, which also unblocks any
+ * script call still waiting on that page. The scan's promise
+ * then rejects with 'scan-cancelled'. */
+ipcMain.handle('page:scan-cancel', async () => {
+  if (scanCtl) { try { scanCtl.abort(); } catch (_) { /* ignore */ } }
+  if (scanRenderWin && !scanRenderWin.isDestroyed()) scanRenderWin.destroy();
+  return true;
 });
 
 let scanLoginWin = null;
@@ -1398,7 +1549,7 @@ ipcMain.handle('page:scan-login', async (_e, url) => {
     scanLoginWin.focus();
     return true;
   }
-  let host = 'KamanTube';
+  let host = 'Kemand';
   try { host = new URL(url).host || host; } catch (_) { /* keep default */ }
   scanLoginWin = new BrowserWindow({
     width: 1020,
@@ -1635,10 +1786,14 @@ function closeLoginWindows() {
  * Full shutdown (v4.7): quitting must leave nothing behind.
  * Before this existed, quitting only stopped the tunnel: yt-dlp /
  * aria2 / curl children kept running as orphans (holding output
- * files and the data folder), and the watchdog / retry /
- * clipboard intervals were never cleared. The next launch then
- * collided with the leftovers, which is the close-then-reopen
- * hang the owner reported.
+ * files and the data folder), and the watchdog / retry / monitor
+ * intervals were never cleared. The next launch then collided
+ * with the leftovers, which is the close-then-reopen hang the
+ * owner reported. (v5.0: a stale reference to the removed
+ * clipboard watcher's timer made this handler throw before any
+ * of the cleanup below ran; a stubbed-Electron test now loads
+ * this file and fires the handler, so a dead identifier here
+ * fails the suite instead of the quit.)
  */
 let shuttingDown = false;
 app.on('before-quit', () => {
@@ -1648,7 +1803,6 @@ app.on('before-quit', () => {
     if (t) clearInterval(t);
   }
   watchdogTimer = retryTimer = monitorTimer = null;
-  if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
   closeLoginWindows();
   if (yt && typeof yt.killAll === 'function') yt.killAll();
   if (tunnel) tunnel.stop();
