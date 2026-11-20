@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('kaman', {
   extractors: () => ipcRenderer.invoke('yt:extractors'),
   scanPage: (url, proxy) => ipcRenderer.invoke('page:scan', url, proxy),
   scanCancel: () => ipcRenderer.invoke('page:scan-cancel'),
-  scanLogin: (url) => ipcRenderer.invoke('page:scan-login', url),
+  scanLogin: (openUrl, targetUrl) => ipcRenderer.invoke('page:scan-login', { openUrl, targetUrl }),
   siteIcons: () => ipcRenderer.invoke('icons:manifest'),
   download: (job, proxy) => ipcRenderer.invoke('yt:download', job, proxy),
   cancel: (id) => ipcRenderer.invoke('yt:cancel', id),

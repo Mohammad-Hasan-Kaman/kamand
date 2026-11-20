@@ -18,6 +18,8 @@ const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const mainJs = read('main.js');
 const appJs = read('renderer/app.js');
+const preloadJs = read('preload.js');
+const indexHtml = read('renderer/index.html');
 
 test('v501 scan budget: one overall deadline, shared by every attempt', () => {
   assert.match(mainJs, /const overallDeadline = Date\.now\(\) \+ 120000;/,
@@ -77,8 +79,8 @@ test('v501 login watch: the login window closes itself once the sign-in lands', 
     'the watch polls every ~2 s');
   assert.match(mainJs, /const LOGIN_WATCH_PROBE_MS = 3000;/,
     'each password probe is raced at ~3 s');
-  assert.match(mainJs, /watchScanLogin\(win\);/,
-    'every fresh login window is watched');
+  assert.match(mainJs, /watchScanLogin\(win, targetUrl\);/,
+    'every fresh login window is watched, with the scanned address as its arrival target');
   const watch = mainJs.slice(mainJs.indexOf('function watchScanLogin'), mainJs.indexOf("ipcMain.handle('page:scan-login'"));
   assert.match(watch, /input\[type=\\\\"password\\\\"\]/,
     'the probe looks for a password field on the current page');
@@ -88,18 +90,80 @@ test('v501 login watch: the login window closes itself once the sign-in lands', 
     'a failed probe is ignored, never counted');
   assert.match(watch, /let sawPassword = false;/,
     'the watch starts out never having seen the login form');
-  assert.match(watch, /if \(probe\.hasPassword\) \{ sawPassword = true; streak = 0; return; \}/,
-    'a page carrying the form marks it seen and resets the streak');
+  assert.match(watch, /if \(probe\.hasPassword\) \{ sawPassword = true; state\.verdict = false; streak = 0; return; \}/,
+    'a page carrying the form marks it seen, clears any earlier verdict and resets the streak');
   assert.match(watch, /if \(!sawPassword\) return;/,
     'before the form was seen, no page can count as logged in - a transfer shell cannot close the window');
   assert.match(watch, /pagescan\.isTransferPage\.toString\(\)/,
     'the probe runs the transfer-page detector inside the login window');
-  assert.match(watch, /if \(probe\.transfer\) \{ streak = 0; return; \}/,
-    'a transfer page never counts toward the logged-in streak, even after the form was seen');
+  assert.match(watch, /isTransfer: !!probe\.transfer/,
+    'the transfer verdict reaches the pure rule, so a transfer page never counts toward the logged-in streak');
   assert.match(watch, /if \(streak >= 2\) \{\s*stop\(\);\s*try \{ win\.close\(\); \}/,
     'two consecutive logged-in probes close the window');
   assert.match(watch, /win\.on\('closed', stop\);/,
     'the watch stops when the window closes by any path');
+});
+
+test('v501 cross-host login: the IPC carries an open address and a target address', () => {
+  assert.match(preloadJs, /scanLogin: \(openUrl, targetUrl\) => ipcRenderer\.invoke\('page:scan-login', \{ openUrl, targetUrl \}\)/,
+    'the bridge sends both addresses as one payload object');
+  assert.match(mainJs, /payload && payload\.openUrl/,
+    'the handler reads the address to open out of the payload');
+  assert.match(mainJs, /payload && payload\.targetUrl/,
+    'the handler reads the scanned (target) address out of the payload');
+  assert.match(mainJs, /win\.loadURL\(openUrl\)/,
+    'the window opens the open address, not the scanned one');
+});
+
+test('v501 cross-host login: the watch tracks the form host and gates arrival on the target host', () => {
+  const watch = mainJs.slice(mainJs.indexOf('function watchScanLogin'), mainJs.indexOf("ipcMain.handle('page:scan-login'"));
+  assert.match(watch, /const state = \{ formHost: null, verdict: false \};/,
+    'the watch keeps the form host and its verdict in one state object');
+  assert.match(watch, /if \(probe\.hasPassword && !state\.formHost\) state\.formHost = currentHost;/,
+    'the first host a password form appears on is recorded as the form host');
+  assert.match(watch, /pagescan\.loginVerdict\(\{\s*currentHost, targetHost, formHost: state\.formHost,/,
+    'the streak verdict itself is the pure rule, fed the current, target and form hosts');
+  assert.match(watch, /' host=' \+ currentHost/,
+    'the poll trace names the host the window is currently on');
+  assert.match(watch, /' formHost=' \+ state\.formHost/,
+    'the poll trace names the host the form was seen on');
+  assert.match(watch, /return state;/,
+    'the handler receives the live watch state');
+});
+
+test('v501 cross-host login: the handler resolves the learned shape', () => {
+  assert.match(mainJs, /resolve\(\{ loggedIn, formHost: watch\.formHost \}\);/,
+    'a close resolves { loggedIn, formHost } from the watch state');
+  assert.match(mainJs, /const loggedIn = watch\.verdict \|\| !watch\.formHost;/,
+    'a counted sign-in - or no form ever seen - keeps the historical rescan answer');
+  assert.match(mainJs, /return \{ loggedIn: false, formHost: null \};/,
+    'focusing an already-open window resolves at once, with nothing learned and no rescan owed');
+});
+
+test('v501 cross-host login: the renderer files and reuses the learned sign-in host', () => {
+  assert.match(appJs, /K\.settingGet\('scanLoginHosts'\)/,
+    'the learned map is loaded from the settings store at boot');
+  assert.match(appJs, /K\.settingSet\('scanLoginHosts', scanLoginHosts\)/,
+    'a newly learned pairing is saved under the scanLoginHosts key');
+  assert.match(appJs, /res\.formHost !== scannedHost/,
+    'a pairing is only filed when the form host differs from the scanned host');
+  assert.match(appJs, /learned \? 'https:\/\/' \+ learned \+ '\/' : targetUrl/,
+    'with a learned host, the login button opens https://<formHost>/ directly');
+  assert.match(appJs, /if \(!res \|\| res\.loggedIn\) runScan\(\);/,
+    'the rescan runs on the reported sign-in, as it did on the old bare true');
+});
+
+test('v501 cross-host login: the other-site form rides the same window flow', () => {
+  assert.match(indexHtml, /id="scan-login-other-toggle" data-i18n="scanLoginOtherSite"/,
+    'the login offer carries the other-site toggle');
+  assert.match(indexHtml, /id="scan-login-other-input"/,
+    'the inline form has its address field');
+  assert.match(indexHtml, /id="scan-login-other-go" data-i18n="scanLoginOtherSiteGo"/,
+    'the inline form has its open button');
+  assert.match(appJs, /PSC\.normalizeSignInUrl\(qs\('#scan-login-other-input'\)\.value\)/,
+    'the typed address is normalized by the pure helper before anything opens');
+  assert.match(appJs, /await runScanLogin\(openUrl, targetUrl\);/,
+    'the other-site submit opens the typed address against the scanned target');
 });
 
 test('v501 scan-login diagnostics: the login window lifecycle is traced under the dev flag', () => {

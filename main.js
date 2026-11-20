@@ -1688,13 +1688,31 @@ const LOGIN_WATCH_PROBE_MS = 3000;
  * saying login was needed. Transfer pages stay excluded even
  * after the form was seen, in case a later navigation crosses
  * another shield.
+ *
+ * Cross-host sign-in (v5.0.1): some sites keep the account on a
+ * sibling site - the scanned page's own form rejects it, the
+ * sibling's form takes it and hands the user back. The watch
+ * therefore records formHost, the host the form was FIRST seen
+ * on, and pagescan.loginVerdict only counts a page once the
+ * window is back on the scanned (target) host: the sibling's
+ * signed-in dashboard must not close the window before the
+ * handoff lands the scanned site's session cookie. When the
+ * form sat on the target host itself, the gate is off and the
+ * historical rule above decides alone.
+ *
+ * Returns the live state the handler reports at close:
+ * { formHost, verdict } - verdict is "a probe counted the user
+ * signed in since the form was last on screen".
  */
-function watchScanLogin(win) {
+function watchScanLogin(win, targetUrl) {
   slog('watch: start');
   let streak = 0;
   let sawPassword = false;
   let stopped = false;
   let timer = null;
+  const state = { formHost: null, verdict: false };
+  let targetHost = '';
+  try { targetHost = new URL(String(targetUrl || '')).hostname; } catch (_) { /* no target: the arrival gate stays off */ }
   const stop = () => {
     slog('watch: stopped');
     stopped = true;
@@ -1712,28 +1730,47 @@ function watchScanLogin(win) {
     if (stopped || win.isDestroyed()) { stop(); return; }
     let path = '';
     let curUrl = '';
-    try { curUrl = win.webContents.getURL(); path = new URL(curUrl).pathname; } catch (_) { /* unparseable: not a verdict */ }
+    let currentHost = '';
+    try {
+      curUrl = win.webContents.getURL();
+      const parsed = new URL(curUrl);
+      path = parsed.pathname;
+      currentHost = parsed.hostname;
+    } catch (_) { /* unparseable: not a verdict */ }
     if (!path) { slog('watch poll: no path yet url=' + curUrl); streak = 0; return; }
     const probe = await raceTimeout(
       win.webContents.executeJavaScript(probeExpr, true),
       LOGIN_WATCH_PROBE_MS, null);
     if (stopped || win.isDestroyed()) return;
     slog('watch poll: path=' + path
+      + ' host=' + currentHost
+      + ' formHost=' + state.formHost
       + ' transfer=' + (probe && probe.transfer)
       + ' hasPassword=' + (probe && probe.hasPassword)
       + ' sawPassword=' + sawPassword
       + ' streak=' + streak
       + ' isLoading=' + win.webContents.isLoading());
     if (!probe || typeof probe !== 'object') return; /* probe failed: ignore this tick */
-    if (probe.hasPassword) { sawPassword = true; streak = 0; return; }
+    // The FIRST host a password form appears on is where the
+    // account lives; a later form (the scanned site's own,
+    // after a handoff that did not take) does not rewrite it.
+    if (probe.hasPassword && !state.formHost) state.formHost = currentHost;
+    if (probe.hasPassword) { sawPassword = true; state.verdict = false; streak = 0; return; }
     // No form on screen: until one has been seen, this page -
     // a transfer shell, a landing redirect - proves nothing,
     // and the window simply stays open for the user.
     if (!sawPassword) return;
-    if (/\/login|\/signin|\/auth\b/i.test(path)) { streak = 0; return; }
-    if (probe.transfer) { streak = 0; return; }
     if (win.webContents.isLoading()) { streak = 0; return; }
+    // The verdict itself - the login path, the transfer shell
+    // and the cross-host arrival gate - is the pure rule's.
+    if (!pagescan.loginVerdict({
+      currentHost, targetHost, formHost: state.formHost,
+      hasPassword: probe.hasPassword,
+      isLoginPath: /\/login|\/signin|\/auth\b/i.test(path),
+      isTransfer: !!probe.transfer,
+    })) { streak = 0; return; }
     streak += 1;
+    state.verdict = true;
     slog('watch poll: counted, streak=' + streak);
     if (streak >= 2) {
       stop();
@@ -1748,18 +1785,29 @@ function watchScanLogin(win) {
   }, LOGIN_WATCH_GRACE_MS);
   if (grace && typeof grace.unref === 'function') grace.unref();
   win.on('closed', stop);
+  return state;
 }
 
-ipcMain.handle('page:scan-login', async (_e, url) => {
-  slog('scan-login invoked url=' + url);
-  assertNotBlocked(url);
+ipcMain.handle('page:scan-login', async (_e, payload) => {
+  // The renderer sends { openUrl, targetUrl } (v5.0.1): the
+  // window OPENS openUrl - the scanned address, a learned
+  // sign-in host, or a host the user named as the place sign-in
+  // happens - while targetUrl stays the scanned address: its
+  // host drives the watcher's arrival gate and keys the
+  // renderer's learned-host map. A bare string payload remains
+  // the scanned address doing both jobs.
+  const openUrl = typeof payload === 'string' ? payload : (payload && payload.openUrl) || '';
+  const targetUrl = typeof payload === 'string' ? payload : (payload && payload.targetUrl) || openUrl;
+  slog('scan-login invoked url=' + openUrl + ' target=' + targetUrl);
+  assertNotBlocked(openUrl);
+  assertNotBlocked(targetUrl);
   if (scanLoginWin && !scanLoginWin.isDestroyed()) {
     slog('scan-login: existing window focused, no new window');
     scanLoginWin.focus();
-    return true;
+    return { loggedIn: false, formHost: null };
   }
   let host = 'Kemand';
-  try { host = new URL(url).host || host; } catch (_) { /* keep default */ }
+  try { host = new URL(openUrl).host || host; } catch (_) { /* keep default */ }
   scanLoginWin = new BrowserWindow({
     width: 1020,
     height: 780,
@@ -1780,20 +1828,29 @@ ipcMain.handle('page:scan-login', async (_e, url) => {
     win.on('close', () => slog('window close event'));
   }
   try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
-  // The promise resolves when the window closes: the renderer
-  // then rescans, with the session now logged in. The window
-  // closes by the user's hand or, once the sign-in is detected,
-  // by the watcher above - either way this path is the same.
+  const watch = watchScanLogin(win, targetUrl);
+  // The promise resolves when the window closes, reporting
+  // what the watcher learned: { loggedIn, formHost }. The
+  // renderer rescans when loggedIn is set - the same answer
+  // the bare `true` here used to give - and files a foreign
+  // formHost away so the next scan of this page opens the
+  // sign-in host directly. A form was seen but the sign-in
+  // never landed: loggedIn stays false and nothing rescans.
+  // No form was ever seen (an already-signed-in session, a
+  // page that never asked): the close keeps the historical
+  // rescan answer. The window closes by the user's hand or,
+  // once the sign-in is detected, by the watcher above -
+  // either way this path is the same.
   const closed = new Promise((resolve) => {
     win.on('closed', () => {
       slog('window closed');
       if (scanLoginWin === win) scanLoginWin = null;
-      slog('scan-login promise resolved');
-      resolve(true);
+      const loggedIn = watch.verdict || !watch.formHost;
+      slog('scan-login promise resolved loggedIn=' + loggedIn + ' formHost=' + watch.formHost);
+      resolve({ loggedIn, formHost: watch.formHost });
     });
   });
-  win.loadURL(url).catch(() => {});
-  watchScanLogin(win);
+  win.loadURL(openUrl).catch(() => {});
   return closed;
 });
 

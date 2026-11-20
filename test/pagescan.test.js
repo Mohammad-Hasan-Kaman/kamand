@@ -321,3 +321,47 @@ test('scanOutcome: no login signals keeps image lists (a normal gallery) (v5.0.1
   const empty = P.scanOutcome({ items: [], loginPath: false, hasPassword: false, htmlHasPassword: false, hasLoginLink: false });
   assert.deepEqual(empty, { items: [], needsLogin: false }, 'a plain empty page stays a plain empty result');
 });
+
+/* v5.0.1 cross-host sign-in: the account can live on a sibling
+ * site (the owner's academy: the course site's own form rejects
+ * the account, the LMS site's form takes it and hands the user
+ * back). The watch verdict and the typed-address normalization
+ * are pure rules, tested here; the window wiring is pinned in
+ * scan-wait.test.js. */
+test('loginVerdict: same-host sign-in keeps the historical rule', () => {
+  const base = { currentHost: 'site.example.com', targetHost: 'site.example.com', formHost: 'site.example.com', hasPassword: false, isLoginPath: false, isTransfer: false };
+  assert.equal(P.loginVerdict(base), true, 'a settled non-login page on the scanned host counts');
+  assert.equal(P.loginVerdict({ ...base, currentHost: 'elsewhere.example.com' }), true,
+    'with the form on the scanned host, the page the user wandered to still counts, as before');
+  assert.equal(P.loginVerdict({ ...base, hasPassword: true }), false, 'a form on screen is not a sign-in');
+  assert.equal(P.loginVerdict({ ...base, isLoginPath: true }), false, 'a login-shaped path never counts');
+  assert.equal(P.loginVerdict({ ...base, isTransfer: true }), false, 'a transfer shell never counts');
+  assert.equal(P.loginVerdict({ ...base, formHost: null }), false, 'a form never seen proves nothing');
+  assert.equal(P.loginVerdict({}), false, 'missing signals never count');
+});
+
+test('loginVerdict: cross-host sign-in counts only back on the scanned host', () => {
+  const onFormHost = { currentHost: 'lms.example.com', targetHost: 'training.example.com', formHost: 'lms.example.com', hasPassword: false, isLoginPath: false, isTransfer: false };
+  assert.equal(P.loginVerdict(onFormHost), false,
+    'the sign-in site\'s own signed-in pages do not count - the handoff has not landed yet');
+  assert.equal(P.loginVerdict({ ...onFormHost, currentHost: 'training.example.com' }), true,
+    'back on the scanned host after the form was seen elsewhere: the sign-in counts');
+  assert.equal(P.loginVerdict({ ...onFormHost, currentHost: 'third.example.com' }), false,
+    'an unrelated host is not arrival either');
+  assert.equal(P.loginVerdict({ ...onFormHost, currentHost: 'TRAINING.example.com' }), true,
+    'host comparison is case-insensitive');
+  assert.equal(P.loginVerdict({ ...onFormHost, targetHost: '' }), true,
+    'an unknown target host disables the gate - the same-host rule governs');
+});
+
+test('normalizeSignInUrl: bare hosts gain a scheme, full addresses pass through', () => {
+  assert.equal(P.normalizeSignInUrl('lms.example.com'), 'https://lms.example.com/');
+  assert.equal(P.normalizeSignInUrl('  lms.example.com/login  '), 'https://lms.example.com/login');
+  assert.equal(P.normalizeSignInUrl('https://lms.example.com/login/index.php'), 'https://lms.example.com/login/index.php');
+  assert.equal(P.normalizeSignInUrl('http://lms.example.com'), 'http://lms.example.com/');
+  assert.equal(P.normalizeSignInUrl(''), '');
+  assert.equal(P.normalizeSignInUrl('   '), '');
+  assert.equal(P.normalizeSignInUrl('not a url at all'), '');
+  assert.equal(P.normalizeSignInUrl('ftp://files.example.com'), '');
+  assert.equal(P.normalizeSignInUrl(null), '');
+});

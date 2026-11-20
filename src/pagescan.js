@@ -368,11 +368,72 @@ function scanOutcome(signals) {
   return { items, needsLogin: false };
 }
 
+/**
+ * Normalize what the user typed as "the site I sign in on"
+ * (v5.0.1) into a URL the login window can open: a bare host
+ * (lms.example.com) gains an https:// scheme, a full address
+ * is kept as typed, and anything that is not an http(s) URL
+ * at the end of it comes back as '' - the caller then simply
+ * does not open a window. Deliberately lenient about paths:
+ * a sign-in page address pasted whole is as welcome as a
+ * bare host name.
+ */
+function normalizeSignInUrl(raw) {
+  let v = String(raw || '').trim();
+  if (!v) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = 'https://' + v;
+  try {
+    const u = new URL(v);
+    if (!/^https?:$/.test(u.protocol)) return '';
+    return u.toString();
+  } catch (_) { return ''; }
+}
+
+/**
+ * One login-watch probe's verdict (v5.0.1): does this page, as
+ * the watch just found it, count as "signed in"? The watch in
+ * the main process collects the raw signals (a password field
+ * on screen, a login-shaped path, a transfer shell) and this
+ * pure rule decides - the same rule the watch has always run,
+ * plus the arrival gate a cross-host sign-in needs:
+ *
+ *   - a form on screen is not a sign-in, and a form never
+ *     seen proves nothing either (a transfer shell or a
+ *     landing redirect sits in front of the real form);
+ *   - a login-shaped path or a transfer page never counts;
+ *   - when the form lived on the SCANNED host itself
+ *     (formHost === targetHost), any other settled page
+ *     counts - the historical rule, unchanged;
+ *   - when the form lived on ANOTHER host (the account sits
+ *     on a sibling site and that site hands the user back),
+ *     a page only counts once the window is BACK on the
+ *     scanned host: the sibling site's own signed-in pages
+ *     would otherwise close the window before the handoff
+ *     lands and the scanned site sets its session cookie.
+ *
+ * Hosts compare as bare hostnames, case-insensitively; an
+ * unknown target host disables the gate (the same-host rule
+ * then governs, as before this rule existed).
+ */
+function loginVerdict(v) {
+  const s = v || {};
+  if (s.hasPassword) return false;
+  if (!s.formHost) return false;
+  if (s.isLoginPath) return false;
+  if (s.isTransfer) return false;
+  const currentHost = String(s.currentHost || '').toLowerCase();
+  const targetHost = String(s.targetHost || '').toLowerCase();
+  const formHost = String(s.formHost).toLowerCase();
+  if (targetHost && formHost !== targetHost && currentHost !== targetHost) return false;
+  return true;
+}
+
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, parsePageFiles, parseFollowLinks,
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, cleanAnchorText, isGenericAnchor, anchorNameFor,
+  normalizeSignInUrl, loginVerdict,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = pageScanApi;
 if (typeof window !== 'undefined') window.KamanPageScan = pageScanApi;

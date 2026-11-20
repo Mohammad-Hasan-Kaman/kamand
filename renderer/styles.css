@@ -593,9 +593,14 @@ fieldset.card legend {
 /* The detail page's secondary options toggle (v4.8). */
 .more-opts-toggle { margin-top: 12px; }
 /* The scan page's login offer (v4.8): one primary button under
- * the status line when the page answered with a login screen. */
+ * the status line when the page answered with a login screen.
+ * The secondary toggle (v5.0.1) opens a small inline form for
+ * the sites whose sign-in lives on a sibling site instead. */
 .scan-login-row { margin-top: 12px; }
 .scan-login-row[hidden] { display: none; }
+.scan-login-other { margin-top: 10px; display: flex; gap: 8px; }
+.scan-login-other[hidden] { display: none; }
+.scan-login-other .url-input { flex: 1; }
 .scan-cancel-row { margin-top: 10px; display: flex; align-items: center; gap: 12px; }
 .scan-cancel-row[hidden] { display: none; }
 .scan-elapsed { opacity: .72; font-size: 13px; }

@@ -142,6 +142,7 @@ function applyStrings() {
   qs('#search-input').placeholder = T.searchPlaceholder || '';
   qs('#lib-search').placeholder = T.librarySearchPlaceholder || '';
   const pfUrl = qs('#pf-url'); if (pfUrl) pfUrl.placeholder = T.pastePlaceholder || '';
+  const scanOther = qs('#scan-login-other-input'); if (scanOther) scanOther.placeholder = T.scanLoginOtherSitePh || '';
   const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
   const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   if (page === 'platform' && curPlatform) qs('#page-title').textContent = T[curPlatform.nameKey] || '';
@@ -2036,14 +2037,59 @@ qs('#home-scan-open').addEventListener('click', () => {
   openScan(/^https?:\/\//i.test(v) ? v : '');
 });
 qs('#scan-go').addEventListener('click', runScan);
+
+/* Learned sign-in hosts (v5.0.1): some pages cannot take a
+ * sign-in themselves - the account lives on a sibling site,
+ * whose form accepts it and hands the user back. When a login
+ * window reports its form lived on another host, the pairing
+ * is filed here ({ scanned host: sign-in host }, kept in the
+ * settings store) and the next scan's login button opens the
+ * sign-in host directly, no detour through the dead-end form. */
+let scanLoginHosts = {};
+function scanHostOf(url) {
+  try { return new URL(String(url || '')).hostname; } catch (_) { return ''; }
+}
+async function runScanLogin(openUrl, targetUrl) {
+  const btns = [qs('#scan-login-btn'), qs('#scan-login-other-go')];
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    const res = await K.scanLogin(openUrl, targetUrl);
+    // A form that lived on another host is worth filing away:
+    // it is a fact about the site, true whether or not this
+    // particular sign-in was seen through to the end.
+    if (res && res.formHost) {
+      const scannedHost = scanHostOf(targetUrl);
+      if (scannedHost && res.formHost !== scannedHost && scanLoginHosts[scannedHost] !== res.formHost) {
+        scanLoginHosts[scannedHost] = res.formHost;
+        try { await K.settingSet('scanLoginHosts', scanLoginHosts); } catch (_) { /* learned again next time */ }
+      }
+    }
+    if (!res || res.loggedIn) runScan();
+  } catch (_) { /* window gone */ }
+  btns.forEach((b) => { b.disabled = false; });
+}
 qs('#scan-login-btn').addEventListener('click', async () => {
-  const url = qs('#scan-url').value.trim();
-  const btn = qs('#scan-login-btn');
-  btn.disabled = true;
-  try { await K.scanLogin(url); } catch (_) { /* window gone */ }
-  btn.disabled = false;
-  runScan();
+  const targetUrl = qs('#scan-url').value.trim();
+  const learned = scanLoginHosts[scanHostOf(targetUrl)];
+  await runScanLogin(learned ? 'https://' + learned + '/' : targetUrl, targetUrl);
 });
+/* The manual route to the same window: sign-in happens on
+ * another site, the user names it, and the window opens there
+ * instead - the scanned address stays the target the watch
+ * waits to arrive back on. */
+qs('#scan-login-other-toggle').addEventListener('click', () => {
+  const box = qs('#scan-login-other');
+  box.hidden = !box.hidden;
+  if (!box.hidden) qs('#scan-login-other-input').focus();
+});
+async function submitScanLoginOther() {
+  const targetUrl = qs('#scan-url').value.trim();
+  const openUrl = PSC.normalizeSignInUrl(qs('#scan-login-other-input').value);
+  if (!openUrl) { qs('#scan-login-other-input').focus(); return; }
+  await runScanLogin(openUrl, targetUrl);
+}
+qs('#scan-login-other-go').addEventListener('click', submitScanLoginOther);
+qs('#scan-login-other-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitScanLoginOther(); });
 qs('#scan-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') runScan(); });
 
 /* Scan run state (v5.0): one scan at a time. While a scan runs,
@@ -2099,6 +2145,7 @@ async function runScan() {
   const mount = qs('#scan-results');
   mount.innerHTML = '';
   qs('#scan-login-row').hidden = true;
+  qs('#scan-login-other').hidden = true;
   if (!/^https?:\/\//i.test(url)) {
     status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
     return;
@@ -2476,6 +2523,8 @@ async function loadVersions() {
   cfg.theme = (await K.themeGet().catch(() => 'dark')) || 'dark';
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
+  const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
+  if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
   // v4.4: stored platformRoutes and the global subsMode / thumbMode /
   // defaultSubLang settings are no longer read. Routing is the app's
   // own decision (src/routes.js defaults) and subtitle/thumbnail
