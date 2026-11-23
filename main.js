@@ -1315,38 +1315,22 @@ async function scanSession(mode) {
  * per chunk. Throws on a non-OK response or a network failure.
  */
 async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
-  // Resume, never restart (v6.0.0): a large course file crossing
-  // the tunnel can stall or drop mid-body. The v4.10 loop retried
-  // ONCE and deleted the partial first, so a cut at 90% bought a
-  // fresh download from byte zero - and a second cut ended the
-  // job. Now the partial stays, each new attempt asks only for
-  // the missing tail (fetchWebFileOnce sends the Range), and the
-  // plan allows WEB_FILE_ATTEMPTS attempts with a growing pause
-  // (pagescan.webFileRetryDelayMs). The queue's own auto-retry
-  // resumes the same .part afterwards, too.
-  // The retries are for NETWORK failures only (v5.0): a permanent
-  // HTTP answer (404, 403, ...) would only be served again, and
-  // doubling the wait before the same failure helps no one.
-  // Transient statuses (408, 429, 5xx) keep their chances.
-  let lastErr = null;
-  for (let attempt = 0; attempt < pagescan.WEB_FILE_ATTEMPTS; attempt++) {
-    if (signal && signal.aborted) throw lastErr || new Error('aborted');
-    try {
-      return await fetchWebFileOnce(url, partPath, { signal, onProgress });
-    } catch (e) {
-      lastErr = e;
-      if (signal && signal.aborted) throw e;
-      const http = /^HTTP (\d{3})\b/.exec(String((e && e.message) || ''));
-      if (http) {
-        const status = Number(http[1]);
-        if (!(status === 408 || status === 429 || status >= 500)) throw e;
-      }
-      if (attempt + 1 < pagescan.WEB_FILE_ATTEMPTS) {
-        await new Promise((r) => setTimeout(r, pagescan.webFileRetryDelayMs(attempt + 1)));
-      }
-    }
-  }
-  throw lastErr || new Error('download failed');
+  // Resume, never restart, never give up on a cut (v6.0.0, the
+  // owner's 2 GB rule): the v4.10 loop retried ONCE and deleted
+  // the partial first, so a cut at 90% bought a fresh download
+  // from byte zero - and a second cut ended the job. The loop
+  // is pagescan.runResumable now: the partial stays, each new
+  // attempt asks only for the missing tail (fetchWebFileOnce
+  // sends the Range), network-class failures and transient
+  // statuses (408/429/5xx) resume with a growing pause and NO
+  // attempt cap, permanent answers (404/410/401, the built-in
+  // filter) fail at once, and the user's cancel - this signal -
+  // is the only other stop. If the job still ends, the queue's
+  // own uncapped retry resumes the same .part, and the record
+  // now survives an app restart as well (persistQueue).
+  return pagescan.runResumable(
+    () => fetchWebFileOnce(url, partPath, { signal, onProgress }),
+    { signal });
 }
 
 async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {

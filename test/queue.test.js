@@ -104,3 +104,30 @@ test('retryPlan: zero cap and user-cancelled jobs never retry', () => {
   assert.equal(Q.retryPlan(null, 3).retry, false);
   assert.equal(Q.retryPlan(job('x'), undefined).retry, false);
 });
+
+test('isRetryableFailure: network cuts resume, hard failures stop (v6.0.0)', () => {
+  for (const m of ['socket hang up', 'read ECONNRESET', 'network timeout',
+    'HTTP 500', 'HTTP 503', 'HTTP 429', 'Unable to download API page',
+    'fragment 12 failed', 'download stalled']) {
+    assert.equal(Q.isRetryableFailure(m), true, m);
+  }
+  for (const m of ['HTTP 404', 'HTTP 410', 'HTTP 401',
+    'ERROR: Video unavailable', 'ERROR: Private video',
+    'This video has been removed', "Sign in to confirm you're not a bot",
+    'blocked by the built-in filter', 'Unsupported URL']) {
+    assert.equal(Q.isRetryableFailure(m), false, m);
+  }
+});
+
+test('retryPlanFor: a retryable failure re-queues without any cap (v6.0.0)', () => {
+  assert.deepEqual(Q.retryPlanFor(job('x'), true), { retry: true, attempt: 1, delayMs: 15000 });
+  assert.deepEqual(Q.retryPlanFor(job('x', { retryCount: 7 }), true), { retry: true, attempt: 8, delayMs: 120000 });
+  assert.equal(Q.retryPlanFor(job('x', { retryCount: 500 }), true).retry, true,
+    'attempt 501 still retries - only the user or success stops it');
+  assert.equal(Q.retryPlanFor(job('x', { retryCount: 500 }), true).delayMs, 120000,
+    'the pause caps at two minutes');
+  assert.equal(Q.retryPlanFor(job('x'), false).retry, false, 'a hard failure never retries');
+  assert.equal(Q.retryPlanFor(job('x', { userCanceled: true }), true).retry, false,
+    'a user-cancelled job never retries');
+  assert.equal(Q.retryPlanFor(null, true).retry, false);
+});

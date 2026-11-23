@@ -524,21 +524,71 @@ function isTransferPage(html) {
 }
 
 /**
- * The web-file download retry plan (v6.0.0): a session download
- * that loses its connection mid-file must resume, not restart
- * and not die. The main process's fetch loop runs up to
- * WEB_FILE_ATTEMPTS attempts with a growing pause between
- * them, and every attempt after the first asks the server for
- * only the missing tail (a Range request from the bytes the
- * .part already holds). Permanent HTTP answers (404, 403, ...)
- * are not retried - the caller checks the status class first,
- * as it always has.
+ * The web-file download retry plan (v6.0.0, the owner's 2 GB
+ * rule): a session download that loses its connection mid-file
+ * must resume, not restart and not die - and it must keep
+ * resuming, because a very large file on a flaky connection
+ * can be cut many times before it lands. There is therefore
+ * NO attempt cap for network-class failures: runResumable
+ * below loops with a growing pause (capped at 30 s) until the
+ * attempt succeeds, the failure proves permanent
+ * (webFileShouldRetry says no), or the user cancels (the
+ * caller's signal aborts). Every attempt after the first asks
+ * the server for only the missing tail - a Range request from
+ * the bytes the .part already holds.
  */
-const WEB_FILE_ATTEMPTS = 4;
 function webFileRetryDelayMs(retry) {
-  const table = [1500, 4000, 9000];
+  const table = [1500, 4000, 9000, 20000];
   const d = table[Math.max(0, (retry || 1) - 1)];
-  return d === undefined ? 9000 : d;
+  return d === undefined ? 30000 : d;
+}
+
+/**
+ * Is this web-file failure worth another resume? Permanent
+ * HTTP answers (404/410 gone, 401 refused) and the built-in
+ * filter end the download at once; transient statuses
+ * (408/429/5xx) and every network-class failure (a cut, a
+ * stall, a refused range) resume.
+ */
+function webFileShouldRetry(err) {
+  const msg = String((err && err.message) || err || '');
+  if (/blocked by the built-in filter/i.test(msg)) return false;
+  const http = /^HTTP (\d{3})\b/.exec(msg);
+  if (http) {
+    const status = Number(http[1]);
+    return status === 408 || status === 429 || status >= 500;
+  }
+  return true;
+}
+
+/**
+ * Run an attempt until it lands (v6.0.0): the resumable loop
+ * behind the session download, extracted so the repeated-cut
+ * behaviour is unit-testable with a simulated source. The
+ * attempt function owns the resume mechanics (it reads the
+ * .part size and asks for the tail); this loop owns the
+ * policy: retry the retryable, stop for the permanent, stop
+ * for the user's cancel, pause with the plan's backoff
+ * between attempts. `sleep` is injectable for tests.
+ */
+async function runResumable(attemptFn, opts = {}) {
+  const shouldRetry = opts.shouldRetry || webFileShouldRetry;
+  const delayFor = opts.delayFor || webFileRetryDelayMs;
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const signal = opts.signal || null;
+  let attempt = 0;
+  for (;;) {
+    if (signal && signal.aborted) throw new Error('aborted');
+    try {
+      return await attemptFn(attempt);
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+      if (!shouldRetry(e)) throw e;
+      attempt++;
+      if (opts.onRetry) opts.onRetry(attempt, e);
+      await sleep(delayFor(attempt));
+    }
+  }
 }
 
 /**
@@ -925,7 +975,7 @@ function shouldAutoSubmit(v) {
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
-  mergeFollowItems, WEB_FILE_ATTEMPTS, webFileRetryDelayMs, webFileResumeAction,
+  mergeFollowItems, webFileRetryDelayMs, webFileShouldRetry, runResumable, webFileResumeAction,
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,

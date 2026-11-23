@@ -87,14 +87,20 @@ connection, or the app's own separate connection.
   of the owner's folder (22 files: 8 known types, 14 lab
   types) is a regression test.
 - **A dropped connection restarted course downloads from
-  zero.** The web-session download (the path signed-in course
-  files take) retried once and deleted the partial first. It
-  now keeps the partial, asks for only the missing tail on
-  each retry, and runs up to four attempts with growing
-  pauses; the download engines' own retries were raised to
-  match (yt-dlp retries 5, fragment retries 10, curl retries
-  5, aria2 8 tries), and every path already resumed its
-  partial - now they all get the chances to prove it.
+  zero - and a second drop killed them.** The web-session
+  download (the path signed-in course files take) retried once
+  and deleted the partial first. Now every download path keeps
+  its partial and resumes from the exact byte it stopped at,
+  and a network cut is retried without an attempt cap - with
+  a growing pause - until the file lands or the user cancels:
+  a 2 GB file cut five times finishes; a file that is gone
+  (404/410) or a refused sign-in still fails at once, with its
+  message. The engines' own retries were raised to match
+  (yt-dlp retries 5, fragment retries 10, curl retries 5,
+  aria2 8 tries), the queue re-queues network-failed jobs the
+  same uncapped way, and an interrupted download's record now
+  survives closing the app: reopen it and the job is back in
+  the queue, resuming the partial on disk.
 - **Downloads run at the link's full speed more often.**
   Measured-direct sites skip the tunnel entirely (above);
   HLS/DASH downloads fetch 16 fragments at once (was 12);

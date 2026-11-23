@@ -185,8 +185,15 @@ test('v50 hints: bot-check and login hints point at the in-app login, in every l
 test('v50 downloads: the session fetch has an overall progress deadline (source pins)', () => {
   assert.match(mainJs, /floorWindowBytes < 8192/, 'a rolling byte-rate floor aborts a trickle');
   assert.match(mainJs, /setTimeout\(onAbort, 6 \* 3600 \* 1000\)/, 'a hard overall cap backs it up');
-  assert.match(mainJs, /status === 408 \|\| status === 429 \|\| status >= 500/,
+  // v6.0.0: the status classification moved into the pure
+  // pagescan.webFileShouldRetry (unit-tested there); the rule
+  // is unchanged - only transient HTTP statuses earn the
+  // session retry; permanent ones fail at once.
+  const pagescanJs = read('src/pagescan.js');
+  assert.match(pagescanJs, /status === 408 \|\| status === 429 \|\| status >= 500/,
     'only transient HTTP statuses earn the session retry; permanent ones fail at once');
+  assert.match(mainJs, /pagescan\.runResumable\(/,
+    'the session download runs the resumable loop');
 });
 
 test('v50 downloads: a failed rename maps to a plain-language hint (source pins)', () => {

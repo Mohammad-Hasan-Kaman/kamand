@@ -122,6 +122,40 @@ function retryPlan(job, maxRetries) {
   return { retry: true, attempt, delayMs: 10000 * attempt };
 }
 
+/**
+ * Which failures are worth resuming (v6.0.0, the owner's 2 GB
+ * rule): a download cut by the network - a dropped connection,
+ * a timeout, a transient server answer - must keep resuming
+ * until it finishes or the user cancels; a file that is GONE
+ * or a sign-in the server refused must fail at once instead of
+ * hammering. The hard list is deliberately short and certain:
+ * HTTP 401/404/410, removed/private/unavailable content, a
+ * bot-wall sign-in demand, the built-in filter, an unsupported
+ * address. Everything else - the long tail of socket errors,
+ * stalls, 408/429/5xx and fragment failures - is retryable.
+ */
+const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url/i;
+function isRetryableFailure(message) {
+  return !HARD_FAILURE.test(String(message || ''));
+}
+
+/**
+ * The v6.0.0 retry plan: for a retryable failure there is NO
+ * attempt cap - the plan keeps re-queueing with a growing
+ * pause (15 s x attempt, capped at 2 minutes) until the job
+ * completes or the user cancels it. A hard failure, and a job
+ * the user cancelled, never retry. retryPlan above stays for
+ * its original bounded callers/tests.
+ */
+function retryPlanFor(job, retryable) {
+  const used = job && Number.isFinite(job.retryCount) ? job.retryCount : 0;
+  if (!job || job.userCanceled || !retryable) {
+    return { retry: false, attempt: used, delayMs: 0 };
+  }
+  const attempt = used + 1;
+  return { retry: true, attempt, delayMs: Math.min(15000 * attempt, 120000) };
+}
+
 // NOTE: this file is loaded as a classic <script> in the renderer,
 // where top-level const/let share ONE global lexical scope across all
 // scripts. providers.js already declares `const api` there - naming
@@ -129,6 +163,6 @@ function retryPlan(job, maxRetries) {
 // has already been declared", window.KamanQueue stayed undefined, and
 // every pump() in the renderer died on Q.takeNext: jobs queued forever
 // and never downloaded (the v3.0.0 queue bug). Keep this name unique.
-const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan };
+const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor };
 if (typeof module !== 'undefined' && module.exports) module.exports = queueApi;
 if (typeof window !== 'undefined') window.KamanQueue = queueApi;

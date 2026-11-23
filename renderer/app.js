@@ -77,10 +77,12 @@ const cfg = {
   // Download management is CORE policy since v4.6 (owner's order:
   // no IDM-style settings in Settings): three downloads at a time,
   // no speed limit (full speed - aria2 multi-connection on the
-  // direct route, concurrent fragments on the tunnel route) and
-  // two automatic retries for a failed job. Stored values from
-  // older versions are no longer read.
-  concurrency: 3, rateLimitKb: 0, retryFailed: 2,
+  // direct route, concurrent fragments on the tunnel route). A
+  // failed job's retries are policy, not a setting (v6.0.0):
+  // network-class failures re-queue without a cap until the job
+  // finishes or the user cancels (queue.retryPlanFor); hard
+  // failures end at once. The old retryFailed count is gone.
+  concurrency: 3, rateLimitKb: 0,
   // The v4.2 personalization keys (accent, density, startPage,
   // thumbSize, homeShowPlatforms, homeShowSites) were removed in
   // v4.5 at the owner's order; values already stored under them are
@@ -250,9 +252,21 @@ let insertSeq = 0;
 const history = [];
 
 async function persistQueue() {
+  // v6.0.0: a job that is DOWNLOADING when the app closes is
+  // persisted too, as 'queued' - before, only queued/paused
+  // jobs were saved, so an interrupted download lost its record
+  // at relaunch and could not be continued even though its
+  // .part still sat on disk. On restore the boot pump restarts
+  // it and every engine resumes the partial. Failed jobs are
+  // saved as failed: their record (and the retry button on
+  // their row) survives the restart the same way.
   const snap = [...jobs.values()]
-    .filter((j) => ['queued', 'paused'].includes(j.status))
-    .map((j) => ({ ...j, status: j.status === 'queued' ? 'queued' : 'paused', pct: 0, speedKb: 0, eta: '' }));
+    .filter((j) => ['queued', 'paused', 'downloading', 'merging', 'failed'].includes(j.status))
+    .map((j) => ({
+      ...j,
+      status: (j.status === 'downloading' || j.status === 'merging') ? 'queued' : j.status,
+      pct: 0, speedKb: 0, eta: '',
+    }));
   try { await K.settingSet('queueV3', snap); } catch (_) { /* non-fatal */ }
 }
 async function persistHistory() {
@@ -550,12 +564,16 @@ K.onYtEvent((e) => {
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
-    // Auto-retry (IDM parity, v4.1): a failed job re-queues itself
-    // up to the user's retry count, after a growing pause. The row
-    // shows the attempt number while it waits and runs. A job the
-    // user cancelled never reaches here as 'downloading', and
-    // retryPlan refuses cancelled jobs outright.
-    const plan = Q.retryPlan(j, cfg.retryFailed);
+    // Auto-retry (v6.0.0, the owner's 2 GB rule): a job cut by
+    // the network re-queues itself WITHOUT an attempt cap, after
+    // a growing pause - it keeps resuming its partial until it
+    // finishes or the user cancels. A hard failure (the file is
+    // gone, a sign-in was refused) ends at once with its
+    // message. The row shows the attempt number while it waits
+    // and runs. A job the user cancelled never reaches here as
+    // 'downloading', and retryPlanFor refuses cancelled jobs
+    // outright.
+    const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message));
     if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
       j.retryCount = plan.attempt;
       j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = '';

@@ -106,11 +106,77 @@ test('conn mode: labels exist in all 7 languages, without jargon', () => {
 
 /* ---------- item 2: cut resilience ---------- */
 
-test('resume: the web-file plan - 4 attempts, growing pauses', () => {
-  assert.equal(PS.WEB_FILE_ATTEMPTS, 4);
+test('resume: the web-file plan - growing pauses, capped, no attempt cap', () => {
   assert.equal(PS.webFileRetryDelayMs(1), 1500);
   assert.equal(PS.webFileRetryDelayMs(2), 4000);
   assert.equal(PS.webFileRetryDelayMs(3), 9000);
+  assert.equal(PS.webFileRetryDelayMs(4), 20000);
+  assert.equal(PS.webFileRetryDelayMs(5), 30000);
+  assert.equal(PS.webFileRetryDelayMs(50), 30000);
+});
+
+test('resume: failure classes - cuts and transient answers resume, permanent ones stop', () => {
+  assert.equal(PS.webFileShouldRetry(new Error('socket hang up')), true);
+  assert.equal(PS.webFileShouldRetry(new Error('download stalled: under 8 KB in a minute')), true);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 500')), true);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 429')), true);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 408')), true);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 404')), false);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 410')), false);
+  assert.equal(PS.webFileShouldRetry(new Error('HTTP 401')), false);
+  assert.equal(PS.webFileShouldRetry(new Error('blocked by the built-in filter')), false);
+});
+
+test('resume: a download cut five times still completes, byte-exact, never re-serving a byte', async () => {
+  // The owner's scenario, simulated: a large file whose
+  // connection is cut again and again. The attempt function
+  // resumes from the partial's exact size - the same contract
+  // fetchWebFileOnce's Range request implements - and the loop
+  // must keep it going until the file lands whole.
+  const SIZE = 100000;
+  const source = Buffer.alloc(SIZE);
+  for (let i = 0; i < SIZE; i++) source[i] = (i * 31 + 7) % 251;
+  let part = Buffer.alloc(0);
+  const cuts = [30000, 25000, 20000, 15000, 9999];
+  const served = [];
+  let call = 0;
+  const attemptFn = async () => {
+    const from = part.length;
+    const want = call < cuts.length ? cuts[call] : SIZE - from;
+    call++;
+    const n = Math.min(want, SIZE - from);
+    served.push([from, from + n]);
+    part = Buffer.concat([part, source.subarray(from, from + n)]);
+    if (part.length < SIZE) throw new Error('socket hang up');
+    return { size: part.length };
+  };
+  const delays = [];
+  const out = await PS.runResumable(attemptFn, { sleep: async (ms) => { delays.push(ms); } });
+  assert.equal(out.size, SIZE);
+  assert.ok(part.equals(source), 'the landed file is byte-exact');
+  assert.equal(call, 6, 'five cuts, six attempts');
+  let expect = 0;
+  for (const [a, b] of served) {
+    assert.equal(a, expect, 'every attempt resumes exactly where the last one stopped');
+    expect = b;
+  }
+  assert.equal(expect, SIZE);
+  assert.deepEqual(delays, [1500, 4000, 9000, 20000, 30000], 'backoff grows, then caps');
+});
+
+test('resume: a permanent failure stops the loop at once; a cancel stops it too', async () => {
+  let calls = 0;
+  await assert.rejects(
+    PS.runResumable(async () => { calls++; throw new Error('HTTP 404'); }, { sleep: async () => {} }),
+    /HTTP 404/);
+  assert.equal(calls, 1);
+  const ctl = new AbortController();
+  let calls2 = 0;
+  await assert.rejects(
+    PS.runResumable(async () => { calls2++; ctl.abort(); throw new Error('socket hang up'); },
+      { signal: ctl.signal, sleep: async () => {} }),
+    /socket hang up/);
+  assert.equal(calls2, 1, 'after the user cancels, no further attempt runs');
 });
 
 test('resume: what a resume answer means', () => {
@@ -128,10 +194,22 @@ test('resume: the session download keeps the partial and asks for the tail', () 
   const end = mainSrc.indexOf('async function fetchWebFileOnce');
   const loop = mainSrc.slice(start, end);
   assert.ok(!loop.includes('rmSync'), 'the retry loop must not delete the .part anymore');
-  assert.ok(loop.includes('WEB_FILE_ATTEMPTS'), 'the loop runs the shared attempt plan');
+  assert.ok(loop.includes('runResumable'), 'the download runs the uncapped resumable loop');
   const once = mainSrc.slice(end, mainSrc.indexOf('function webCookiesText'));
   assert.ok(once.includes('Range:'), 'a resume must send a Range header');
   assert.ok(once.includes("flags: append ? 'a' : 'w'"), 'a 206 answer must append, not truncate');
+});
+
+test('resume: an interrupted download survives an app restart', () => {
+  // The record: persistQueue must carry downloading jobs across
+  // the restart (as queued, so the boot pump restarts them and
+  // the engines resume their .part files).
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  const start = app.indexOf('async function persistQueue');
+  const body = app.slice(start, app.indexOf('async function persistHistory'));
+  assert.ok(body.includes("'downloading'"), 'downloading jobs are persisted');
+  assert.ok(body.includes("'failed'"), 'failed jobs keep their record too');
+  assert.ok(body.includes("? 'queued' : j.status"), 'an interrupted job restores as queued');
 });
 
 function downloadArgs() {
