@@ -179,14 +179,14 @@ test('download args: proxy route -> native + concurrent fragments, never aria2c'
   const args = withAria._downloadArgs(JOB, 'socks5h://127.0.0.1:1819', false, null);
   assert.ok(!args.includes('--external-downloader'));
   const i = args.indexOf('--concurrent-fragments');
-  assert.ok(i > 0 && args[i + 1] === '12');
+  assert.ok(i > 0 && args[i + 1] === '16'); // v6.0.0: raised from 12
   assert.ok(args.includes('--proxy'));
 });
 
 test('download args: direct native fallback (aria2c missing) -> concurrent fragments', () => {
   const args = plain._downloadArgs(JOB, '', false, null);
   assert.ok(!args.includes('--external-downloader'));
-  assert.equal(args[args.indexOf('--concurrent-fragments') + 1], '12');
+  assert.equal(args[args.indexOf('--concurrent-fragments') + 1], '16'); // v6.0.0: raised from 12
   // unchanged format selection and thumbnail behaviour
   assert.ok(args.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
   assert.ok(args.includes('--write-thumbnail'));

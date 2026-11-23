@@ -135,7 +135,7 @@ async function tryTunnelAgain() {
   // only when the network actually needs the tunnel but it is down
   if (tunnel.isActive && !tunnel.usingTunnel) {
     const mode = state.get('tunnelMode', 'auto');
-    const needed = mode === 'forced'
+    const needed = mode === 'tunnel'
       || (tunnel.lastCountry && ['IR'].includes(tunnel.lastCountry));
     if (needed) {
       retryBusy = true;
@@ -436,6 +436,17 @@ ipcMain.handle('net:systemProxy', async (_e, url) => {
 function withProxy(proxy) {
   if (proxy === 'direct') return '';
   if (proxy) return proxy;
+  // Unpinned call: the connection mode decides (v6.0.0). 'direct'
+  // never touches the tunnel. 'tunnel' with its route down must
+  // NOT quietly become a direct call on the user's connection -
+  // the one unpinned caller is the download spawn, and failing
+  // here lets the queue's auto-retry pick the job up again once
+  // the app's own connection is back.
+  const mode = state.get('tunnelMode', 'auto');
+  if (mode === 'direct') return '';
+  if (mode === 'tunnel' && !(tunnel && tunnel.usingTunnel)) {
+    throw new Error('tunnel-unavailable');
+  }
   return (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
 }
 /**
@@ -471,7 +482,15 @@ async function settleRoute(proxy) {
   }
 }
 function routeOrder() {
+  // The connection mode bounds the fallback (v6.0.0): 'direct'
+  // (my own connection) never touches the tunnel; 'tunnel'
+  // (the app's own separate connection) never falls back to
+  // the user's connection - when its route is down the call
+  // fails honestly instead of leaking onto the wrong network.
+  const mode = state.get('tunnelMode', 'auto');
   const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
+  if (mode === 'direct') return [''];
+  if (mode === 'tunnel') return t ? [t] : [];
   return t ? [t, ''] : [''];
 }
 async function withRouteFallback(fn, opts) {
@@ -1296,16 +1315,21 @@ async function scanSession(mode) {
  * per chunk. Throws on a non-OK response or a network failure.
  */
 async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
-  // One retry from scratch (v4.10): a large course file crossing
-  // the tunnel can stall or drop mid-body, and a single fetch made
-  // that the end of the job. A stall watchdog (30 s without a
-  // chunk) turns a silent hang into a retryable failure.
-  // The retry is for NETWORK failures only (v5.0): a permanent
+  // Resume, never restart (v6.0.0): a large course file crossing
+  // the tunnel can stall or drop mid-body. The v4.10 loop retried
+  // ONCE and deleted the partial first, so a cut at 90% bought a
+  // fresh download from byte zero - and a second cut ended the
+  // job. Now the partial stays, each new attempt asks only for
+  // the missing tail (fetchWebFileOnce sends the Range), and the
+  // plan allows WEB_FILE_ATTEMPTS attempts with a growing pause
+  // (pagescan.webFileRetryDelayMs). The queue's own auto-retry
+  // resumes the same .part afterwards, too.
+  // The retries are for NETWORK failures only (v5.0): a permanent
   // HTTP answer (404, 403, ...) would only be served again, and
   // doubling the wait before the same failure helps no one.
-  // Transient statuses (408, 429, 5xx) keep their second chance.
+  // Transient statuses (408, 429, 5xx) keep their chances.
   let lastErr = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < pagescan.WEB_FILE_ATTEMPTS; attempt++) {
     if (signal && signal.aborted) throw lastErr || new Error('aborted');
     try {
       return await fetchWebFileOnce(url, partPath, { signal, onProgress });
@@ -1317,7 +1341,9 @@ async function fetchScanFile(url, partPath, { signal, onProgress } = {}) {
         const status = Number(http[1]);
         if (!(status === 408 || status === 429 || status >= 500)) throw e;
       }
-      try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
+      if (attempt + 1 < pagescan.WEB_FILE_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, pagescan.webFileRetryDelayMs(attempt + 1)));
+      }
     }
   }
   throw lastErr || new Error('download failed');
@@ -1347,16 +1373,38 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
   let floorWindowAt = Date.now();
   let floorWindowBytes = 0;
   try {
-    const res = await ses.fetch(url, { headers: SCAN_UA, signal: ctl.signal });
+    // Resume from the partial when one is on disk (v6.0.0): ask
+    // for the missing tail only. What the answer means is
+    // pagescan.webFileResumeAction's call: 206 appends, a plain
+    // 200 (range ignored) restarts the part, and a 416 whose
+    // total equals the part size means the part already IS the
+    // whole file.
+    let partSize = 0;
+    try { partSize = fs.statSync(partPath).size; } catch (_) { partSize = 0; }
+    const headers = partSize > 0
+      ? Object.assign({}, SCAN_UA, { Range: `bytes=${partSize}-` })
+      : SCAN_UA;
+    const res = await ses.fetch(url, { headers, signal: ctl.signal });
+    const crm = /\/(\d+)\s*$/.exec(String(res.headers.get('content-range') || ''));
+    const rangeTotal = crm ? Number(crm[1]) : 0;
+    if (res.status === 416) {
+      if (pagescan.webFileResumeAction(partSize, 416, rangeTotal) === 'done') {
+        return { size: partSize };
+      }
+      try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
+      throw new Error('range refused');
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!res.body) throw new Error('empty response');
+    const append = pagescan.webFileResumeAction(partSize, res.status, rangeTotal) === 'append';
     // The session fetch follows redirects silently - the host it
     // LANDED on is checked before a single byte is written
     // (v5.0.4, team review): an allowed address that redirects
     // to a blocked host must not download blocked content.
     if (providers.isBlocked(res.url || url)) throw new Error('blocked by the built-in filter');
-    const total = Number(res.headers.get('content-length')) || 0;
-    const out = fs.createWriteStream(partPath);
+    const bodyLen = Number(res.headers.get('content-length')) || 0;
+    const total = append ? (rangeTotal || partSize + bodyLen) : bodyLen;
+    const out = fs.createWriteStream(partPath, { flags: append ? 'a' : 'w' });
     // Write errors are captured from the START (v5.0.4, team
     // review): the old loop awaited 'drain' with no 'error'
     // listener attached, so a mid-download disk-full escaped
@@ -1369,11 +1417,12 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     outFailed.catch(() => { /* raced in the loop; never unhandled */ });
     out.on('error', (e) => { if (!outErr) { outErr = e; outErrReject(e); } });
     const reader = res.body.getReader();
-    let received = 0;
+    let received = append ? partSize : 0;
     // The rate floor judges the BODY, not the wait for headers:
-    // its window opens when the body starts flowing.
+    // its window opens when the body starts flowing - and on a
+    // resumed download it judges only the NEW bytes.
     floorWindowAt = Date.now();
-    floorWindowBytes = 0;
+    floorWindowBytes = received;
     armWatchdog();
     try {
       for (;;) {
@@ -1661,8 +1710,6 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   if (providers.isBlocked(finalUrl)) throw new Error('blocked-by-user-list');
   if (!html) throw new Error('page-scan-failed');
   const parsed = pagescan.parsePageFiles(html, finalUrl);
-  const items = parsed.items.slice();
-  const seen = new Set(items.map((i) => i.url));
   // Follow activity links one level: the activity page names the
   // file, or itself redirects to it (the fetch follows redirects,
   // so res.url is the real file address then). The loop stops
@@ -1677,9 +1724,15 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   // menu) would drag the whole course into one leaf's scan -
   // so a leaf landing skips the follow and keeps only its own
   // items (v5.0.1, pagescan.isLeafActivityPage).
+  // v6.0.0: the follow list is no longer sliced to 8 here - that
+  // slice, under parseFollowLinks' own cap of 12, was the whole
+  // result on a full section: 22 downloadable files, 8 shown.
+  // The merge itself lives in pagescan.mergeFollowItems so the
+  // composition is unit-tested; this loop only fetches.
   const followLinks = pagescan.isLeafActivityPage(finalUrl)
     ? []
-    : pagescan.parseFollowLinks(html, finalUrl).slice(0, 8);
+    : pagescan.parseFollowLinks(html, finalUrl);
+  const followResults = [];
   for (const link of followLinks) {
     if (left() <= 2000) break;
     throwIfScanAborted(ctl);
@@ -1691,19 +1744,13 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
       if (providers.isBlocked(furl)) continue; // redirect to a blocked host (v5.0.4)
       if (/text\/html|xhtml/i.test(ct)) {
         const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
-        for (const it of pagescan.parsePageFiles(fh, furl).items) {
-          if (!seen.has(it.url)) {
-            seen.add(it.url);
-            it.name = pagescan.anchorNameFor(it.url, it.name, link.text);
-            items.push(it);
-          }
-        }
-      } else if (!seen.has(furl)) {
-        seen.add(furl);
-        items.push({ url: furl, name: pagescan.anchorNameFor(furl, pagescan.scanNameOf(furl), link.text), kind: pagescan.scanKindOf(furl) || 'file', ext: pagescan.scanExtOf(furl) });
+        followResults.push({ finalUrl: furl, isHtml: true, html: fh, linkText: link.text });
+      } else {
+        followResults.push({ finalUrl: furl, isHtml: false, html: '', linkText: link.text });
       }
     } catch (_) { /* one dead activity must not sink the scan */ }
   }
+  const items = pagescan.mergeFollowItems(parsed.items, followResults);
   let loginPath = false;
   try { loginPath = /\/login|\/signin|\/auth\b/i.test(new URL(finalUrl).pathname); } catch (_) { /* keep false */ }
   // A page that merely LINKS to its login page counts too (v5.0):
@@ -1761,9 +1808,17 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
     }
     // Route modes for this scan (routes.js semantics): 'direct'
     // pins the direct route, an explicit proxy pins it, auto ('')
-    // tries the tunnel first and direct second.
+    // tries the tunnel first and direct second. The connection
+    // mode wins over the per-link route (v6.0.0): 'direct' scans
+    // only on the user's own connection, 'tunnel' only on the
+    // app's separate one - the scan, the sign-in window and the
+    // session downloads all share this session, so this one
+    // list routes every one of them.
+    const connMode = state.get('tunnelMode', 'auto');
     let modes;
-    if (proxy === 'direct') modes = ['direct'];
+    if (connMode === 'direct') modes = ['direct'];
+    else if (connMode === 'tunnel') modes = ['tunnel'];
+    else if (proxy === 'direct') modes = ['direct'];
     else if (proxy) modes = [String(proxy)];
     else modes = (tunnel && tunnel.usingTunnel) ? ['tunnel', 'direct'] : ['direct'];
     let lastErr = null;
@@ -1771,6 +1826,13 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
     let lastResultMode = '';
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i];
+      // In the app's-own-connection mode a scan must never fall
+      // back to the user's connection: scanSession('tunnel')
+      // with the tunnel down would silently ride direct.
+      if (mode === 'tunnel' && connMode === 'tunnel' && !(tunnel && tunnel.usingTunnel)) {
+        lastErr = new Error('tunnel-unavailable');
+        break;
+      }
       // The shared budget is spent (v5.0.1): do not start
       // another attempt - the best answer already produced
       // stands, instead of a fresh attempt born with no time.

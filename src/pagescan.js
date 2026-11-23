@@ -71,12 +71,26 @@ function scanExtOf(url) {
 /** 'video' | 'stream' | 'audio' | 'image' | 'file' | null. */
 function scanKindOf(url) {
   const ext = scanExtOf(url);
-  if (!ext) return null;
-  if (SCAN_VIDEO_EXTS.includes(ext)) return 'video';
-  if (SCAN_STREAM_EXTS.includes(ext)) return 'stream';
-  if (SCAN_AUDIO_EXTS.includes(ext)) return 'audio';
-  if (SCAN_IMAGE_EXTS.includes(ext)) return 'image';
-  if (scanFilesMod && scanFilesMod.FILE_EXTS.includes(ext)) return 'file';
+  if (ext) {
+    if (SCAN_VIDEO_EXTS.includes(ext)) return 'video';
+    if (SCAN_STREAM_EXTS.includes(ext)) return 'stream';
+    if (SCAN_AUDIO_EXTS.includes(ext)) return 'audio';
+    if (SCAN_IMAGE_EXTS.includes(ext)) return 'image';
+    if (scanFilesMod && scanFilesMod.FILE_EXTS.includes(ext)) return 'file';
+  }
+  // A Moodle pluginfile address is a file by construction
+  // (v6.0.0): pluginfile.php serves stored files and nothing
+  // else, so a link to it IS a downloadable file whatever its
+  // name - a lab folder's captures, disk images and logs
+  // (.pcap, .ova, .log, ...) carry extensions no list carries,
+  // and the old rule silently dropped every one of them: the
+  // owner's Laboratory folder showed 8 of its 22 files, exactly
+  // the ones whose extensions happened to be listed. Known
+  // media extensions above still win their proper kind; this
+  // only rescues the otherwise-unclassifiable pluginfile name.
+  let path = '';
+  try { path = new URL(String(url || '')).pathname; } catch (_) { return null; }
+  if (/\/pluginfile\.php\//i.test(path)) return 'file';
   return null;
 }
 
@@ -240,6 +254,11 @@ function scanResolve(raw, pageUrl) {
  * Returns { title, items: [{ url, name, kind, ext }] } in page
  * order, de-duplicated by URL, capped at 500 entries (a page
  * beyond that is a listing the playlist flow owns, not a grab).
+ *
+ * A Moodle folder tree needs no expansion for this parse: the
+ * folder renderer writes the whole tree - subfolders included -
+ * as nested lists of plain pluginfile links in the page HTML,
+ * collapsed branches and all; the tree script only restyles it.
  */
 function parsePageFiles(html, pageUrl) {
   const text = String(html || '');
@@ -314,16 +333,29 @@ function parsePageFiles(html, pageUrl) {
  * directly - a section page links to an activity page
  * (/mod/resource/view.php?id=...) and only that page names or
  * redirects to the real file (pluginfile.php/...). Returns the
- * de-duplicated absolute URLs, same host only, capped at 12 -
+ * de-duplicated absolute URLs, same host only, capped at 40 -
  * each as { url, text }, where text is the link's visible
  * anchor text (v5.0.1): when the followed page yields a file
  * whose own address names nothing (the file served AT the
  * view.php address), the anchor is the only human label it
  * has, and the caller names the item by it.
+ *
+ * The cap was 12 here and the caller sliced it to 8 (v6.0.0):
+ * a section holding 22 downloadable files showed exactly 8 -
+ * the cap, not the page, decided the result. 40 covers a real
+ * section with room to spare; the caller's attempt budget
+ * still bounds the total time. Followed types are the ones
+ * that can carry files: resource and folder by definition,
+ * page (its content embeds files) and assign (its intro
+ * carries attachments). A url activity is NOT followed: it
+ * redirects off the page - often off the site - and whatever
+ * it points at is a page of its own to scan directly.
  */
 const FOLLOW_PATHS = [
   /\/mod\/resource\/view\.php$/i,
   /\/mod\/folder\/view\.php$/i,
+  /\/mod\/page\/view\.php$/i,
+  /\/mod\/assign\/view\.php$/i,
 ];
 function parseFollowLinks(html, pageUrl) {
   const text = String(html || '');
@@ -340,9 +372,47 @@ function parseFollowLinks(html, pageUrl) {
     if (!FOLLOW_PATHS.some((re) => re.test(u.pathname))) continue;
     seen.add(url);
     out.push({ url, text: cleanAnchorText(m[2]) });
-    if (out.length >= 12) break;
+    if (out.length >= 40) break;
   }
   return out;
+}
+
+/**
+ * Merge the follow results into a listing page's own items
+ * (v6.0.0, extracted from the main process so the composition
+ * is testable): each followed activity either redirected to a
+ * file (the address itself is the item) or answered HTML whose
+ * files join the list. De-duplicated by URL against everything
+ * already listed; an item whose address names nothing takes
+ * the activity link's anchor text as its name. followResults
+ * entries: { finalUrl, isHtml, html, linkText } - the caller
+ * fetches, checks the blocklist and drops failures before
+ * they ever reach this merge.
+ */
+function mergeFollowItems(baseItems, followResults) {
+  const items = (baseItems || []).slice();
+  const seen = new Set(items.map((i) => i.url));
+  for (const r of followResults || []) {
+    if (!r || !r.finalUrl) continue;
+    if (r.isHtml) {
+      for (const it of parsePageFiles(r.html || '', r.finalUrl).items) {
+        if (!seen.has(it.url)) {
+          seen.add(it.url);
+          it.name = anchorNameFor(it.url, it.name, r.linkText || '');
+          items.push(it);
+        }
+      }
+    } else if (!seen.has(r.finalUrl)) {
+      seen.add(r.finalUrl);
+      items.push({
+        url: r.finalUrl,
+        name: anchorNameFor(r.finalUrl, scanNameOf(r.finalUrl), r.linkText || ''),
+        kind: scanKindOf(r.finalUrl) || 'file',
+        ext: scanExtOf(r.finalUrl),
+      });
+    }
+  }
+  return items;
 }
 
 /**
@@ -451,6 +521,40 @@ function isTransferPage(html) {
   const jsRedirect = /location\.(href|replace|assign)|window\.location|<meta[^>]+http-equiv\s*=\s*["']?refresh/i.test(text);
   if (jsRedirect && visible.length < 200) return true;
   return false;
+}
+
+/**
+ * The web-file download retry plan (v6.0.0): a session download
+ * that loses its connection mid-file must resume, not restart
+ * and not die. The main process's fetch loop runs up to
+ * WEB_FILE_ATTEMPTS attempts with a growing pause between
+ * them, and every attempt after the first asks the server for
+ * only the missing tail (a Range request from the bytes the
+ * .part already holds). Permanent HTTP answers (404, 403, ...)
+ * are not retried - the caller checks the status class first,
+ * as it always has.
+ */
+const WEB_FILE_ATTEMPTS = 4;
+function webFileRetryDelayMs(retry) {
+  const table = [1500, 4000, 9000];
+  const d = table[Math.max(0, (retry || 1) - 1)];
+  return d === undefined ? 9000 : d;
+}
+
+/**
+ * What a resume answer means (v6.0.0): the caller holds
+ * `partSize` bytes of the file and asked for the rest.
+ *   206            -> the server sent the tail: append it.
+ *   416 with a Content-Range total equal to the part size
+ *                  -> the part already IS the whole file: done.
+ *   anything else  -> the server ignored or refused the range
+ *                     (a plain 200 is the common case): the
+ *                     body is the whole file, restart the part.
+ */
+function webFileResumeAction(partSize, status, rangeTotal) {
+  if (partSize > 0 && status === 206) return 'append';
+  if (partSize > 0 && status === 416 && rangeTotal > 0 && rangeTotal === partSize) return 'done';
+  return 'restart';
 }
 
 /**
@@ -821,6 +925,7 @@ function shouldAutoSubmit(v) {
 const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
+  mergeFollowItems, WEB_FILE_ATTEMPTS, webFileRetryDelayMs, webFileResumeAction,
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,

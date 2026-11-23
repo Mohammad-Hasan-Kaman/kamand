@@ -47,7 +47,12 @@ test('v44 conn: the platform page has NO connection UI anymore (v4.10)', () => {
 test('v44 conn: no route choice or VPN notice remains in the UI', () => {
   assert.doesNotMatch(indexHtml, /pf-route-mode|pf-vpn-notice|routeForPlatform/);
   assert.doesNotMatch(appJs, /#pf-route-mode|maybeShowVpnNotice|renderPfRouteState/);
-  assert.match(appJs, /R\.ROUTE_DEFAULTS\[id\] \|\| 'auto'/, 'routing resolves from built-in defaults');
+  // v6.0.0: routing resolves through the measured per-site
+  // policy under the user's one global connection mode - still
+  // no PER-PLATFORM route choice anywhere (the v4.4 rule), and
+  // the platform defaults live inside routes.policyForUrl.
+  assert.match(appJs, /R\.policyForUrl\(url, P\.detect/, 'routing resolves from the per-site policy');
+  assert.match(appJs, /R\.effectivePolicy\(cfg\.connMode/, 'the one connection mode applies over it');
 });
 
 test('v44 conn: technical account methods are not configured anywhere in the UI (v4.10)', () => {

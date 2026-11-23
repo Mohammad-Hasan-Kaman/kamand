@@ -65,6 +65,9 @@ let net = { state: 'checking', ip: null, country: null, usingTunnel: false, prot
 let downloadsDir = '';
 const cfg = {
   theme: 'system',
+  // Connection mode (v6.0.0): 'auto' until boot reads the
+  // stored one - see the boot loader and routes.effectivePolicy.
+  connMode: 'auto',
   // Quality is per CONTENT since v4.10 (owner's order): each
   // download's own preview asks, starting from best, and nothing
   // is remembered per platform. (v4.7-v4.9 kept a per-platform
@@ -277,10 +280,22 @@ function accountOpts(url) {
  * the whole policy: 'auto' (the app decides) everywhere, 'direct'
  * for Aparat (an Iranian service - the tunnel is a detour for it).
  * Stored v4.1-v4.3 platformRoutes are no longer read.
+ *
+ * v6.0.0: the per-URL policy comes from routes.policyForUrl -
+ * the platform defaults refined by the measured table (a site
+ * proven to download on the user's own connection stays direct;
+ * an Iranian host is direct; a tunnel-only site is pinned to
+ * the tunnel) - and the user's connection mode
+ * (routes.effectivePolicy over cfg.connMode) wins over all of
+ * it: 'direct' keeps everything on their own connection, and
+ * 'tunnel' sends everything through the app's own separate
+ * connection.
  */
+function sitePolicyFor(url) {
+  return R.policyForUrl(url, P.detect, (u) => SD.routeForUrl(u));
+}
 function routeArgFor(url) {
-  const id = R.routeIdForUrl(url, P.detect);
-  return R.routeArg(R.ROUTE_DEFAULTS[id] || 'auto', proxy);
+  return R.routeArg(R.effectivePolicy(cfg.connMode, sitePolicyFor(url)), proxy);
 }
 /* Quality memory lived here until v4.10 (qualityCapFor /
  * rememberQuality, a per-platform height cap). Removed at the
@@ -404,10 +419,12 @@ async function pump() {
         j.status = 'downloading';
         j.retryAt = 0;
         // Route per job (v4.1): an explicit route flip (geo-block
-        // retry) pins direct; otherwise the URL's platform policy
-        // decides. routePolicy is remembered so the geo-flip below
-        // never overrides a platform pinned to the tunnel.
-        j.routePolicy = R.ROUTE_DEFAULTS[R.routeIdForUrl(j.url, P.detect)] || 'auto';
+        // retry) pins direct; otherwise the URL's policy decides
+        // (v6.0.0: the measured per-site policy under the user's
+        // connection mode). routePolicy is remembered so the
+        // geo-flip below never overrides a job pinned to the
+        // tunnel - by measurement or by the connection mode.
+        j.routePolicy = R.effectivePolicy(cfg.connMode, sitePolicyFor(j.url));
         j.route = j.forceDirect ? 'direct' : routeArgFor(j.url);
         j.usedProxy = j.route && j.route !== 'direct' ? j.route : '';
         paintJob(j);
@@ -2681,6 +2698,14 @@ function bindSetting(sel, key, parse) {
 // the dedicated listener below - so one change fired two IPC
 // writes through two different channels. setTheme owns it.
 qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
+// The connection mode (v6.0.0) goes through its own channel for
+// the same reason #s-theme does: tunnelModeSet also starts or
+// stops the app's separate connection, which a generic settings
+// write would not do.
+qs('#s-connmode').addEventListener('change', async (e) => {
+  cfg.connMode = e.target.value;
+  await K.tunnelModeSet(cfg.connMode).catch(() => {});
+});
 // v4.7: the Downloads section (the global quality select) is
 // gone from Settings at the owner's order - quality is chosen
 // per platform on its page and per download in the preview. A
@@ -2762,6 +2787,11 @@ async function loadVersions() {
   // install follows the OS until the user picks otherwise
   // (v5.0.4, team review - the boot fallback forced dark).
   cfg.theme = (await K.themeGet().catch(() => 'system')) || 'system';
+  // The connection mode (v6.0.0) lives with the tunnel, not the
+  // generic settings: 'auto' (smart), 'direct' (my own
+  // connection), 'tunnel' (the app's own separate connection).
+  cfg.connMode = (await K.tunnelModeGet().catch(() => 'auto')) || 'auto';
+  const connSel = qs('#s-connmode'); if (connSel) connSel.value = cfg.connMode;
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);

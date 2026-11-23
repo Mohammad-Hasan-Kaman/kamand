@@ -1248,7 +1248,7 @@ function isDroppedSite(name) {
   return SITE_DROP.includes(siteKey(name));
 }
 /**
- * Measured status per site (v5.1.0, from the 2026-11-22 full test:
+ * Measured status per site (v6.0.0, from the 2026-11-22 full test:
  * 1711 extractors, 3573 public test URLs, plus the logged retest
  * of the 316 download failures). Tiers: proven (a real download
  * worked), fetch (the site reads fine, a full download was not
@@ -1487,6 +1487,116 @@ function isCataloguedDomain(host) {
   const t = statusForDomain(host);
   return t === 'proven' || t === 'fetch' || t === 'login';
 }
-const siteDataApi = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite, SITE_STATUS, statusFor, statusForDomain, isCataloguedDomain, SITE_OWN_DOMAINS };
+
+/**
+ * Measured download route per site (v6.0.0, same test): how
+ * the proven download actually travelled. direct = it worked
+ * on the user's own connection, so the app keeps it there
+ * and never pays the tunnel detour; tunnel = it only worked
+ * through the app's separate connection. Direct wins when a
+ * domain has both. Sites with no proven download have no
+ * route entry - the smart default decides for them.
+ */
+const SITE_ROUTE = {
+  direct: [
+  "17live", "1news", "23video", "24tvua", "3sat", "9gag", "9nowcomau", "abcnetau",
+  "abcnews", "abcotvs", "acast", "acfunbangumi", "acfunvideo", "adobetv", "aeonco", "alibaba",
+  "aljazeera", "amazonminitv", "amazonreviews", "amazonstore", "amcnetworks", "americastestkitchen", "americastestkitchenseason", "antenna",
+  "apa", "archiveorg", "ardaudiothek", "ardaudiothekplaylist", "ardmediathek", "ardmediathekcollection", "artetv", "artetvcategory",
+  "artetvembed", "artetvplaylist", "asobichannel", "asobistage", "atresplayer", "audiodraft", "audius", "bandcamp",
+  "bandlab", "bandlabplaylist", "bbc", "bbccouk", "beacontv", "bfmtv", "bilibili", "bilibiliaudio",
+  "bilibiliaudioalbum", "bilibilibangumi", "bilibilibangumimedia", "bilibilibangumiseason", "bilibilicategoryextractor", "bilibilicheese", "bilibilicheeseseason", "bilibilicollectionlist",
+  "bilibilidynamic", "bilibilifavoriteslist", "bilibiliplayer", "bilibiliplaylist", "bilibilisearch", "bilibiliserieslist", "bilibilispaceaudio", "bilibilispacevideo",
+  "bilibiliwatchlater", "biliintl", "bililive", "bitchute", "bitchutechannel", "bitmovin", "blerp", "bluesky",
+  "boosty", "box", "boxcastvideo", "bravotv", "breitbart", "bundesliga", "bundestag", "canalsurmas",
+  "cbcca", "ccma", "cctv", "cda", "cdafolder", "cgtn", "chilloutzone", "chzzk",
+  "cloudflarestream", "cloudycdn", "clyp", "cnbcvideo", "comedycentral", "cookingchannel", "coub", "craftsy",
+  "crooksandliars", "ctvnews", "curiositystream", "dacastplaylist", "dacastvod", "dailymail", "dailymotion", "dctptv",
+  "digiteka", "discogsreleaseplaylist", "discoverylife", "dlf", "dropbox", "dumpert", "egghead", "eggs",
+  "eltrecetv", "embedly", "epidemicsound", "epoch", "erocast", "errarhiiv", "errjupiter", "eurosport",
+  "expressen", "facebook", "facebookpluginsvideo", "facebookredirecturl", "fathom", "faulio", "fauliolive", "fc2",
+  "filmarchiv", "filmon", "fivetv", "flickr", "formula1", "foxnews", "foxnewsvideo", "francaisfacile",
+  "franceinfo", "freesound", "fuyintv", "gab", "gaia", "gamejolt", "gamejoltcommunity", "gamejoltgame",
+  "gamejoltgamesoundtrack", "gamejoltsearch", "gamejoltuser", "gaskrank", "gemcbcca", "genius", "geniuslyrics", "germanupa",
+  "gettr", "gettrstreaming", "globalplayeraudio", "globalplayeraudioepisode", "globalplayerlive", "globalplayerliveplaylist", "globalplayervideo", "globo",
+  "globoarticle", "glomex", "gmanetworkvideo", "godiscovery", "golem", "harpodeon", "hearthisat", "heise",
+  "hgtvcom", "hgtvde", "hgtvusa", "holodex", "huya", "hypem", "idagioalbum", "idagiopersonalplaylist",
+  "idagioplaylist", "idagiorecording", "idagiotrack", "iflix", "iflixseries", "iltalehti", "ina", "instagram",
+  "instagramios", "internazionale", "investigationdiscovery", "iwara", "jamendo", "jamendoalbum", "jiosaavn", "jtbc",
+  "jwplatform", "kaltura", "kenh14playlist", "kenh14video", "kick", "kika", "kikaplaylist", "kommunetv",
+  "kth", "lecturio", "lecturiocourse", "lego", "libsyn", "linkedin", "liputan6", "livestreamfails",
+  "loco", "loom", "lrtradio", "lrtstream", "lrtvod", "lsmlrembed", "lsmltvembed", "lsmreplay",
+  "maarivcoil", "magellantv", "mailru", "mangomolo", "mangotv", "masters", "matchitv", "mbn",
+  "medaltv", "mediacccde", "medialaan", "mediaworksnzvod", "medici", "megatvcom", "microsoftbuild", "microsoftembed",
+  "microsoftlearnepisode", "microsoftlearnplaylist", "microsoftlearnsession", "microsoftmedius", "mir24tv", "mixch", "mixcloud", "mlb",
+  "mlbarticle", "mlbtv", "mlbvideo", "mlssoccer", "mojevideo", "monstercat", "moviepilot", "movingimage",
+  "myvideoge", "nascarclassics", "nate", "nateprogram", "naver", "nbcnews", "nebula", "nekohacker",
+  "nest", "nestclip", "netease", "nfhsnetwork", "nhkforschoolbangumi", "nhkforschoolprogramlist", "nhkforschoolsubject", "nhkradionewspage",
+  "nhkradiru", "nhkradirulive", "nhkvod", "nhkvodprogram", "niconico", "niconicouser", "nicovideo", "noodlemagazine",
+  "nosnlarticle", "nova", "novaembed", "nowcanal", "nowness", "nrk", "nrkplaylist", "nrkradiopodkast",
+  "nrkskole", "nrktv", "nrktvdirekte", "nrktvepisode", "nrktvepisodes", "nrktvseason", "ntslive", "nuvid",
+  "nytimes", "nytimesarticle", "nytimescookingguide", "nytimescookingrecipe", "odnoklassniki", "omnyfm", "omnyfmplaylist", "omnyfmshow",
+  "ondemandkorea", "ondemandkoreaprogram", "onefootball", "oneplacepodcast", "onsen", "outsidetv", "palcomp3", "panopto",
+  "panoptolist", "panoptoplaylist", "paramountpressexpress", "parliamentlivetv", "parlview", "pbs", "philharmoniedeparis", "piapro",
+  "picarto", "pinterest", "pinterestcollection", "playerfm", "polskieradio", "prankcast", "prankcastpost", "pyvideo",
+  "qingting", "radiocanada", "radioradicale", "rai", "raicultura", "rainews", "raiplay", "raiplaylive",
+  "raiplayplaylist", "raisudtirol", "rcs", "rcsembeds", "rcsvarious", "rctiplus", "rctiplusseries", "rctiplustv",
+  "reverbnation", "rokfin", "rottentomatoes", "rtvees", "rtvslosi", "rutube", "s4c", "s4cseries",
+  "sciencechannel", "screen9", "screencastify", "scrippsnetworks", "sen", "senategov", "sharepoint", "shemaroome",
+  "showroom", "shugiinitvvod", "skeb", "slideslive", "sohu", "sohuv", "soop", "soundcloud",
+  "soundcloudembed", "soundgasm", "southparkcccom", "southparkstudioscouk", "sovietscloset", "sovietsclosetplaylist", "spiegel", "spreaker",
+  "spreakershow", "sproutvideo", "srgssrplay", "stacommulive", "stacommuvod", "steam", "steamcommunity", "steamcommunitybroadcast",
+  "streaks", "streamable", "streetvoice", "taptapapp", "taptapappintl", "taptapmoment", "taptappostintl", "teamtreehouse",
+  "tedembed", "tedplaylist", "tedseries", "tedtalk", "telegram", "thechosen", "thehighwire", "thesun",
+  "theweatherchannel", "tiktok", "tokfm", "toutiao", "trtcocukvideo", "tubetugraz", "tubetugrazseries", "tumblr",
+  "tunein", "tv2playhu", "tv2playserieshu", "tv5unis", "tvnoe", "tvopengr", "tvw", "twitch",
+  "twitter", "ulizaplayer", "ulizaportal", "unitednationswebtv", "videa", "videoarnessi", "videokenplayer", "vidio",
+  "vidiolive", "vidiopremier", "vidly", "vidyard", "vimeo", "visir", "vk", "vkplay",
+  "vkplaylive", "vmtiktok", "vocaroo", "volejtv", "washingtonpost", "wdrelefant", "webarchive", "webofstories",
+  "webofstoriesplaylist", "weibo", "weibouser", "weibovideo", "wetv", "wetvseries", "weverse", "weverselive",
+  "weverselivetab", "weversemedia", "weversemediatab", "weversemoment", "whyp", "wikimediaorg", "wistia", "wistiachannel",
+  "wistiaplaylist", "wsj", "wsjarticle", "wykop", "yandexvideo", "yandexvideopreview", "yappyprofile", "yleareena",
+  "youtube", "youtubelivestreamembed", "youtubeytbe", "zdf", "zhihu", "zoom", "zype",
+  ],
+  tunnel: [
+  "bloomberg", "imgur", "mellowfan", "newgrounds", "vidlii",
+  ],
+};
+const _routeByKey = new Map();
+for (const k of SITE_ROUTE.direct) _routeByKey.set(k, 'direct');
+for (const k of SITE_ROUTE.tunnel) if (!_routeByKey.has(k)) _routeByKey.set(k, 'tunnel');
+const _routeByDomain = new Map();
+for (const [key, dom] of Object.entries(SITE_DOMAINS)) {
+  const r = _routeByKey.get(key);
+  if (!r) continue;
+  const prev = _routeByDomain.get(dom);
+  if (!prev || (prev === 'tunnel' && r === 'direct')) _routeByDomain.set(dom, r);
+}
+/** The measured route for a host ('direct' | 'tunnel' |
+ * null), walking parent domains like statusForDomain. */
+function routeForDomain(host) {
+  const h = String(host || '').toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+  if (!h) return null;
+  if (SITE_OWN_DOMAINS.some((d) => h === d || h.endsWith('.' + d))) return null;
+  let cur = h;
+  for (;;) {
+    const r = _routeByDomain.get(cur);
+    if (r) return r;
+    if (cur.split('.').length === 2) {
+      const k = _routeByKey.get(cur.split('.')[0]);
+      if (k) return k;
+    }
+    const dot = cur.indexOf('.');
+    if (dot < 0) return null;
+    cur = cur.slice(dot + 1);
+  }
+}
+/** The measured route for a full URL, or null. */
+function routeForUrl(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname; } catch (_) { return null; }
+  return routeForDomain(host);
+}
+const siteDataApi = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite, SITE_STATUS, statusFor, statusForDomain, isCataloguedDomain, SITE_OWN_DOMAINS, SITE_ROUTE, routeForDomain, routeForUrl };
 if (typeof module !== 'undefined' && module.exports) module.exports = siteDataApi;
 if (typeof window !== 'undefined') window.KamanSiteData = siteDataApi;

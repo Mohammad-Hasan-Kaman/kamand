@@ -460,7 +460,7 @@ class TunnelManager extends EventEmitter {
         return;
       }
       const needsTunnel = BLOCKED_COUNTRIES.includes(this.lastCountry)
-        || tunnelMode === 'forced';
+        || tunnelMode === 'tunnel';
       if (!needsTunnel) {
         this.usingTunnel = false;
         this.protocolLabel = null;
@@ -561,7 +561,7 @@ class TunnelManager extends EventEmitter {
 
       const tunnelMode = state.get('tunnelMode', 'auto');
       const needsTunnel = tunnelMode !== 'direct'
-        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'forced');
+        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'tunnel');
 
       if (!needsTunnel) {
         if (this.proc) this._killProc();

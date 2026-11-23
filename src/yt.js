@@ -591,9 +591,18 @@ class YtdlpService extends EventEmitter {
       '--no-playlist',
       '--continue',
       '--socket-timeout', '20',
-      '--retries', '3',
-      '--fragment-retries', '3',
+      // Cut resilience (v6.0.0): more in-engine chances before
+      // the queue's own auto-retry has to step in - every retry
+      // resumes the same .part / fragment set via --continue,
+      // so a dropped connection costs seconds, not the file.
+      '--retries', '5',
+      '--fragment-retries', '10',
       '--extractor-retries', '3',
+      // Bigger read chunks for plain HTTP downloads (v6.0.0):
+      // the 1 MB default request size leaves fast links idle
+      // between requests; 10 MB keeps them fed. Fragmented
+      // (HLS/DASH) downloads use --concurrent-fragments below.
+      '--http-chunk-size', '10M',
       '--merge-output-format', 'mp4',
       '--trim-filenames', '110',
       '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
@@ -608,7 +617,7 @@ class YtdlpService extends EventEmitter {
       args.push('--external-downloader', this.aria2Path(),
         '--external-downloader-args', 'aria2c:-x 16 -s 16 -k 1M --file-allocation=none --summary-interval=0 --connect-timeout=20 --timeout=60');
     } else {
-      args.push('--concurrent-fragments', '12');
+      args.push('--concurrent-fragments', '16');
     }
 
     // Bot-wall rotation (info/download): a non-default player client
@@ -1177,7 +1186,7 @@ class YtdlpService extends EventEmitter {
       let resumePart = false;
       try { resumePart = fs.statSync(part).size > 0; } catch (_) { /* fresh */ }
       const args = [
-        '-sS', '-L', '--fail', '--retry', '2', '--retry-delay', '3',
+        '-sS', '-L', '--fail', '--retry', '5', '--retry-delay', '3',
         ...(resumePart ? ['-C', '-'] : []),
         // Stall floor (v5.0.4, F6): under 1 KB/s for a full minute
         // is a trickle, not a slow download - abort so the queue
@@ -1279,6 +1288,10 @@ class YtdlpService extends EventEmitter {
         // uniquifier then treated it as a completed download.
         // --continue resumes the staged partial on a retry.
         '--continue=true',
+        // Its own retry plan (v6.0.0): aria2 gives up after 5
+        // tries by default; a flaky route deserves more, each
+        // one resuming the staged partial via --continue.
+        '--max-tries=8', '--retry-wait=3',
         ...headerArgs,
         ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--max-overall-download-limit', `${job.rateLimitKb}K`] : []),
         ...(proxy && /^https?:\/\//i.test(proxy) ? ['--all-proxy', proxy] : []),

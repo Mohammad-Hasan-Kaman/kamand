@@ -72,6 +72,60 @@ function policyOf(platformRoutes, platformId) {
 }
 
 /**
+ * The route policy for one URL (v6.0.0): the platform defaults
+ * above, refined by what the full test measured.
+ *
+ *   - Aparat is 'direct' (its own rule, unchanged).
+ *   - A detected platform (YouTube, Instagram, ...) keeps its
+ *     platform default: the platforms carry their own account
+ *     and bot-wall machinery, and their smart route is part of
+ *     it. The measured table deliberately does not override
+ *     them (one archive-resolver extractor's direct download
+ *     once posed as evidence about youtube.com itself).
+ *   - An Iranian host (.ir) is 'direct': from Iran it is the
+ *     user's own network by definition, and from anywhere else
+ *     it answers directly too - the tunnel is only a detour.
+ *   - A site the test proved downloads on the user's own
+ *     connection is 'direct' - it never pays the tunnel detour.
+ *   - A site that only downloaded through the app's separate
+ *     connection is 'tunnel'.
+ *   - Anything else keeps the smart default ('auto').
+ *
+ * `routeOf(url)` is the measured lookup (sitedata.routeForUrl),
+ * injected like `detect` so this module stays dependency-free.
+ */
+function policyForUrl(url, detect, routeOf) {
+  const id = routeIdForUrl(url, detect);
+  if (id === 'aparat') return 'direct';
+  if (id !== 'web') return ROUTE_DEFAULTS[id] || 'auto';
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { /* not a URL */ }
+  if (/(^|\.)ir$/.test(host)) return 'direct';
+  let measured = null;
+  try { measured = typeof routeOf === 'function' ? routeOf(url) : null; } catch (_) { measured = null; }
+  if (measured === 'direct') return 'direct';
+  if (measured === 'tunnel') return 'tunnel';
+  return 'auto';
+}
+
+/**
+ * The user's connection mode over the per-site policy (v6.0.0):
+ * the Settings control offers three plain choices and the mode
+ * is the whole point of two of them, so it wins outright.
+ *   'auto'   - the per-site policy decides (smart routing);
+ *   'direct' - my own connection: everything direct, the app's
+ *              separate connection is never used;
+ *   'tunnel' - the app's own separate connection: everything
+ *              rides it, whatever the per-site policy says.
+ * An unknown mode value behaves as 'auto'.
+ */
+function effectivePolicy(connMode, sitePolicy) {
+  if (connMode === 'direct') return 'direct';
+  if (connMode === 'tunnel') return 'tunnel';
+  return sitePolicy || 'auto';
+}
+
+/**
  * The proxy argument for one engine call, given the policy and the
  * live tunnel snapshot ('' when the tunnel is down):
  *   'direct'        -> 'direct' (explicit; main maps it to no proxy
@@ -87,6 +141,6 @@ function routeArg(policy, tunnelProxy) {
   return tunnelProxy || '';
 }
 
-const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, routeIdForUrl, policyOf, routeArg };
+const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy };
 if (typeof module !== 'undefined' && module.exports) module.exports = routesApi;
 if (typeof window !== 'undefined') window.KamanRoutes = routesApi;

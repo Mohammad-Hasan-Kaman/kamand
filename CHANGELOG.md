@@ -4,16 +4,44 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
-## [5.1.0] - 2026-11-23
+## [6.0.0] - 2026-11-23
 
-The measured-catalogue release: the app's site list now carries the
-verdict of the full test of 2026-11-22 (1711 extractors, 3573 public
-test URLs, plus the logged retest of the 316 download failures).
-Sites are shown only where a download was really proven, a site
-reads fine, or it just needs a sign-in. Everything else leaves
-the catalogue - but no link stops working: the download engine
-and the generic fallback are untouched, so any URL still goes
-through them and the info call gives the real verdict per link.
+The measured release. The app's site list now carries the verdict
+of the full test of 2026-11-22 (1711 extractors, 3573 public test
+URLs, plus the logged retest of the 316 download failures), and
+that same evidence now drives how every link connects: sites
+proven on the user's own connection never take the tunnel detour
+again. On top of the measured catalogue and routing, downloads
+resume instead of restarting when a connection drops, a course
+folder scan bug that hid most of a folder's files is fixed, and
+Settings gains one plain connection choice: automatic, my own
+connection, or the app's own separate connection.
+
+### Added
+
+- **A connection choice in Settings.** One control, three plain
+  options, in all seven languages: Automatic (the app decides,
+  as before), My own connection (everything runs on the user's
+  own connection; the app's separate connection is never used),
+  and The app's own connection (everything the app does -
+  downloads, page scans, sign-in windows - travels the app's
+  own separate route, and never falls back to the user's
+  connection when that route is down). The mode now also drives
+  the page-scan session, which it never did before, and the
+  forced mode actually forces: the engine compared the stored
+  setting against a value the settings channel never writes,
+  so picking the app's connection used to behave like Automatic
+  on an unfiltered network.
+- **Measured routing.** The full test recorded how each proven
+  download actually travelled; that record is now part of the
+  app's site data (463 sites direct, 5 tunnel-only). A site
+  proven on the user's own connection is pinned direct - no
+  tunnel detour, no tunnel wait. Iranian hosts (.ir) are direct
+  by rule. A site that only downloaded through the app's
+  separate connection is pinned to it. The five platforms and
+  Google Play keep their existing smart route (their routing is
+  part of their account and bot-wall handling), and unmeasured
+  sites keep the smart default.
 
 ### Changed
 
@@ -45,6 +73,33 @@ through them and the info call gives the real verdict per link.
   adult blocklists cover, so no adult site can enter the site
   list through measured data. The app itself always refused
   these sites; only the generated table could have shown them.
+
+- **A course folder showed 8 of its 22 files.** Two separate
+  mechanisms ate the rest. On the folder page itself, the scan
+  only kept files whose extensions it already knew; a Moodle
+  pluginfile address is a file by construction, so an unknown
+  extension there (the lab's .pcap captures, .ova images, .log
+  files) is now kept as a plain file instead of dropped. On
+  listing pages, the activity-follow list was capped twice -
+  12 in the parser, then sliced to 8 by the caller; the caps
+  are now one honest 40, and page and assignment activities
+  are followed alongside resource and folder ones. A fixture
+  of the owner's folder (22 files: 8 known types, 14 lab
+  types) is a regression test.
+- **A dropped connection restarted course downloads from
+  zero.** The web-session download (the path signed-in course
+  files take) retried once and deleted the partial first. It
+  now keeps the partial, asks for only the missing tail on
+  each retry, and runs up to four attempts with growing
+  pauses; the download engines' own retries were raised to
+  match (yt-dlp retries 5, fragment retries 10, curl retries
+  5, aria2 8 tries), and every path already resumed its
+  partial - now they all get the chances to prove it.
+- **Downloads run at the link's full speed more often.**
+  Measured-direct sites skip the tunnel entirely (above);
+  HLS/DASH downloads fetch 16 fragments at once (was 12);
+  plain HTTP downloads read in 10 MB chunks; aria2 keeps its
+  16 connections on the direct route.
 
 ### Not changed (verified, not assumed)
 

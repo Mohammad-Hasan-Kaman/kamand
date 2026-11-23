@@ -66,14 +66,23 @@ test('v501 follow naming: followed items are named by the activity anchor', () =
     'the follow loop still reads its links from the pure parser');
   assert.match(mainJs, /ses\.fetch\(link\.url,/,
     'the loop fetches the URL the parser carried');
-  assert.match(mainJs, /pagescan\.anchorNameFor\(it\.url, it\.name, link\.text\)/,
+  // v6.0.0: the merge (and its anchor naming) moved into the
+  // pure pagescan.mergeFollowItems so the composition is
+  // unit-tested; main only fetches and hands the results over.
+  assert.match(mainJs, /pagescan\.mergeFollowItems\(parsed\.items, followResults\)/,
+    'the attempt composes its result through the tested merge');
+  const pagescanJs = read('src/pagescan.js');
+  assert.match(pagescanJs, /anchorNameFor\(it\.url, it\.name, r\.linkText \|\| ''\)/,
     'an item parsed off the activity page is renamed by the anchor when its address names nothing');
-  assert.match(mainJs, /pagescan\.anchorNameFor\(furl, pagescan\.scanNameOf\(furl\), link\.text\)/,
+  assert.match(pagescanJs, /anchorNameFor\(r\.finalUrl, scanNameOf\(r\.finalUrl\), r\.linkText \|\| ''\)/,
     'a file served AT the activity address (the six "view.php" rows) is named by the anchor');
 });
 
 test('v501 follow gate: a leaf activity landing skips the follow expansion', () => {
-  assert.match(mainJs, /const followLinks = pagescan\.isLeafActivityPage\(finalUrl\)\s*\?\s*\[\]\s*:\s*pagescan\.parseFollowLinks\(html, finalUrl\)\.slice\(0, 8\);/,
+  // v6.0.0: the .slice(0, 8) that capped this list is GONE -
+  // it was half of the 22-files-8-shown bug. The gate itself
+  // (a leaf landing follows nothing) is unchanged.
+  assert.match(mainJs, /const followLinks = pagescan\.isLeafActivityPage\(finalUrl\)\s*\?\s*\[\]\s*:\s*pagescan\.parseFollowLinks\(html, finalUrl\);/,
     'the follow list is empty when the landed page is itself an activity page');
   assert.match(mainJs, /for \(const link of followLinks\) \{/,
     'the follow loop iterates the gated list');
