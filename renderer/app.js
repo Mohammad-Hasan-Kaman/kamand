@@ -1733,6 +1733,19 @@ function openSite(name, domainOverride, displayName) {
   qs('#site-url').value = '';
   const domEl = qs('#site-domain');
   if (domEl) domEl.textContent = curSiteDomain;
+  // Measured status line (v5.1.0): the full test's verdict for this
+  // site, in plain words. Sites the app resolves itself (Aparat's
+  // own API) and unmeasured sites show nothing - no invented claim.
+  const stEl = qs('#site-status');
+  if (stEl) {
+    const SD2 = (typeof window !== 'undefined') ? window.KamanSiteData : null;
+    const tier = (SD2 && SD2.statusForDomain) ? SD2.statusForDomain(curSiteDomain) : null;
+    const key = tier === 'proven' ? 'siteStatusProven'
+      : tier === 'fetch' ? 'siteStatusFetch'
+      : tier === 'login' ? 'siteStatusLogin' : null;
+    if (key && T[key]) { stEl.hidden = false; stEl.textContent = T[key]; }
+    else stEl.hidden = true;
+  }
   renderConnCards();
   const extra = qs('#site-extra');
   extra.innerHTML = '';
@@ -1817,7 +1830,7 @@ qs('#home-url').addEventListener('input', () => {
   }
   const id = P.detect(url);
   if (id && id !== 'web') { tag.hidden = false; tag.textContent = T[P.getProvider(id).nameKey] || id; }
-  else if (SV.isKnownHost(url)) { tag.hidden = false; tag.textContent = SV.svcHostOf(url); }
+  else if (SV.isCatalogued(url)) { tag.hidden = false; tag.textContent = SV.svcHostOf(url); }
   else tag.hidden = true;
 });
 /** A queue row for a batch-pasted link that failed before starting. */
@@ -1929,7 +1942,7 @@ async function homeFetch() {
       startFetch(v, 'detail', 'site');
       return;
     }
-    if (SV.isKnownHost(v)) {
+    if (SV.isCatalogued(v)) {
       const host = SV.svcHostOf(v);
       openSite(host, host);
       qs('#site-url').value = v;

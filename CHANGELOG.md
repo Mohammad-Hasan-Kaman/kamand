@@ -4,6 +4,68 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [5.1.0] - 2026-11-23
+
+The measured-catalogue release: the app's site list now carries the
+verdict of the full test of 2026-11-22 (1711 extractors, 3573 public
+test URLs, plus the logged retest of the 316 download failures).
+Sites are shown only where a download was really proven, a site
+reads fine, or it just needs a sign-in. Everything else leaves
+the catalogue - but no link stops working: the download engine
+and the generic fallback are untouched, so any URL still goes
+through them and the info call gives the real verdict per link.
+
+### Changed
+
+- **The site list is now measured, not listed.** Each site
+  carries one of seven measured tiers (proven, fetch-verified,
+  login-required, geo-locked, dead content, broken, untested),
+  generated from the full-test truth table. The site page opens
+  only for the proven, fetch-verified and login-required tiers
+  (662 sites); measured-broken, dead-content, geo-locked and
+  untested sites (491) leave the catalogue. The site page now
+  says plainly, in all seven languages, whether downloads from
+  that site were tested and work, whether the site only reads
+  fine, or whether a sign-in is needed. Sites the app resolves
+  itself (Aparat's own API) show no measured claim.
+- **The download engine never forces the worst format.** The
+  logged retest showed 87 of the 316 download failures were the
+  test forcing `-f worst`: 97 of the 99 cases that now download
+  do so only with the app's normal format selection. Nothing
+  changes in the app here - this release records the finding
+  with a regression test so the forced-worst mistake cannot
+  come back.
+
+### Fixed
+
+- **Four adult extractors had slipped into the measured data.**
+  The full test's case list accidentally included FourTube,
+  RedGifsSearch and RedGifsUser (plus the RedGifs site itself);
+  the catalogue generator now drops every key the app's own
+  adult blocklists cover, so no adult site can enter the site
+  list through measured data. The app itself always refused
+  these sites; only the generated table could have shown them.
+
+### Not changed (verified, not assumed)
+
+- **The WinError 2 / .part live cluster is a test-harness
+  artifact, not an app bug.** The harness ran the bundled
+  yt-dlp.exe directly, without `--ffmpeg-location`, so HLS
+  live downloads failed with "ffmpeg could not be found" and
+  then "[WinError 2] ... .part". The app always passes
+  `--ffmpeg-location` when the bundled ffmpeg exists (its one
+  download spawn, verified at runtime), and the packaged build
+  carries ffmpeg (gated by the predist vendor check). The same
+  live URL was run both ways on the PC: without the flag it
+  fails with the exact cluster error; with the flag it downloads
+  (27 MB in 45 seconds). No code change, and a regression test
+  pins the flag.
+- **No `--geo-bypass`.** The geo deep-dive proved it fixes 0 of
+  52 geo-locked links: sites check the real exit IP, not the
+  header. Geo-locked sites simply leave the catalogue.
+- **No nightly yt-dlp.** It rescued only 8 of 1711 extractors
+  in the full test. The bundled 2026.10.26 stays.
+
 ## [5.0.4] - 2026-11-20
 
 The team-review release: after 5.0.3 passed the suite, six

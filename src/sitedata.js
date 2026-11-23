@@ -1247,6 +1247,246 @@ function domainFor(name) {
 function isDroppedSite(name) {
   return SITE_DROP.includes(siteKey(name));
 }
-const siteDataApi = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite };
+/**
+ * Measured status per site (v5.1.0, from the 2026-11-22 full test:
+ * 1711 extractors, 3573 public test URLs, plus the logged retest
+ * of the 316 download failures). Tiers: proven (a real download
+ * worked), fetch (the site reads fine, a full download was not
+ * proven), login (the site wants a sign-in), geo (region-locked
+ * from here), dead (its public test content is gone), broken
+ * (fails on every route), untested (no public test URL).
+ *
+ * Only proven/fetch/login sites are catalogued: the site page
+ * opens for them; the rest fall through to the generic flow
+ * (their URLs still work through the download engine whenever
+ * yt-dlp handles them). Adult sites are never listed here.
+ *
+ * Generated data - regenerate from the truth table, do not
+ * hand-edit entries one by one.
+ */
+const SITE_STATUS = {
+  proven: [
+  "17live", "1news", "23video", "24tvua", "3sat", "9gag", "9nowcomau", "abcnetau",
+  "abcnews", "abcotvs", "acast", "acfunbangumi", "acfunvideo", "adobetv", "aeonco", "alibaba",
+  "aljazeera", "amazonminitv", "amazonreviews", "amazonstore", "amcnetworks", "americastestkitchen", "americastestkitchenseason", "antenna",
+  "apa", "archiveorg", "ardaudiothek", "ardaudiothekplaylist", "ardmediathek", "ardmediathekcollection", "artetv", "artetvcategory",
+  "artetvembed", "artetvplaylist", "asobichannel", "asobistage", "atresplayer", "audiodraft", "audius", "bandcamp",
+  "bandlab", "bandlabplaylist", "bbc", "bbccouk", "beacontv", "bfmtv", "bilibili", "bilibiliaudio",
+  "bilibiliaudioalbum", "bilibilibangumi", "bilibilibangumimedia", "bilibilibangumiseason", "bilibilicategoryextractor", "bilibilicheese", "bilibilicheeseseason", "bilibilicollectionlist",
+  "bilibilidynamic", "bilibilifavoriteslist", "bilibiliplayer", "bilibiliplaylist", "bilibilisearch", "bilibiliserieslist", "bilibilispaceaudio", "bilibilispacevideo",
+  "bilibiliwatchlater", "biliintl", "bililive", "bitchute", "bitchutechannel", "bitmovin", "blerp", "bloomberg",
+  "bluesky", "boosty", "box", "boxcastvideo", "bravotv", "breitbart", "bundesliga", "bundestag",
+  "canalsurmas", "cbcca", "ccma", "cctv", "cda", "cdafolder", "cgtn", "chilloutzone",
+  "chzzk", "cloudflarestream", "cloudycdn", "clyp", "cnbcvideo", "comedycentral", "cookingchannel", "coub",
+  "craftsy", "crooksandliars", "ctvnews", "curiositystream", "dacastplaylist", "dacastvod", "dailymail", "dailymotion",
+  "dctptv", "digiteka", "discogsreleaseplaylist", "discoverylife", "dlf", "dropbox", "dumpert", "egghead",
+  "eggs", "eltrecetv", "embedly", "epidemicsound", "epoch", "erocast", "errarhiiv", "errjupiter",
+  "eurosport", "expressen", "facebook", "facebookpluginsvideo", "facebookredirecturl", "fathom", "faulio", "fauliolive",
+  "fc2", "filmarchiv", "filmon", "fivetv", "flickr", "formula1", "foxnews", "foxnewsvideo",
+  "francaisfacile", "franceinfo", "freesound", "fuyintv", "gab", "gaia", "gamejolt", "gamejoltcommunity",
+  "gamejoltgame", "gamejoltgamesoundtrack", "gamejoltsearch", "gamejoltuser", "gaskrank", "gemcbcca", "genius", "geniuslyrics",
+  "germanupa", "gettr", "gettrstreaming", "globalplayeraudio", "globalplayeraudioepisode", "globalplayerlive", "globalplayerliveplaylist", "globalplayervideo",
+  "globo", "globoarticle", "glomex", "gmanetworkvideo", "godiscovery", "golem", "harpodeon", "hearthisat",
+  "heise", "hgtvcom", "hgtvde", "hgtvusa", "holodex", "huya", "hypem", "idagioalbum",
+  "idagiopersonalplaylist", "idagioplaylist", "idagiorecording", "idagiotrack", "iflix", "iflixseries", "iltalehti", "imgur",
+  "ina", "instagram", "instagramios", "internazionale", "investigationdiscovery", "iwara", "jamendo", "jamendoalbum",
+  "jiosaavn", "jtbc", "jwplatform", "kaltura", "kenh14playlist", "kenh14video", "kick", "kika",
+  "kikaplaylist", "kommunetv", "kth", "lecturio", "lecturiocourse", "lego", "libsyn", "linkedin",
+  "liputan6", "livestreamfails", "loco", "loom", "lrtradio", "lrtstream", "lrtvod", "lsmlrembed",
+  "lsmltvembed", "lsmreplay", "maarivcoil", "magellantv", "mailru", "mangomolo", "mangotv", "masters",
+  "matchitv", "mbn", "medaltv", "mediacccde", "medialaan", "mediaworksnzvod", "medici", "megatvcom",
+  "mellowfan", "microsoftbuild", "microsoftembed", "microsoftlearnepisode", "microsoftlearnplaylist", "microsoftlearnsession", "microsoftmedius", "mir24tv",
+  "mixch", "mixcloud", "mlb", "mlbarticle", "mlbtv", "mlbvideo", "mlssoccer", "mojevideo",
+  "monstercat", "moviepilot", "movingimage", "myvideoge", "nascarclassics", "nate", "nateprogram", "naver",
+  "nbcnews", "nebula", "nekohacker", "nest", "nestclip", "netease", "newgrounds", "nfhsnetwork",
+  "nhkforschoolbangumi", "nhkforschoolprogramlist", "nhkforschoolsubject", "nhkradionewspage", "nhkradiru", "nhkradirulive", "nhkvod", "nhkvodprogram",
+  "niconico", "niconicouser", "nicovideo", "noodlemagazine", "nosnlarticle", "nova", "novaembed", "nowcanal",
+  "nowness", "nrk", "nrkplaylist", "nrkradiopodkast", "nrkskole", "nrktv", "nrktvdirekte", "nrktvepisode",
+  "nrktvepisodes", "nrktvseason", "ntslive", "nuvid", "nytimes", "nytimesarticle", "nytimescookingguide", "nytimescookingrecipe",
+  "odnoklassniki", "omnyfm", "omnyfmplaylist", "omnyfmshow", "ondemandkorea", "ondemandkoreaprogram", "onefootball", "oneplacepodcast",
+  "onsen", "outsidetv", "palcomp3", "panopto", "panoptolist", "panoptoplaylist", "paramountpressexpress", "parliamentlivetv",
+  "parlview", "pbs", "philharmoniedeparis", "piapro", "picarto", "pinterest", "pinterestcollection", "playerfm",
+  "polskieradio", "prankcast", "prankcastpost", "pyvideo", "qingting", "radiocanada", "radioradicale", "rai",
+  "raicultura", "rainews", "raiplay", "raiplaylive", "raiplayplaylist", "raisudtirol", "rcs", "rcsembeds",
+  "rcsvarious", "rctiplus", "rctiplusseries", "rctiplustv", "reverbnation", "rokfin", "rottentomatoes", "rtvees",
+  "rtvslosi", "rutube", "s4c", "s4cseries", "sciencechannel", "screen9", "screencastify", "scrippsnetworks",
+  "sen", "senategov", "sharepoint", "shemaroome", "showroom", "shugiinitvvod", "skeb", "slideslive",
+  "sohu", "sohuv", "soop", "soundcloud", "soundcloudembed", "soundgasm", "southparkcccom", "southparkstudioscouk",
+  "sovietscloset", "sovietsclosetplaylist", "spiegel", "spreaker", "spreakershow", "sproutvideo", "srgssrplay", "stacommulive",
+  "stacommuvod", "steam", "steamcommunity", "steamcommunitybroadcast", "streaks", "streamable", "streetvoice", "taptapapp",
+  "taptapappintl", "taptapmoment", "taptappostintl", "teamtreehouse", "tedembed", "tedplaylist", "tedseries", "tedtalk",
+  "telegram", "thechosen", "thehighwire", "thesun", "theweatherchannel", "tiktok", "tokfm", "toutiao",
+  "trtcocukvideo", "tubetugraz", "tubetugrazseries", "tumblr", "tunein", "tv2playhu", "tv2playserieshu", "tv5unis",
+  "tvnoe", "tvopengr", "tvw", "twitch", "twitter", "ulizaplayer", "ulizaportal", "unitednationswebtv",
+  "videa", "videoarnessi", "videokenplayer", "vidio", "vidiolive", "vidiopremier", "vidlii", "vidly",
+  "vidyard", "vimeo", "visir", "vk", "vkplay", "vkplaylive", "vmtiktok", "vocaroo",
+  "volejtv", "washingtonpost", "wdrelefant", "webarchive", "webofstories", "webofstoriesplaylist", "weibo", "weibouser",
+  "weibovideo", "wetv", "wetvseries", "weverse", "weverselive", "weverselivetab", "weversemedia", "weversemediatab",
+  "weversemoment", "whyp", "wikimediaorg", "wistia", "wistiachannel", "wistiaplaylist", "wsj", "wsjarticle",
+  "wykop", "yandexvideo", "yandexvideopreview", "yappyprofile", "yleareena", "youtube", "youtubelivestreamembed", "youtubeytbe",
+  "zdf", "zhihu", "zoom", "zype",
+  ],
+  fetch: [
+  "3qsdn", "abematv", "abematvtitle", "agalega", "allstar", "allstarprofile", "altcensored", "anderetijden",
+  "apple", "art19", "art19show", "atscaleconfevent", "audioboom", "azmedien", "baiduvideo", "biobiochiletv",
+  "bpb", "buzzfeed", "camfmepisode", "camfmshow", "cbslocal", "cbslocalarticle", "cbslocallive", "cbsnews",
+  "charlierose", "cnn", "ctsnews", "cultureunplugged", "democracynow", "dvtv", "epicon", "epiconseries",
+  "ertflix", "footyroom", "fox9", "fox9news", "franceculture", "francetv", "funk", "gbnews",
+  "getcourseru", "getcourseruplayer", "godresource", "hitrecord", "hrfernsehen", "hungama", "hungamaalbumplaylist", "hungamasong",
+  "iheartradio", "indavideoembed", "infoq", "islamchannel", "islamchannelseries", "itv", "itvbtcc", "ivi",
+  "ivideon", "joj", "la7it", "lastfm", "lastfmplaylist", "lastfmuser", "lbry", "le",
+  "leplaylist", "matchtv", "mave", "mediaset", "mediasetshow", "megaphonefm", "monstersiren", "myspace",
+  "n1info", "nbcstations", "netzkino", "nexx", "nexxembed", "nflcom", "nobelprize", "nrktvseries",
+  "ntvru", "nzherald", "nzz", "on24", "orf", "packtpub", "packtpubcourse", "pgatour",
+  "podbayfm", "podbayfmchannel", "podchaser", "premiershiprugby", "qqmusic", "radiofrance", "radiofrancelive", "radiofrancepodcast",
+  "radiofranceprofile", "radiofranceprogramschedule", "raiplaysound", "raiplaysoundlive", "raiplaysoundplaylist", "rinsefm", "rinsefmartistplaylist", "royalive",
+  "rozhlas", "rozhlasvltava", "rtdocumentry", "rtdocumentryplaylist", "rtnews", "rtp", "rtvckaltura", "rtvcplay",
+  "rtvcplayembed", "rudovideo", "ruv", "ruvis", "sapo", "screencast", "seznamzpravy", "seznamzpravyarticle",
+  "simplecast", "sina", "streamcz", "stvr", "tarangplus", "tbsjpepisode", "tbsjpplaylist", "tbsjpprogram",
+  "teamcoco", "tele5", "telecinco", "theguardianpodcast", "theguardianpodcastplaylist", "thisamericanlife", "thisoldhouse", "thisvid",
+  "thisvidmember", "thisvidplaylist", "threespeak", "threespeakuser", "tmz", "toongoggles", "truth", "tv2",
+  "tv2article", "tv2dk", "tvanouvelles", "tvanouvellesarticle", "tvc", "tvcarticle", "tvo", "vbox7",
+  "videopress", "voxmedia", "vqq", "vrsquare", "wdr", "wdrpage", "wyborcza", "wyborczapodcast",
+  "ximalaya", "yfanefa", "zapiks", "zingmp3",
+  ],
+  login: [
+  "animalplanet", "dangalplay", "destinationamerica", "douyin", "dropout", "dropoutseason", "eplus", "espn",
+  "espnarticle", "floatplane", "floatplanechannel", "hotstar", "hotstarprefix", "ixigua", "laxarxames", "learningonscreen",
+  "peloton", "qdance", "reddit", "sauceplus", "saucepluschannel", "stageplusvodconcert", "tennistv", "travelchannel",
+  "vtm", "watchespn", "wrestleuniverse", "zaiko", "zaikoeticket", "zan",
+  ],
+  geo: [
+  "hollywoodreporter", "hollywoodreporterplaylist", "mxplayer", "nationalgeographictv", "nbcolympics", "southparkde", "southparklat", "vh1com",
+  ],
+  dead: [
+  "7plus", "alura", "aluracourse", "amara", "amhistorychannel", "audimedia", "banbye", "banbyechannel",
+  "bannedvideo", "berufetv", "bet", "biography", "bostonglobe", "brainpop", "brainpopell", "brainpopesp",
+  "brainpopfr", "brainpopil", "brainpopjr", "caltrans", "canal1", "ceskatelevize", "cielotvit", "cinetecamilano",
+  "cpac", "cracked", "daumnet", "discoveryplus", "discoveryplusindia", "discoveryplusindiashow", "discoveryplusitaly", "disney",
+  "drbonanza", "drtv", "ebaumsworld", "eroprofile", "ertwebtv", "europarlwebstream", "faznet", "filmweb",
+  "foodnetwork", "freetv", "freetvmovies", "glide", "go", "googledrive", "hbo", "hetklokhuis",
+  "historicfilms", "ignarticle", "igncom", "ignvideo", "israelnationalnews", "kakao", "kukululive", "lefigarovideoembed",
+  "lefigarovideosection", "life", "litv", "lumni", "mdr", "mediaklikk", "metacritic", "mewatch",
+  "msn", "murrtube", "myspass", "myvidster", "ndr", "njoy", "nonktube", "novaplay",
+  "npo", "nponl", "ocwmitedu", "onetmvp", "onetpl", "onettv", "parler", "pbskids",
+  "peertv", "periscope", "radiokapital", "radiozetpodcast", "radlive", "rbgtum", "rbgtumcourse", "rbgtumnewcourse",
+  "redbull", "redbullembed", "redbulltvrrncontent", "rtllu", "rtllulive", "rtlluradio", "rtlnl", "rtrfm",
+  "safari", "screencastomatic", "scrolller", "servus", "shiey", "shugiinitvliveroom", "slutload", "sporteurope",
+  "sverigesradio", "techtvmitedu", "telequebec", "telequebecemission", "telequebeclive", "telequebecsquat", "telequebecvideo", "theintercept",
+  "theplatform", "theplatformfeed", "tlc", "toggle", "toggo", "trtworld", "tv4", "tvp",
+  "tvplayhome", "tweakers", "uolcombr", "uplynk", "ustream", "ustudio", "viu", "viuottindonesia",
+  "vodplatform", "vpro", "wimbledon", "wimtv", "worldstarhiphop", "xboxclips", "yahoo", "yandexdisk",
+  ],
+  broken: [
+  "56com", "9news", "academicearth", "adn", "adnseason", "adultswim", "aenetworks", "aitubekzvideo",
+  "aliexpresslive", "allocine", "amadeustv", "angel", "ant1newsgr", "aparat", "arteskyit", "audiomack",
+  "beatport", "bibeltv", "bigo", "bild", "bloggercom", "brilliantpala", "btvplus", "businessinsider",
+  "canalalpha", "canalc2tv", "canalplus", "caracoltvplay", "cellebrite", "cineverse", "cineversedetails", "ciscolivesearch",
+  "ciscolivesession", "cjsw", "clipchamp", "cnnindonesia", "corus", "cozytv", "cp24", "croatianfilm",
+  "crowdbunker", "crowdbunkerchannel", "crtvg", "cspan", "cspancongress", "cuntvcojp", "cybrary", "cybrarycourse",
+  "dagelijksekost", "dailywire", "dailywirepodcast", "damtomo", "daystar", "dbtv", "deuxm", "deuxmnews",
+  "digitalconcerthall", "digiview", "discoverynetworksde", "discoveryplusitalyshow", "dlive", "douyushow", "douyutv", "dplay",
+  "drtalks", "duoplay", "ebay", "elonet", "elpais", "espncricinfo", "ettutv", "europeantour",
+  "euscreen", "fczenit", "fifa", "fivethirtyeight", "fox", "foxsports", "fptplay", "freespeechorg",
+  "frontendmasters", "frontendmasterscourse", "frontendmasterslesson", "funker530", "gamedevtvdashboard", "gamespot", "gamestar", "gedidigital",
+  "giantbomb", "goodgame", "gopro", "gotostage", "graspop", "gronkh", "groupon", "hidive",
+  "history", "hrti", "hrtiplaylist", "hseproduct", "hseshow", "huajiao", "huffpost", "hytale",
+  "ilpost", "imdb", "inc", "iprima", "iprimacnn", "iqcom", "iqiyi", "itprotv",
+  "itprotvcourse", "ivoox", "jove", "khanacademy", "kicker", "kickstarter", "kinopoisk", "kompasvideo",
+  "ku6", "laracasts", "lci", "lemonde", "likee", "listennotes", "lnk", "loc",
+  "locipo", "locipoplaylist", "magentamusik", "maoritv", "massengeschmacktv", "mediaite", "mediasitecatalog", "meipai",
+  "melonvod", "minds", "mirrativ", "mirrorcouk", "mixlr", "mixlrrecoring", "mochavideo", "mtv",
+  "mujrozhlas", "museai", "musescore", "mx3", "mx3neo", "mx3volksmusik", "mzaalo", "nbc",
+  "netappcollection", "netappvideo", "newspicks", "newsy", "nfb", "nhlcom", "nickcom", "niconicochannelplus",
+  "ninaprotocol", "nintendo", "noicepodcast", "npr", "ntvde", "nzonscreen", "oftv", "oftvplaylist",
+  "olympicsreplay", "ondemandchinaepisode", "pandatv", "parti", "patreon", "pearvideo", "peekvids", "performgroup",
+  "phoenixde", "photobucket", "pialive", "pinkbike", "platzi", "platzicourse", "playerskyit", "playsuisse",
+  "playtv", "playvids", "pluralsight", "pokergo", "pokergocollection", "polsatgo", "popcorntimes", "popcorntv",
+  "pr0gramm", "presstv", "prxaccount", "prxseries", "prxstories", "prxstory", "puhutv", "radio1be",
+  "raywenderlich", "raywenderlichcourse", "redbulltv", "ridehome", "roosterteeth", "roosterteethseries", "rte", "rumble",
+  "rumblechannel", "rumbleembed", "ruptly", "samplefocus", "sangiin", "sangiininstruction", "sbs", "sbscokr",
+  "schooltv", "screenrec", "shahid", "shahidshow", "shugiinitvlive", "sky", "skyit", "skynewsau",
+  "slideshare", "smotrim", "snapchatspotlight", "softwhiteunderbelly", "sonyliv", "sonylivseries", "southparkstudioscombr", "southparkstudiosnu",
+  "sport5", "startrek", "startv", "storyfire", "storyfireseries", "storyfireuser", "stv", "subsplash",
+  "substack", "svt", "syfy", "sztvhu", "tbs", "tele13", "telebruxelles", "telecaribeplay",
+  "telegraaf", "telewebion", "tf1", "theatercomplextown", "thestar", "toutv", "trueid", "trunews",
+  "tubitv", "tv2dkbornholmplay", "tv5monde", "tv8it", "tvaplus", "tvdfbde", "tver", "tvigle",
+  "tviplayer", "twitcasting", "twitcastinglive", "twitcastinguser", "udemy", "udnembed", "unistra", "urplay",
+  "usanetwork", "usatoday", "veo", "vevo", "vevoplaylist", "videoskyit", "vidsio", "viidea",
+  "vrt", "vrtmax", "vtv", "vtvgo", "wattv", "webcaster", "webcasterfeed", "wevidi",
+  "winsportsvideo", "wnl", "wppilot", "wwe", "xiaohongshu", "xinpianchang", "yandexmusic", "youku",
+  "younowchannel", "younowlive", "younowmoment", "zattoo", "zattoolive", "zattoomovies", "zattoorecordings", "zetlanddkarticle",
+  ],
+  untested: [
+  "bbvtv", "bbvtvlive", "bbvtvrecordings", "ciscowebex", "einsundeinstv", "einsundeinstvlive", "einsundeinstvrecordings", "ewetv",
+  "ewetvlive", "ewetvrecordings", "glattvisiontv", "glattvisiontvlive", "glattvisiontvrecordings", "lecturiodecourse", "mnettv", "mnettvlive",
+  "mnettvrecordings", "netplustv", "netplustvlive", "netplustvrecordings", "osnateltv", "osnateltvlive", "osnateltvrecordings", "quantumtv",
+  "quantumtvlive", "quantumtvrecordings", "radiko", "radikoradio", "saktv", "saktvlive", "saktvrecordings", "salttv",
+  "salttvlive", "salttvrecordings", "srgssr", "ufctv", "voxmediavolume", "vtxtv", "vtxtvlive", "vtxtvrecordings",
+  "walytv", "walytvlive", "walytvrecordings",
+  ],
+};
+
+/**
+ * Domains the app resolves itself (own API or matching), not
+ * through yt-dlp's extractor: the measured yt-dlp tier does
+ * not describe them. Only aparat.com is measured at all (its
+ * yt-dlp extractor is broken; the app's own Aparat API is the
+ * path that works), so it is the only override here.
+ */
+const SITE_OWN_DOMAINS = ['aparat.com'];
+
+const _statusByKey = new Map();
+for (const [tier, keys] of Object.entries(SITE_STATUS)) {
+  for (const k of keys) if (!_statusByKey.has(k)) _statusByKey.set(k, tier);
+}
+/** The measured tier of a site (by name), or null when unmeasured. */
+function statusFor(name) {
+  return _statusByKey.get(siteKey(name)) || null;
+}
+const _tierRank = { proven: 0, fetch: 1, login: 2, geo: 3, dead: 4, broken: 5, untested: 6 };
+const _statusByDomain = new Map();
+for (const [key, dom] of Object.entries(SITE_DOMAINS)) {
+  const t = _statusByKey.get(key);
+  if (!t) continue;
+  const prev = _statusByDomain.get(dom);
+  if (!prev || _tierRank[t] < _tierRank[prev]) _statusByDomain.set(dom, t);
+}
+/** Best measured tier for a host, walking parent domains;
+ * null when nothing is measured for it (or it is resolved
+ * by the app itself). A bare two-label host also tries
+ * its first label as a site key: the audit table keys some
+ * sites by their media host (reddit -> redditmedia.com),
+ * so reddit.com would otherwise miss its login tier.
+ * The key fallback only runs on bare domains, never on
+ * subdomains, so a news.bbc.co.uk never inherits a stray
+ * "news" tier. */
+function statusForDomain(host) {
+  const h = String(host || '').toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+  if (!h) return null;
+  if (SITE_OWN_DOMAINS.some((d) => h === d || h.endsWith('.' + d))) return null;
+  let cur = h;
+  for (;;) {
+    const t = _statusByDomain.get(cur);
+    if (t) return t;
+    if (cur.split('.').length === 2) {
+      const k = _statusByKey.get(cur.split('.')[0]);
+      if (k) return k;
+    }
+    const dot = cur.indexOf('.');
+    if (dot < 0) return null;
+    cur = cur.slice(dot + 1);
+  }
+}
+/** True when the host belongs to the measured catalogue:
+ * a real download was proven, the site reads fine, or it
+ * only needs a sign-in. Broken, dead, geo-locked and
+ * untested hosts are not catalogued (their links still go
+ * through the generic download flow). */
+function isCataloguedDomain(host) {
+  const t = statusForDomain(host);
+  return t === 'proven' || t === 'fetch' || t === 'login';
+}
+const siteDataApi = { SITE_DOMAINS, SITE_DROP, siteKey, domainFor, isDroppedSite, SITE_STATUS, statusFor, statusForDomain, isCataloguedDomain, SITE_OWN_DOMAINS };
 if (typeof module !== 'undefined' && module.exports) module.exports = siteDataApi;
 if (typeof window !== 'undefined') window.KamanSiteData = siteDataApi;

@@ -190,9 +190,33 @@ function isSupportedUrl(url) {
   return isKnownHost(url) || isDirectFileUrl(url);
 }
 
+/**
+ * The measured tier of a URL's host (v5.1.0, from the full-test
+ * truth table via src/sitedata.js): proven / fetch / login, or
+ * null when the host is unmeasured or resolved by the app itself.
+ * This is the catalogue view only - it never decides whether a
+ * download may be tried (see isSupportedUrl).
+ */
+function catalogueTierFor(url) {
+  const h = svcHostOf(url);
+  if (!h) return null;
+  if (!svcSiteData || !svcSiteData.statusForDomain) return null;
+  return svcSiteData.statusForDomain(h);
+}
+
+/** True when the URL belongs to the measured catalogue (proven,
+ * fetch-verified, or login-required). Broken, dead, geo-locked
+ * and untested hosts are not catalogued: their links fall through
+ * to the generic flow, where the download engine still tries them. */
+function isCatalogued(url) {
+  const t = catalogueTierFor(url);
+  return t === 'proven' || t === 'fetch' || t === 'login';
+}
+
 const serviceApi = {
   SERVICES, PRUNED_HOSTS, serviceForUrl, serviceById, serviceHosts,
   isKnownHost, isDirectFileUrl, isSupportedUrl, svcHostOf, svcHostMatches,
+  catalogueTierFor, isCatalogued,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = serviceApi;
 if (typeof window !== 'undefined') window.KamanServices = serviceApi;
