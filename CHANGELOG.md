@@ -66,6 +66,14 @@ page is radically simpler.
   fails does the app try its separate connection as a fallback;
   a failure on an Iranian address is never hidden by a silent
   reroute, and the fallback is a visible retry like any other.
+  One leak the live check caught and this version closes:
+  plain file downloads used to start through the app's web
+  session even for these hosts, and the session's connection
+  follows the tunnel - an Iranian file could sit at 0% on the
+  tunnel while its direct route was wide open. A download
+  whose route is pinned (these hosts, or the user's
+  own-connection mode) now starts on the plain downloaders,
+  direct.
 - **The YouTube page is radically simpler.** The duplicate
   Search and Playlists buttons are gone (search stays, above
   the link box, and a playlist link still opens its list through
