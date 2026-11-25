@@ -37,6 +37,17 @@ page is radically simpler.
   one download still wins over both. The row sits quietly under
   the link box and is written plainly in all seven languages.
 
+### Pinned by regression tests
+
+- **Program installers and archives offered on a page are
+  files like any other.** A page linking a program installer
+  (.exe, .msi) or an archive (.rar, beside .zip and .7z) lists
+  them in a scan, a pasted direct link takes the file flow, and
+  the download lands under the same exact-size verification as
+  every other file. The classification itself is older; this
+  release verifies the whole chain end to end and pins it with
+  tests so it cannot silently fall out.
+
 ### Changed
 
 - **Iranian sites connect directly first.** .ir addresses and

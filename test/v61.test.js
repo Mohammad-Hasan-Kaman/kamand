@@ -525,3 +525,75 @@ test('P5 platform page: one way to do each thing', () => {
   assert.ok(head > -1 && search > head && paste > search && dir > paste && login > dir,
     'the platform page reads top to bottom: name, search, paste, folder, sign-in');
 });
+
+/* ============ P6: program installers and archives (owner) ==========
+ * Owner addition, 2026-11-25: a page offering a program installer
+ * (.exe) or an archive (.rar) must list them in a scan and download
+ * them like any other file. The classification already lived in
+ * files.js FILE_EXTS (exe/msi/rar sit beside zip/7z); these tests
+ * pin the whole chain - page scan, direct paste, and a byte-exact
+ * landing under the P0 size verification - so the behaviour cannot
+ * silently fall out again. */
+
+test('P6 files: installer and archive extensions classify as files', () => {
+  for (const u of [
+    'https://example.com/get/Setup.exe',
+    'https://example.com/get/drivers.rar',
+    'https://example.com/get/tool.msi',
+    'https://example.com/get/pack.zip',
+    'https://example.com/get/pack.7z',
+  ]) {
+    assert.equal(FL.classifyFileUrl(u), 'file', `paste flow: ${u}`);
+    assert.equal(PS.scanKindOf(u), 'file', `scan flow: ${u}`);
+  }
+});
+
+test('P6 scan: a page offering one .exe and one .rar lists exactly those two', () => {
+  const page = 'https://example.com/download/';
+  const html = '<html><head><title>Get the program</title></head><body>'
+    + '<a href="/download/">Home</a>'
+    + '<a href="Setup.exe">Download the program</a>'
+    + '<a href="extras.rar">Extra files pack</a>'
+    + '<a href="/about">About</a>'
+    + '</body></html>';
+  const r = PS.parsePageFiles(html, page);
+  assert.equal(r.items.length, 2, `expected exactly the two files, got: ${r.items.map((i) => i.name).join(', ')}`);
+  assert.deepEqual(
+    r.items.map((i) => [i.name, i.kind]).sort(),
+    [['Setup.exe', 'file'], ['extras.rar', 'file']],
+  );
+});
+
+const EXE_BODY = Buffer.alloc(4096, (i) => (i * 7) % 253);
+const RAR_BODY = Buffer.alloc(3000, (i) => (i * 13) % 251);
+
+test('P6 download: the .exe fixture lands byte-exact under the size check', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));
+  const part = path.join(dir, 'Setup.exe.part');
+  const calls = [];
+  const server = () => ({ status: 200, contentLength: EXE_BODY.length, body: EXE_BODY });
+  const r = await PS.runResumable(makeAttempt(server, part, calls), { sleep: noSleep });
+  assert.equal(r.size, EXE_BODY.length);
+  assert.deepEqual(fs.readFileSync(part), EXE_BODY);
+});
+
+test('P6 download: the .rar fixture, cut once, resumes and lands byte-exact', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));
+  const part = path.join(dir, 'extras.rar.part');
+  const calls = [];
+  const server = (partSize) => {
+    if (partSize === 0) {
+      // promises the whole archive, closes cleanly after 1200 bytes
+      return { status: 200, contentLength: RAR_BODY.length, body: RAR_BODY.subarray(0, 1200) };
+    }
+    return {
+      status: 206, contentLength: RAR_BODY.length - partSize,
+      contentRange: `bytes ${partSize}-${RAR_BODY.length - 1}/${RAR_BODY.length}`,
+      body: RAR_BODY.subarray(partSize),
+    };
+  };
+  const r = await PS.runResumable(makeAttempt(server, part, calls), { sleep: noSleep });
+  assert.equal(r.size, RAR_BODY.length);
+  assert.equal(calls.length, 2, 'the cut archive resumed instead of completing short');
+  assert.deepEqual(fs.readFileSync(part), RAR_BODY);
+});
