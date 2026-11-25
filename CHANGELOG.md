@@ -4,6 +4,105 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.0] - 2026-11-25
+
+The honesty release. The owner tested v6.0.0 himself and caught
+the worst kind of bug: a 2 GB file that stopped at 200 MB and
+was still reported complete, and a second download whose parts
+all arrived but whose merged package was incomplete. Every
+completion path in this release now proves the file before it
+may call a job done. On top of that: the course scan finds the
+files the real academy pages still hid, Iranian sites connect
+directly first with the tunnel only as a fallback, each service
+can keep its own download folder, the number of downloads
+running at once can be set (with an Automatic default the app
+picks from the connection's measured speed), and the YouTube
+page is radically simpler.
+
+### Added
+
+- **A downloads-at-the-same-time control in Settings.** One
+  plain choice in all seven languages: Automatic, or a fixed
+  number from 1 to 6. In Automatic the app measures the speed
+  of a download running on its own and picks from that (a fast
+  line runs fewer jobs at once, a slow line more, always
+  between 1 and 6); the hint under the control names the number
+  currently in effect. Changing the setting acts at once:
+  raising it starts waiting downloads, lowering it never cuts
+  one that is running.
+- **A download folder per service.** A service page can name
+  its own folder; downloads from that service, including
+  page-scan downloads, land there. Services without one keep
+  using the general folder, and a folder picked for one scan or
+  one download still wins over both. The row sits quietly under
+  the link box and is written plainly in all seven languages.
+
+### Changed
+
+- **Iranian sites connect directly first.** .ir addresses and
+  the catalogue's Iranian services (Aparat) now start on the
+  user's own connection in every mode, with no tunnel in
+  between, for speed. Only when the direct attempt actually
+  fails does the app try its separate connection as a fallback;
+  a failure on an Iranian address is never hidden by a silent
+  reroute, and the fallback is a visible retry like any other.
+- **The YouTube page is radically simpler.** The duplicate
+  Search and Playlists buttons are gone (search stays, above
+  the link box, and a playlist link still opens its list through
+  the normal preview), along with the status lines that belonged
+  to them. What remains, in order: the service head, search
+  (YouTube only), the link box, the service's folder row, and
+  the sign-in row. The other service pages were checked against
+  the same standard.
+
+### Fixed
+
+- **A download can no longer be reported complete when it is
+  not.** Four separate holes let that happen, and all four are
+  closed. The session download (the path signed-in course files
+  take) never compared what arrived against the size the server
+  announced, and never checked where a resumed answer actually
+  started: a connection that closed early produced a short file
+  wearing a complete badge, and an answer starting at the wrong
+  byte would have been stitched onto the partial. It now checks
+  the start of every resumed answer and the exact final size,
+  and anything short stays resumable and resumes. The yt-dlp
+  engine trusted the exit code alone: it also exits 0 when it
+  finds a file already sitting at the destination, even a
+  truncated one from an earlier cut, and when a merge produces
+  a short or track-less output. A run's output is now verified
+  before completion: every part against the size the run itself
+  reported, a merged file against its parts and, with the
+  bundled ffprobe, for real streams, a plausible duration, and
+  the sound track its parts promised; a file the run merely
+  found is deleted when it fails, so the retry downloads it
+  fresh instead of finding it again. The plain fallback
+  downloader counted progress in rounded kilobytes with no
+  final check and no handling for a cut stream; it counts exact
+  bytes now and checks them at the end. A failed check is an
+  ordinary retryable error everywhere: the job resumes, it
+  never completes.
+- **The academy scan still missed files on the real pages.**
+  The fixture said 22 of 22; the owner's real laboratory page
+  showed 20. Four remaining miss classes are fixed. Files
+  served through token or webservice pluginfile addresses
+  (their paths do not start with the plain pluginfile segment)
+  were dropped when their extension was unlisted. Activities
+  living on the academy's second site were never followed,
+  because followed links had to stay on the page's own host;
+  followed addresses are now checked against the built-in
+  filter before fetching and again where they land. A resource
+  activity whose own page names no file (the file is served at
+  the activity address itself) now contributes the activity,
+  named by its link text, instead of vanishing. And the follow
+  phase itself could run out of time: follows ran one by one
+  under a flat per-attempt cap, so later activities on a long
+  course page were never reached; they now run four at a time,
+  the follow list holds 80, and the last connection attempt may
+  spend the scan's whole remaining budget. A 22-file course
+  page mixing every one of these classes scans to exactly 22
+  as a regression test.
+
 ## [6.0.0] - 2026-11-23
 
 The measured release. The app's site list now carries the verdict

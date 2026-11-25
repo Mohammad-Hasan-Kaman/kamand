@@ -19,9 +19,10 @@
  *              explicit 'direct' route the main process understands.
  *   'tunnel' - always the tunnel when it is available.
  *
- * Defaults: the five platforms are 'auto'; Aparat is 'direct' - it is
- * an Iranian service, so from Iran the tunnel only adds a detour, and
- * from abroad it stays reachable without one. Aparat has no platform
+ * Defaults: the five platforms are 'auto'; Aparat is 'direct-first' -
+ * it is an Iranian service, so from Iran the tunnel only adds a
+ * detour, and from abroad it stays reachable without one (with the
+ * tunnel as fallback when direct fails, v6.1.0). Aparat has no platform
  * page (its resolver lives in src/aparat.js); it is a routable id
  * here because its URLs need the policy too.
  *
@@ -51,6 +52,25 @@ function isAparatHost(url) {
   return /(^|\.)aparat\.com$/.test(host);
 }
 
+/**
+ * Iranian hosts (v6.1.0, owner's order): every .ir host, plus
+ * Aparat - the one Iranian service the catalogue carries on a
+ * .com domain. These hosts get the 'direct-first' policy: they
+ * connect on the user's own connection with nothing in between
+ * (from Iran that is the fast road, and the tunnel is only a
+ * detour), in EVERY connection mode - but direct-first is not
+ * direct-only: when a direct attempt fails, the app's separate
+ * connection may step in as the fallback (the owner's same-day
+ * correction of the first, harder wording).
+ */
+function isIranianHost(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
+  catch (_) { return false; }
+  if (!host) return false;
+  return /(^|\.)ir$/.test(host) || /(^|\.)aparat\.com$/.test(host);
+}
+
 /** The routable id of a URL: 'aparat' for Aparat, else the detected
  *  platform id, else 'web'. */
 function routeIdForUrl(url, detect) {
@@ -75,16 +95,18 @@ function policyOf(platformRoutes, platformId) {
  * The route policy for one URL (v6.0.0): the platform defaults
  * above, refined by what the full test measured.
  *
- *   - Aparat is 'direct' (its own rule, unchanged).
+ *   - Aparat is 'direct-first' (its own rule; v6.1.0 - it is an
+ *     Iranian service, so the Iranian rule below covers it).
  *   - A detected platform (YouTube, Instagram, ...) keeps its
  *     platform default: the platforms carry their own account
  *     and bot-wall machinery, and their smart route is part of
  *     it. The measured table deliberately does not override
  *     them (one archive-resolver extractor's direct download
  *     once posed as evidence about youtube.com itself).
- *   - An Iranian host (.ir) is 'direct': from Iran it is the
- *     user's own network by definition, and from anywhere else
- *     it answers directly too - the tunnel is only a detour.
+ *   - An Iranian host (.ir) is 'direct-first' (v6.1.0, owner's
+ *     order): direct in every connection mode, for speed, with
+ *     the tunnel as fallback when direct fails - never the
+ *     other way round.
  *   - A site the test proved downloads on the user's own
  *     connection is 'direct' - it never pays the tunnel detour.
  *   - A site that only downloaded through the app's separate
@@ -96,11 +118,9 @@ function policyOf(platformRoutes, platformId) {
  */
 function policyForUrl(url, detect, routeOf) {
   const id = routeIdForUrl(url, detect);
-  if (id === 'aparat') return 'direct';
+  if (id === 'aparat') return 'direct-first';
   if (id !== 'web') return ROUTE_DEFAULTS[id] || 'auto';
-  let host = '';
-  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { /* not a URL */ }
-  if (/(^|\.)ir$/.test(host)) return 'direct';
+  if (isIranianHost(url)) return 'direct-first';
   let measured = null;
   try { measured = typeof routeOf === 'function' ? routeOf(url) : null; } catch (_) { measured = null; }
   if (measured === 'direct') return 'direct';
@@ -118,8 +138,16 @@ function policyForUrl(url, detect, routeOf) {
  *   'tunnel' - the app's own separate connection: everything
  *              rides it, whatever the per-site policy says.
  * An unknown mode value behaves as 'auto'.
+ *
+ * One exception (v6.1.0, owner's order): a 'direct-first' site
+ * policy (Iranian hosts) keeps its direct-first shape in EVERY
+ * mode - including 'tunnel', where the separate connection then
+ * serves as this host's fallback instead of its first route,
+ * and including 'direct', where the fallback stays available
+ * for a host that cannot be reached directly.
  */
 function effectivePolicy(connMode, sitePolicy) {
+  if (sitePolicy === 'direct-first') return 'direct-first';
   if (connMode === 'direct') return 'direct';
   if (connMode === 'tunnel') return 'tunnel';
   return sitePolicy || 'auto';
@@ -131,6 +159,12 @@ function effectivePolicy(connMode, sitePolicy) {
  *   'direct'        -> 'direct' (explicit; main maps it to no proxy
  *                      and skips its route fallback, so the call can
  *                      never leak onto the tunnel)
+ *   'direct-first'  -> 'direct-first' (explicit; main tries the
+ *                      direct route first and the tunnel second -
+ *                      for extraction calls inside withRouteFallback,
+ *                      and for downloads by spawning direct while
+ *                      the queue flips the job to the tunnel if the
+ *                      direct attempt fails)
  *   'tunnel'/'auto' -> the tunnel snapshot. When it is '' the main
  *                      process still does the right thing per call
  *                      kind: downloads wait for the tunnel attempt to
@@ -138,9 +172,10 @@ function effectivePolicy(connMode, sitePolicy) {
  */
 function routeArg(policy, tunnelProxy) {
   if (policy === 'direct') return 'direct';
+  if (policy === 'direct-first') return 'direct-first';
   return tunnelProxy || '';
 }
 
-const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy };
+const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy };
 if (typeof module !== 'undefined' && module.exports) module.exports = routesApi;
 if (typeof window !== 'undefined') window.KamanRoutes = routesApi;

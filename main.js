@@ -435,6 +435,12 @@ ipcMain.handle('net:systemProxy', async (_e, url) => {
 // 'direct' as proxy is an explicit renderer request for a direct route.
 function withProxy(proxy) {
   if (proxy === 'direct') return '';
+  // 'direct-first' (v6.1.0, Iranian hosts): a spawn through this
+  // helper goes DIRECT. The fallback half of direct-first lives
+  // with the callers that can retry - the extraction handlers
+  // use directFirstAttempts() below, downloads are flipped to
+  // the tunnel by the queue when the direct attempt fails.
+  if (proxy === 'direct-first') return '';
   if (proxy) return proxy;
   // Unpinned call: the connection mode decides (v6.0.0). 'direct'
   // never touches the tunnel. 'tunnel' with its route down must
@@ -493,9 +499,20 @@ function routeOrder() {
   if (mode === 'tunnel') return t ? [t] : [];
   return t ? [t, ''] : [''];
 }
-async function withRouteFallback(fn, opts) {
+/**
+ * The attempt order for a 'direct-first' call (v6.1.0): the
+ * user's own connection first, the app's separate connection
+ * second - in every connection mode, per the owner's order for
+ * Iranian hosts. When the tunnel is down the order is just the
+ * direct route.
+ */
+function directFirstAttempts() {
+  const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
+  return t ? ['', t] : [''];
+}
+async function withRouteFallback(fn, opts, attempts) {
   let lastErr = null;
-  for (const p of routeOrder()) {
+  for (const p of attempts || routeOrder()) {
     try { return await fn(p); } catch (e) {
       lastErr = e;
       // A bot wall is the platform's application-level answer, not
@@ -518,6 +535,7 @@ function assertNotBlocked(url) {
 ipcMain.handle('yt:search', async (_e, q, proxy, opts) => {
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.search(q, p, opts), null, directFirstAttempts());
   if (proxy) return yt.search(q, withProxy(proxy), opts);
   return withRouteFallback((p) => yt.search(q, p, opts));
 });
@@ -551,7 +569,9 @@ async function streamMatchInfo(url, proxy, opts) {
     }
   } catch (_) { query = ''; }
   if (!query) return null;
-  const call = (fn) => (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn));
+  const call = (fn) => (proxy === 'direct-first'
+    ? withRouteFallback(fn, null, directFirstAttempts())
+    : (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn)));
   const hit = await call((p) => yt.searchFirst(`${query} audio`, p, opts || null));
   if (!hit) return null;
   const info = await call((p) => yt.info(hit.url, p, opts || null));
@@ -663,7 +683,8 @@ async function playInfo(url, proxy) {
     if (res.ok) meta = gplay.parseStoreMeta(await res.text());
   } catch (_) { /* the icon is decoration; the protocol carries the card */ }
   const locales = gplay.deliveryLocales(state.get('language', 'fa'));
-  const attempts = proxy ? [withProxy(proxy)] : routeOrder();
+  const attempts = proxy === 'direct-first' ? directFirstAttempts()
+    : (proxy ? [withProxy(proxy)] : routeOrder());
   let resolved = null;
   for (const p of attempts) {
     try {
@@ -1134,6 +1155,7 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
     if (matched) return matched;
     throw new Error('stream-match-failed');
   }
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.info(url, p, opts || null), { stopOnBotWall: true }, directFirstAttempts());
   if (proxy) return yt.info(url, withProxy(proxy), opts || null);
   return withRouteFallback((p) => yt.info(url, p, opts || null), { stopOnBotWall: true });
 });
@@ -1141,6 +1163,7 @@ ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true }, directFirstAttempts());
   if (proxy) return yt.playlist(url, withProxy(proxy), opts);
   return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true });
 });
@@ -1190,6 +1213,7 @@ ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId), null, directFirstAttempts());
   if (proxy) return yt.directUrl(url, withProxy(proxy), opts, formatId);
   return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId));
 });
@@ -1369,10 +1393,16 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
       ? Object.assign({}, SCAN_UA, { Range: `bytes=${partSize}-` })
       : SCAN_UA;
     const res = await ses.fetch(url, { headers, signal: ctl.signal });
-    const crm = /\/(\d+)\s*$/.exec(String(res.headers.get('content-range') || ''));
-    const rangeTotal = crm ? Number(crm[1]) : 0;
+    // v6.1.0: the Content-Range is read whole - start, end and
+    // total. The v6 code read only the total, so a 206 whose
+    // body started at the WRONG offset was appended onto the
+    // part and produced a full-size file with shifted bytes:
+    // a "complete" download that was corrupt in the middle.
+    const cr = pagescan.parseContentRange(res.headers.get('content-range'));
+    const rangeTotal = cr ? cr.total : 0;
+    const action = pagescan.webFileResumeAction(partSize, res.status, rangeTotal, cr ? cr.start : undefined);
     if (res.status === 416) {
-      if (pagescan.webFileResumeAction(partSize, 416, rangeTotal) === 'done') {
+      if (action === 'done') {
         return { size: partSize };
       }
       try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
@@ -1380,7 +1410,21 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!res.body) throw new Error('empty response');
-    const append = pagescan.webFileResumeAction(partSize, res.status, rangeTotal) === 'append';
+    if (action === 'mismatch') {
+      // The tail the server offered does not continue this
+      // part. Drop the part and let the resumable loop ask
+      // again from byte zero - never append a shifted tail.
+      try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
+      throw new Error('range mismatch');
+    }
+    if (action === 'append' && rangeTotal > 0 && partSize > rangeTotal) {
+      // The part is LONGER than the file the server now
+      // describes: it belongs to an older or different file.
+      // Keeping it could only corrupt; start clean.
+      try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
+      throw new Error('range refused');
+    }
+    const append = action === 'append';
     // The session fetch follows redirects silently - the host it
     // LANDED on is checked before a single byte is written
     // (v5.0.4, team review): an allowed address that redirects
@@ -1388,6 +1432,18 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     if (providers.isBlocked(res.url || url)) throw new Error('blocked by the built-in filter');
     const bodyLen = Number(res.headers.get('content-length')) || 0;
     const total = append ? (rangeTotal || partSize + bodyLen) : bodyLen;
+    // The size the finished part MUST hold (v6.1.0): known
+    // whenever the server named a total - a range total, or a
+    // plain content length. A body that ends early against a
+    // known total is an incomplete download, never a finished
+    // one: the v6 loop returned whatever had arrived when the
+    // stream closed cleanly, and the job was marked complete
+    // at a fraction of the file (the owner's 2 GB report: 200
+    // MB on disk, "complete" in the queue). 0 = unknown (a
+    // chunked answer names no total; nothing to check against).
+    const expected = append
+      ? (rangeTotal || (bodyLen ? partSize + bodyLen : 0))
+      : bodyLen;
     const out = fs.createWriteStream(partPath, { flags: append ? 'a' : 'w' });
     // Write errors are captured from the START (v5.0.4, team
     // review): the old loop awaited 'drain' with no 'error'
@@ -1437,6 +1493,13 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
       if (outErr) { reject(outErr); return; }
       out.end(() => (outErr ? reject(outErr) : resolve()));
     });
+    if (expected > 0 && received !== expected) {
+      // The bytes on disk are exactly the part's size (the
+      // write stream has ended), so the resumable loop's next
+      // attempt continues from `received` - this throw is a
+      // resume order, not a failure of the job.
+      throw new Error(`incomplete download: ${received} of ${expected} bytes arrived`);
+    }
     return { size: received };
   } finally {
     if (watchdog) clearTimeout(watchdog);
@@ -1637,15 +1700,16 @@ async function renderPageForScan(ses, url, ctl, deadline) {
  * decides whether another route gets a turn. Throws
  * 'scan-cancelled' the moment the user cancels.
  *
- * One deadline covers the whole attempt (v5.0): ~60 s, and
- * never past the scan's shared overall deadline (v5.0.1) -
- * probe, render and follow fetches each get at most what is
- * left of the budget. The unbounded version could hold one
- * attempt open for minutes - and auto mode runs two attempts -
- * behind a single static "scanning…" line. */
-async function attemptScan(url, mode, ctl, overallDeadline) {
+ * One deadline covers the whole attempt: the caller hands in
+ * the attempt's deadline (~60 s for an attempt that has a
+ * sibling coming, the scan's whole remaining budget for the
+ * last one, v6.1.0) - probe, render and follow fetches each
+ * get at most what is left of it. The unbounded version could
+ * hold one attempt open for minutes - and auto mode runs two
+ * attempts - behind a single static "scanning…" line. */
+async function attemptScan(url, mode, ctl, attemptDeadline) {
   const ses = await scanSession(mode);
-  const deadline = Math.min(Date.now() + 60000, overallDeadline || Infinity);
+  const deadline = attemptDeadline || Infinity;
   const left = () => Math.max(0, deadline - Date.now());
   throwIfScanAborted(ctl);
   // Probe on the scan session first: a non-page response is itself
@@ -1716,23 +1780,37 @@ async function attemptScan(url, mode, ctl, overallDeadline) {
   const followLinks = pagescan.isLeafActivityPage(finalUrl)
     ? []
     : pagescan.parseFollowLinks(html, finalUrl);
+  // The follows run four at a time (v6.1.0): strictly sequential
+  // fetches over a slow route spent the whole attempt budget on
+  // the first activities of a long course page, and every
+  // activity past the budget line silently contributed nothing
+  // - files the page really carried never reached the list.
+  // Order is preserved (Promise.all keeps it), the budget break
+  // still applies between batches, and each result carries its
+  // link address: the merge's resource fallback needs it.
   const followResults = [];
-  for (const link of followLinks) {
+  for (let b = 0; b < followLinks.length; b += 4) {
     if (left() <= 2000) break;
     throwIfScanAborted(ctl);
-    try {
-      const r = await ses.fetch(link.url, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(12000, left())) });
-      if (!r.ok) continue;
-      const ct = String(r.headers.get('content-type') || '');
-      const furl = r.url || link.url;
-      if (providers.isBlocked(furl)) continue; // redirect to a blocked host (v5.0.4)
-      if (/text\/html|xhtml/i.test(ct)) {
-        const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
-        followResults.push({ finalUrl: furl, isHtml: true, html: fh, linkText: link.text });
-      } else {
-        followResults.push({ finalUrl: furl, isHtml: false, html: '', linkText: link.text });
-      }
-    } catch (_) { /* one dead activity must not sink the scan */ }
+    const batch = followLinks.slice(b, b + 4);
+    const settled = await Promise.all(batch.map(async (link) => {
+      // Follow links may cross hosts since v6.1.0 - the filter
+      // check therefore happens per link, before the fetch.
+      if (providers.isBlocked(link.url)) return null;
+      try {
+        const r = await ses.fetch(link.url, { headers: SCAN_UA, signal: scanSignal(ctl, Math.min(12000, left())) });
+        if (!r.ok) return null;
+        const ct = String(r.headers.get('content-type') || '');
+        const furl = r.url || link.url;
+        if (providers.isBlocked(furl)) return null; // redirect to a blocked host (v5.0.4)
+        if (/text\/html|xhtml/i.test(ct)) {
+          const fh = (await r.text()).slice(0, 8 * 1024 * 1024);
+          return { finalUrl: furl, isHtml: true, html: fh, linkText: link.text, linkUrl: link.url };
+        }
+        return { finalUrl: furl, isHtml: false, html: '', linkText: link.text, linkUrl: link.url };
+      } catch (_) { return null; /* one dead activity must not sink the scan */ }
+    }));
+    for (const r of settled) if (r) followResults.push(r);
   }
   const items = pagescan.mergeFollowItems(parsed.items, followResults);
   let loginPath = false;
@@ -1800,7 +1878,11 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
     // list routes every one of them.
     const connMode = state.get('tunnelMode', 'auto');
     let modes;
-    if (connMode === 'direct') modes = ['direct'];
+    // A direct-first address (an Iranian host, v6.1.0) outranks
+    // the connection mode: direct first in every mode, the
+    // app's separate connection second when it is up.
+    if (proxy === 'direct-first') modes = (tunnel && tunnel.usingTunnel) ? ['direct', 'tunnel'] : ['direct'];
+    else if (connMode === 'direct') modes = ['direct'];
     else if (connMode === 'tunnel') modes = ['tunnel'];
     else if (proxy === 'direct') modes = ['direct'];
     else if (proxy) modes = [String(proxy)];
@@ -1822,7 +1904,17 @@ ipcMain.handle('page:scan', async (_e, url, proxy) => {
       // stands, instead of a fresh attempt born with no time.
       if (lastResult && Date.now() >= overallDeadline) break;
       try {
-        const r = await attemptScan(url, mode, ctl, overallDeadline);
+        // The last attempt may spend everything that is left
+        // of the shared budget (v6.1.0): the flat ~60 s cap per
+        // attempt starved the follow phase of a single-mode
+        // scan - a slow page render plus dozens of sequential
+        // activity fetches ran out of time before the later
+        // activities were ever asked, and their files silently
+        // never joined the list.
+        const attemptDeadline = (i === modes.length - 1)
+          ? overallDeadline
+          : Math.min(Date.now() + 60000, overallDeadline);
+        const r = await attemptScan(url, mode, ctl, attemptDeadline);
         lastResult = r;
         lastResultMode = mode;
         if (r.items.length || r.needsLogin || i === modes.length - 1) {

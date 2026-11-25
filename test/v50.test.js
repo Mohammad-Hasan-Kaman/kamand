@@ -151,8 +151,12 @@ test('v50 scan: every wait in the scan path is bounded (source pins)', () => {
     || /raceTimeout\([\s\S]{0,120}?executeJavaScript/.test(mainJs),
     'the render script calls are raced');
   assert.match(mainJs, /Math\.min\(10000, left\(\)\)/, 'script calls cap at ~10 s of remaining budget');
-  assert.match(mainJs, /const deadline = Math\.min\(Date\.now\(\) \+ 60000, overallDeadline \|\| Infinity\);/,
-    'one ~60 s deadline per attempt, capped by the shared overall deadline (v5.0.1)');
+  assert.match(mainJs, /const attemptDeadline = \(i === modes\.length - 1\)/,
+    'the last attempt may spend the whole remaining budget (v6.1.0: the flat ~60 s cap starved the follow phase of single-mode scans)');
+  assert.match(mainJs, /Math\.min\(Date\.now\(\) \+ 60000, overallDeadline\)/,
+    'an attempt with a sibling coming keeps the ~60 s cap (v5.0.1)');
+  assert.match(mainJs, /const deadline = attemptDeadline \|\| Infinity;/,
+    'attemptScan runs on the deadline its caller hands in');
   assert.match(mainJs, /ipcMain\.handle\('page:scan-cancel'/, 'the cancel handler is registered');
   assert.match(mainJs, /if \(scanCtl\) throw new Error\('scan-busy'\)/, 'the concurrency guard is in the handler');
 });
@@ -232,7 +236,7 @@ test('v50 home: the connection line lives on Home too (P2)', () => {
 
 test('v50 rename: Kemand is the display name; the data folder keeps its name', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.match(pkg.version, /^6\.0\.\d+$/, 'the 6.0.x line (v6.0.0 was a major bump at the owner\'s order; patch bumps do not re-pin this test)');
+  assert.match(pkg.version, /^6\.1\.\d+$/, 'the 6.1.x line (v6.0.0 was a major bump at the owner\'s order; v6.1.0 is its fix-and-feature successor; patch bumps do not re-pin this test)');
   assert.equal(pkg.productName, 'Kemand', 'the display name changed');
   assert.equal(pkg.build.productName, 'Kemand');
   assert.equal(pkg.name, 'kamantube', 'the package name did NOT change');

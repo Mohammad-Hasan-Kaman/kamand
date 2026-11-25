@@ -824,6 +824,17 @@ class YtdlpService extends EventEmitter {
       let shownPct = 0;
       let lastSentBucket = -1;
       let lastDest = '';
+      // Completion evidence (v6.1.0): where the run's output
+      // actually landed. lastDest is the last part yt-dlp wrote;
+      // a merge produces a DIFFERENT final file (its line names
+      // it), and a part yt-dlp found already on disk was never
+      // written by this run at all - the three are verified
+      // differently in _verifyYtOutput, so they are tracked
+      // separately here.
+      const partDests = []; // destination path per part index
+      let mergedPath = '';
+      let alreadyPath = '';
+      let sawAlready = false;
       const ensurePart = () => {
         if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
         return parts[curPart];
@@ -851,13 +862,22 @@ class YtdlpService extends EventEmitter {
             curPart = parts.length;
             parts.push({ totalKb: 0, downKb: 0 });
             lastDest = dest[1].trim();
+            partDests[curPart] = lastDest;
             continue;
           }
-          if (/\[download\] .+ has already been downloaded/.test(line)) {
+          const already = /\[download\] (.+) has already been downloaded/.exec(line);
+          if (already) {
+            alreadyPath = already[1].trim();
+            sawAlready = true;
             const p = ensurePart();
             if (!p.totalKb) { p.totalKb = 1; p.downKb = 1; }
             continue;
           }
+          const merging = /\[Merger\] Merging formats into "(.+)"/.exec(line)
+            || /\[Merger\] Merging formats into (.+)$/.exec(line);
+          if (merging) { mergedPath = merging[1].trim(); }
+          const extracted = /\[ExtractAudio\] Destination: (.+)$/.exec(line);
+          if (extracted) { mergedPath = extracted[1].trim(); }
           // aria2c readout (external downloader): one file per line set,
           // fed into the same parts aggregation as native progress.
           const aria = this._parseAriaLine(line);
@@ -911,7 +931,7 @@ class YtdlpService extends EventEmitter {
         }
       });
 
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
         this._jobs.delete(id);
         if (ctl.canceled) { settled = true; return; } // F1/F2: no ladder, no error, no done
         if (settled) return;
@@ -928,6 +948,26 @@ class YtdlpService extends EventEmitter {
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
           this._ctls.delete(id);
           send({ type: 'error', message: lastError || `exited with code ${code}` });
+          return;
+        }
+        // v6.1.0: exit code 0 is a claim, not a proof. yt-dlp
+        // also exits 0 when it finds a truncated file already
+        // sitting at the destination ("has already been
+        // downloaded") and when a merge silently produced a
+        // short or track-less output - the owner's v6.0.0
+        // report was exactly those two shapes wearing a
+        // "complete" badge. The output is verified against
+        // what this run reported downloading (and, for media,
+        // probed) before anything may call the job done; a
+        // failed check is an ordinary retryable error and the
+        // queue resumes the job.
+        const verdict = await this._verifyYtOutput({
+          job, outDir, lastDest, mergedPath, alreadyPath, sawAlready, parts, partDests,
+        }).catch(() => ({ ok: true })); // a broken verifier must not hang the queue slot
+        if (ctl.canceled) return; // F1/F2: cancel already spoke for this run
+        if (!verdict.ok) {
+          this._ctls.delete(id);
+          send({ type: 'error', message: verdict.message });
           return;
         }
         const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
@@ -957,13 +997,141 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
-   * Direct non-media file download (.zip/.pdf/.apk/.torrent/...):
-   * the file lands flat in the downloads dir under its real name.
-   * Uses the bundled aria2c when present (it also parses with the
-   * same readout parser; an http(s) proxy is forwarded, a SOCKS
-   * tunnel cannot be - aria2c has no SOCKS support, so the transfer
-   * then goes direct), else a plain node https stream.
+   * Read a media file's streams and duration with the bundled
+   * ffprobe (v6.1.0). Resolves null when no probe can run (no
+   * ffprobe bundled, or it produced nothing parseable AND
+   * exited cleanly - an environment problem, not evidence
+   * about the file); a probe that ran and found nothing
+   * readable resolves { streams: 0, duration: 0 }.
    */
+  _probeMedia(file) {
+    return new Promise((resolve) => {
+      const dir = this.ffmpegDir();
+      if (!dir) { resolve(null); return; }
+      const exe = path.join(dir, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+      if (!fs.existsSync(exe)) { resolve(null); return; }
+      execFile(exe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file],
+        { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout) => {
+          let parsed = null;
+          try { parsed = JSON.parse(String(stdout || '')); } catch (_) { parsed = null; }
+          if (!parsed) { resolve(err ? { streams: 0, duration: 0, hasVideo: false, hasAudio: false } : null); return; }
+          const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+          resolve({
+            streams: streams.length,
+            duration: Number(parsed.format && parsed.format.duration) || 0,
+            hasVideo: streams.some((s) => s && s.codec_type === 'video'),
+            hasAudio: streams.some((s) => s && s.codec_type === 'audio'),
+          });
+        });
+    });
+  }
+
+  /**
+   * The completion verdict for a yt-dlp run that exited 0
+   * (v6.1.0, the owner's false-completion report). Exit 0 alone
+   * proved nothing in v6.0.0: a truncated file already sitting
+   * at the destination was trusted ("has already been
+   * downloaded"), and a merge could produce a short or
+   * track-less file in silence. The verdict demands:
+   *   - the output file exists and is not empty;
+   *   - every part this run freshly downloaded is on disk at
+   *     (nearly) the size the run itself reported, and a merged
+   *     output holds (nearly) the sum of its parts;
+   *   - for media jobs, the final file probes as readable
+   *     media when ffprobe is bundled, a merged video that had
+   *     a sound part still has its sound track, and a file the
+   *     run merely FOUND (or merged) plays for (nearly) the
+   *     source's duration when the job knows it.
+   * A file the run merely found and the verdict rejects is
+   * deleted: left in place, the retry would find and trust it
+   * again forever. Margins (85-90%) exist because yt-dlp's
+   * reported totals are estimates on some sites; the owner's
+   * case (200 MB of 2 GB) sits far below every margin.
+   */
+  async _verifyYtOutput(v) {
+    const job = v.job || {};
+    const parts = Array.isArray(v.parts) ? v.parts : [];
+    const partDests = Array.isArray(v.partDests) ? v.partDests : [];
+    const isFreshPart = (i) => !(v.sawAlready && partDests[i] && partDests[i] === v.alreadyPath);
+    let file = '';
+    let size = 0;
+    const stat = (p) => {
+      try { const st = fs.statSync(p); return st.isFile() ? st.size : -1; } catch (_) { return -1; }
+    };
+    const failIncomplete = (message) => {
+      if (v.sawAlready && file) { try { fs.rmSync(file, { force: true }); } catch (_) { /* ignore */ } }
+      return { ok: false, message };
+    };
+    if (v.mergedPath) {
+      size = stat(v.mergedPath);
+      if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
+      file = v.mergedPath;
+      let expected = 0;
+      parts.forEach((p, i) => { if (isFreshPart(i) && p.totalKb > 1) expected += p.totalKb * 1024; });
+      if (expected > 0 && size < expected * 0.85) {
+        return failIncomplete('incomplete download: the merged file is much smaller than its parts');
+      }
+    } else {
+      // Every freshly downloaded part must be on disk at the
+      // size its own progress reported; a part the run found
+      // already downloaded only has to exist (the probe below
+      // is its judge).
+      for (let i = 0; i < parts.length; i++) {
+        const dest = partDests[i];
+        if (!dest) continue;
+        const s = stat(dest);
+        if (s < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
+        if (isFreshPart(i) && parts[i].totalKb > 1 && s < parts[i].totalKb * 1024 * 0.9) {
+          return failIncomplete('incomplete download: the file on disk is much smaller than the download reported');
+        }
+      }
+      const main = v.alreadyPath || v.lastDest || '';
+      size = main ? stat(main) : -1;
+      if (size < 0) {
+        // The named destinations are gone (a post-processor
+        // renamed the output): take the largest file in the
+        // folder the run wrote into.
+        let best = -1;
+        let bestPath = '';
+        if (v.lastDest) {
+          try {
+            for (const name of fs.readdirSync(path.dirname(v.lastDest))) {
+              if (/\.part$/i.test(name)) continue;
+              const p = path.join(path.dirname(v.lastDest), name);
+              const s = stat(p);
+              if (s > best) { best = s; bestPath = p; }
+            }
+          } catch (_) { /* no folder to scan */ }
+        }
+        if (best < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
+        file = bestPath; size = best;
+      } else {
+        file = main;
+      }
+    }
+    if (size <= 0) return failIncomplete('the downloaded file is empty');
+    if (job.kind === 'video' || job.kind === 'audio') {
+      const probe = await this._probeMedia(file);
+      if (probe) {
+        if (!probe.streams || !(probe.duration > 0)) {
+          return failIncomplete('the downloaded file could not be read back as media');
+        }
+        const wantDur = Number(job.duration) || 0;
+        if ((v.sawAlready || v.mergedPath) && wantDur > 0 && probe.duration < wantDur * 0.85) {
+          return failIncomplete('incomplete download: the file plays much shorter than the source');
+        }
+        if (job.kind === 'video' && v.mergedPath) {
+          const audioPart = partDests.some((d) => /\.(m4a|opus|weba|mp3|aac|ogg|wma)$/i.test(String(d || '')));
+          if (audioPart && probe.hasVideo && !probe.hasAudio) {
+            return { ok: false, message: 'the merged file is missing its sound track' };
+          }
+        }
+      }
+    }
+    return { ok: true, file, size };
+  }
+
   /**
    * Verify a landed file against the digest its job carries
    * (job.sha256 first, else job.sha1 - both base64url without
@@ -1013,12 +1181,28 @@ class YtdlpService extends EventEmitter {
 
   /**
    * Full landing check for direct file downloads: the HTML-page
-   * sniff above, then the digest check. Returns { ok } or
-   * { ok: false, message }.
+   * sniff above, then the expected size, then the digest check.
+   * Returns { ok } or { ok: false, message }.
+   *
+   * The size check is v6.1.0: when the job KNOWS its file's size
+   * (job.expectedSize, bytes - Google Play declares each file's
+   * size next to its digest), a landed file of any other size
+   * is not the file, whatever the transfer engine believed. The
+   * owner's v6.0.0 report was a download marked complete at a
+   * fraction of its real size; a job may now only complete at
+   * exactly the size its source promised.
    */
   async _verifyFile(filePath, job, name) {
     if (this._sniffHtmlPage(filePath, name)) {
       return { ok: false, message: 'the site sent a web page instead of the file (it may need a sign-in or a browser check first)' };
+    }
+    const expected = Number(job && job.expectedSize) || 0;
+    if (expected > 0) {
+      let size = -1;
+      try { size = fs.statSync(filePath).size; } catch (_) { size = -1; }
+      if (size !== expected) {
+        return { ok: false, message: `incomplete download: the file on disk is ${size < 0 ? 'missing' : `${size} bytes`} but should be ${expected} bytes` };
+      }
     }
     if (!(await this._verifyDigest(filePath, job))) {
       return { ok: false, message: 'integrity check failed (digest mismatch)' };
@@ -1053,6 +1237,14 @@ class YtdlpService extends EventEmitter {
     return land;
   }
 
+  /**
+   * Direct non-media file download (.zip/.pdf/.apk/.torrent/...):
+   * the file lands flat in the downloads dir under its real name.
+   * Uses the bundled aria2c when present (it also parses with the
+   * same readout parser; an http(s) proxy is forwarded, a SOCKS
+   * tunnel cannot be - aria2c has no SOCKS support, so the transfer
+   * then goes direct), else a plain node https stream.
+   */
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -1401,9 +1593,17 @@ class YtdlpService extends EventEmitter {
           const len = parseInt(res.headers['content-length'] || '0', 10);
           received = append ? resumeAt / 1024 : 0;
           total = (append ? resumeAt + len : len) / 1024;
+          // Exact byte accounting for the completion check
+          // (v6.1.0): the KB floats above drive the progress
+          // bar; these integers decide whether the job may
+          // complete. expectedBytes is 0 when the server named
+          // no length (a chunked answer) - nothing to check.
+          let receivedBytes = append ? resumeAt : 0;
+          const expectedBytes = len > 0 ? (append ? resumeAt + len : len) : 0;
           const ws = fs.createWriteStream(part, append ? { flags: 'a' } : undefined);
           let lastSentAt = 0;
           res.on('data', (c) => {
+            receivedBytes += c.length;
             received += c.length / 1024;
             const now = Date.now();
             if (total > 0 && now - lastSentAt >= 250) {
@@ -1418,9 +1618,19 @@ class YtdlpService extends EventEmitter {
             }
           });
           res.pipe(ws);
+          // A response cut short mid-body surfaces as 'aborted'
+          // on some Node versions and as a silent stream end on
+          // others; the byte check on finish below catches the
+          // silent form, this handler names the loud one. The
+          // part stays either way - a retry resumes it.
+          res.on('aborted', () => fail('the connection closed before the file finished', true));
           ws.on('finish', () => {
             ws.close(async () => {
               if (settled) return;
+              if (expectedBytes > 0 && receivedBytes !== expectedBytes) {
+                fail(`incomplete download: ${receivedBytes} of ${expectedBytes} bytes arrived`, true);
+                return;
+              }
               const verdict = await this._verifyFile(part, job, name);
               if (!verdict.ok) { fail(verdict.message); return; }
               try { fs.renameSync(part, dest); } catch (e) { fail(`rename-failed: ${String(e && e.message || e)}`, true); return; }

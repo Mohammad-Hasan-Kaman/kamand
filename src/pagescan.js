@@ -90,7 +90,12 @@ function scanKindOf(url) {
   // only rescues the otherwise-unclassifiable pluginfile name.
   let path = '';
   try { path = new URL(String(url || '')).pathname; } catch (_) { return null; }
-  if (/\/pluginfile\.php\//i.test(path)) return 'file';
+  // v6.1.0: the segment only has to END in pluginfile.php - the
+  // token and web-service variants (tokenpluginfile.php,
+  // webservice/pluginfile.php) serve the same stored files and
+  // the plain pattern missed them, so an unlisted extension on
+  // one of those routes was dropped exactly like the v6 bug.
+  if (/(^|\/)[a-z0-9_-]*pluginfile\.php\//i.test(path)) return 'file';
   return null;
 }
 
@@ -359,8 +364,6 @@ const FOLLOW_PATHS = [
 ];
 function parseFollowLinks(html, pageUrl) {
   const text = String(html || '');
-  let host = '';
-  try { host = new URL(String(pageUrl || '')).host; } catch (_) { return []; }
   const seen = new Set();
   const out = [];
   for (const m of text.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
@@ -368,11 +371,18 @@ function parseFollowLinks(html, pageUrl) {
     if (!url || seen.has(url)) continue;
     let u;
     try { u = new URL(url); } catch (_) { continue; }
-    if (u.host !== host) continue;
+    // v6.1.0: no same-host restriction. A course page can link
+    // activities served by a sibling host (the academy runs two
+    // Moodles and its pages cross-link them), and the old rule
+    // silently dropped every one of those activities - and the
+    // files behind them - from the scan. The caller checks each
+    // link against the built-in filter before fetching it, and
+    // the address a fetch lands on is checked again afterwards,
+    // so widening the net here opens no side door.
     if (!FOLLOW_PATHS.some((re) => re.test(u.pathname))) continue;
     seen.add(url);
     out.push({ url, text: cleanAnchorText(m[2]) });
-    if (out.length >= 40) break;
+    if (out.length >= 80) break;
   }
   return out;
 }
@@ -389,18 +399,39 @@ function parseFollowLinks(html, pageUrl) {
  * fetches, checks the blocklist and drops failures before
  * they ever reach this merge.
  */
+const RESOURCE_VIEW_PATH = /\/mod\/resource\/view\.php$/i;
+
 function mergeFollowItems(baseItems, followResults) {
   const items = (baseItems || []).slice();
   const seen = new Set(items.map((i) => i.url));
   for (const r of followResults || []) {
     if (!r || !r.finalUrl) continue;
     if (r.isHtml) {
-      for (const it of parsePageFiles(r.html || '', r.finalUrl).items) {
+      const found = parsePageFiles(r.html || '', r.finalUrl).items;
+      for (const it of found) {
         if (!seen.has(it.url)) {
           seen.add(it.url);
           it.name = anchorNameFor(it.url, it.name, r.linkText || '');
           items.push(it);
         }
+      }
+      // v6.1.0: a followed RESOURCE whose page names no file is
+      // still a file - a resource activity is one stored file by
+      // definition, and its view page can hide that file behind
+      // script the parser cannot see into. The activity itself
+      // joins the list under its link name; downloading it
+      // through the session follows the same redirect the
+      // browser would, to the real file. (Folder, page and
+      // assign activities get no such fallback: their view page
+      // downloaded as a "file" would be an HTML document, not
+      // content.)
+      let linkPath = '';
+      try { linkPath = new URL(r.linkUrl || '').pathname; } catch (_) { linkPath = ''; }
+      if (!found.length && r.linkUrl && RESOURCE_VIEW_PATH.test(linkPath) && !seen.has(r.linkUrl)) {
+        seen.add(r.linkUrl);
+        const name = anchorNameFor(r.linkUrl, scanNameOf(r.linkUrl), r.linkText || '');
+        const dot = /\.([a-z0-9]{2,5})$/i.exec(name || '');
+        items.push({ url: r.linkUrl, name, kind: 'file', ext: dot ? dot[1].toLowerCase() : '' });
       }
     } else if (!seen.has(r.finalUrl)) {
       seen.add(r.finalUrl);
@@ -592,18 +623,49 @@ async function runResumable(attemptFn, opts = {}) {
 }
 
 /**
- * What a resume answer means (v6.0.0): the caller holds
- * `partSize` bytes of the file and asked for the rest.
- *   206            -> the server sent the tail: append it.
+ * Parse a Content-Range header ("bytes 200-399/2000") into its
+ * numbers; the total is 0 when the server sends "*" (unknown).
+ * Returns null for anything that is not a byte range header.
+ */
+function parseContentRange(header) {
+  const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(String(header || '').trim());
+  if (!m) return null;
+  return { start: Number(m[1]), end: Number(m[2]), total: m[3] === '*' ? 0 : Number(m[3]) };
+}
+
+/**
+ * What a resume answer means (v6.0.0; start validation added in
+ * v6.1.0): the caller holds `partSize` bytes of the file and
+ * asked for the rest.
+ *   206 starting exactly at partSize
+ *                  -> the server sent the tail: append it.
+ *   206 starting at 0
+ *                  -> the server sent the whole file in range
+ *                     clothing: restart the part with this body.
+ *   206 starting anywhere else
+ *                  -> 'mismatch': appending would corrupt the
+ *                     file (the v6 code never looked at the
+ *                     start, so a shifted tail silently produced
+ *                     a full-size, wrong-bytes "complete" file).
+ *                     The caller drops the part and retries; the
+ *                     next attempt asks fresh and lands clean.
  *   416 with a Content-Range total equal to the part size
  *                  -> the part already IS the whole file: done.
  *   anything else  -> the server ignored or refused the range
  *                     (a plain 200 is the common case): the
  *                     body is the whole file, restart the part.
+ * A caller that cannot read the range start passes undefined
+ * and keeps the v6 behaviour (206 appends).
  */
-function webFileResumeAction(partSize, status, rangeTotal) {
-  if (partSize > 0 && status === 206) return 'append';
+function webFileResumeAction(partSize, status, rangeTotal, rangeStart) {
   if (partSize > 0 && status === 416 && rangeTotal > 0 && rangeTotal === partSize) return 'done';
+  if (status === 206) {
+    if (partSize <= 0) return 'restart';
+    if (rangeStart === undefined || rangeStart === null) return 'append';
+    if (rangeStart === partSize) return 'append';
+    if (rangeStart === 0) return 'restart';
+    return 'mismatch';
+  }
   return 'restart';
 }
 
@@ -976,6 +1038,7 @@ const pageScanApi = {
   SCAN_VIDEO_EXTS, SCAN_STREAM_EXTS, SCAN_AUDIO_EXTS, SCAN_IMAGE_EXTS,
   scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
   mergeFollowItems, webFileRetryDelayMs, webFileShouldRetry, runResumable, webFileResumeAction,
+  parseContentRange,
   hasLoginLink, isTransferPage, scanOutcome,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,

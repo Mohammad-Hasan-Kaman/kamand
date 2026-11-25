@@ -106,6 +106,17 @@ function pasteAction(text) {
   return urls.length > 1 ? { type: 'batch', urls } : { type: 'pass', urls };
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction };
+/**
+ * Which folder a new download lands in (v6.1.0): an explicit
+ * folder chosen for this download (a scan pick's page folder,
+ * a store package's own folder) wins; then the platform's own
+ * folder when the user set one for that platform; then the
+ * global downloads folder.
+ */
+function pickDownloadDir(explicitDir, platformDir, globalDir) {
+  return explicitDir || platformDir || globalDir || '';
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

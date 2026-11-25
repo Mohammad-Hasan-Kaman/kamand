@@ -36,9 +36,14 @@ test('routing: a tunnel-only site is pinned to the tunnel', () => {
 });
 
 test('routing: Iranian hosts are direct', () => {
-  assert.equal(policy('https://divar.ir/v/xyz'), 'direct');
-  assert.equal(policy('https://sub.example.ir/file.zip'), 'direct');
-  assert.equal(policy('https://www.snapp.ir/order'), 'direct');
+  // v6.1.0 (owner's corrected order): Iranian hosts are
+  // 'direct-first' - direct in every connection mode, with the
+  // tunnel as fallback when direct fails. In v6.0.0 this test
+  // pinned the harder 'direct'; the owner corrected it the
+  // same day he first worded it.
+  assert.equal(policy('https://divar.ir/v/xyz'), 'direct-first');
+  assert.equal(policy('https://sub.example.ir/file.zip'), 'direct-first');
+  assert.equal(policy('https://www.snapp.ir/order'), 'direct-first');
 });
 
 test('routing: platforms keep their smart default', () => {
@@ -47,7 +52,8 @@ test('routing: platforms keep their smart default', () => {
   // must win - YouTube's route is part of its bot-wall handling.
   assert.equal(policy('https://www.youtube.com/watch?v=x'), 'auto');
   assert.equal(policy('https://www.instagram.com/reel/x/'), 'auto');
-  assert.equal(policy('https://www.aparat.com/v/xyz'), 'direct');
+  // Aparat is an Iranian service: 'direct-first' since v6.1.0.
+  assert.equal(policy('https://www.aparat.com/v/xyz'), 'direct-first');
 });
 
 test('routing: an unmeasured site stays on the smart default', () => {

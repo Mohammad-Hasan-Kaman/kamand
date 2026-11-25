@@ -74,14 +74,27 @@ const cfg = {
   // remembered cap; he rejected it - "quality must be specified
   // for each content, not each platform".)
   platformAccounts: {},
-  // Download management is CORE policy since v4.6 (owner's order:
-  // no IDM-style settings in Settings): three downloads at a time,
-  // no speed limit (full speed - aria2 multi-connection on the
-  // direct route, concurrent fragments on the tunnel route). A
-  // failed job's retries are policy, not a setting (v6.0.0):
-  // network-class failures re-queue without a cap until the job
-  // finishes or the user cancels (queue.retryPlanFor); hard
-  // failures end at once. The old retryFailed count is gone.
+  // Per-platform download folders (v6.1.0, owner's order): a
+  // platform id maps to the folder ITS downloads land in, when
+  // the user set one on that platform's page; anything unset
+  // falls back to the global downloads folder. Persisted as the
+  // 'platformDirs' setting.
+  platformDirs: {},
+  // Simultaneous downloads (v6.1.0, owner's order - this
+  // supersedes the v4.6 "no download settings" rule for this
+  // one control): 'auto' lets the app pick the number from the
+  // connection it observes (queue.autoConcurrencyForSpeed over
+  // the solo-download speeds sampled below); a number is the
+  // user's own fixed choice. Persisted as 'concurrencyMode'.
+  // cfg.concurrency stays the EFFECTIVE number pump() reads,
+  // recomputed whenever the mode or the samples change. The
+  // rest of the v4.6 policy stands: no speed limit (full speed
+  // - aria2 multi-connection on the direct route, concurrent
+  // fragments on the tunnel route), and a failed job's retries
+  // are policy, not a setting (v6.0.0): network-class failures
+  // re-queue without a cap until the job finishes or the user
+  // cancels (queue.retryPlanFor); hard failures end at once.
+  concurrencyMode: 'auto',
   concurrency: 3, rateLimitKb: 0,
   // The v4.2 personalization keys (accent, density, startPage,
   // thumbSize, homeShowPlatforms, homeShowSites) were removed in
@@ -175,11 +188,13 @@ function applyStrings() {
     // team review - a live language switch used to leave the
     // header behind in the old language).
     paintPfHead(curPlatform);
+    paintPfDirRow();
   }
   if (page === 'site' && curSiteDisplay) qs('#page-title').textContent = curSiteDisplay;
   renderPopularPlatforms();
   renderQueue();
   renderHistory();
+  paintConcurrencyHint();
   updateOverall();
 }
 
@@ -371,8 +386,17 @@ function enqueue(input) {
     subAutoLangs: Array.isArray(input.subAutoLangs) ? input.subAutoLangs : [],
     priority: Number.isFinite(input.priority) ? input.priority : 0,
     seq: ++insertSeq,
-    outDir: input.outDir || downloadsDir,
+    // An explicit folder (a scan pick's page folder, a Play
+    // package folder) wins; then the platform's own folder when
+    // the user set one (v6.1.0); then the global folder.
+    outDir: FL.pickDownloadDir(input.outDir,
+      cfg.platformDirs[input.platform || P.detect(url) || 'web'], downloadsDir),
     fileName: input.fileName || '',
+    // Completion evidence (v6.1.0): the source's duration for
+    // media, the exact promised size for store files - the
+    // engine's landing checks hold the file to both.
+    duration: input.duration || 0,
+    expectedSize: input.expectedSize || 0,
     // Page-scan picks carry this flag so the engine downloads them
     // through the scan session (v4.9) - without it the flag the
     // scan card sets never reaches the main process.
@@ -402,12 +426,74 @@ function activeCount() {
 }
 
 /* ------------------------------------------- download core --------
- * Download management lives in the core, not in Settings (v4.6,
- * owner's order): the queue's concurrency, the full-speed transfer
- * policy and the auto-retry count are the fixed values on cfg, the
- * queue itself (pause / resume / priority / persistence) is the
- * only management surface, and the old one-shot start scheduler is
- * removed entirely - a queued job starts when its turn comes. */
+ * Download management lives in the core (v4.6, owner's order):
+ * the full-speed transfer policy and the auto-retry plan are
+ * fixed policy on cfg, the queue itself (pause / resume /
+ * priority / persistence) is the management surface, and the
+ * old one-shot start scheduler is removed entirely - a queued
+ * job starts when its turn comes. One control joined Settings
+ * in v6.1.0 at the owner's order: how many downloads run at
+ * once, with Automatic (the app measures and decides) as the
+ * default - see cfg.concurrencyMode and effectiveConcurrency. */
+
+/**
+ * The folder one platform's downloads land in (v6.1.0): the
+ * user's per-platform choice when set, else the global
+ * downloads folder. Pure over (cfg.platformDirs, downloadsDir)
+ * so the rule is the same at enqueue time everywhere.
+ */
+function platformDirFor(platform) {
+  const own = cfg.platformDirs && cfg.platformDirs[platform];
+  return own || downloadsDir;
+}
+
+/* The Automatic concurrency sampler (v6.1.0): while exactly one
+ * download is active, its speed is what this connection gives a
+ * single download - the number the app picks its parallelism
+ * from. An exponential average keeps one spike from swinging
+ * the choice; the pick itself is queue.autoConcurrencyForSpeed
+ * (pure, unit-tested). The effective number is recomputed on a
+ * slow cadence and whenever the mode changes, and pump() runs
+ * right after, so a raised cap fills its new slots at once and
+ * a lowered one simply starts nothing new (running downloads
+ * are never cut). */
+let soloSpeedKb = 0;
+let lastAutoPickAt = 0;
+function noteSoloSpeed(speedKb) {
+  if (!(speedKb > 0)) return;
+  soloSpeedKb = soloSpeedKb ? Math.round(soloSpeedKb * 0.6 + speedKb * 0.4) : speedKb;
+  const now = Date.now();
+  if (cfg.concurrencyMode === 'auto' && now - lastAutoPickAt > 15000) {
+    lastAutoPickAt = now;
+    const pick = Q.autoConcurrencyForSpeed(soloSpeedKb);
+    if (pick !== cfg.concurrency) {
+      cfg.concurrency = pick;
+      paintConcurrencyHint();
+      pump();
+    }
+  }
+}
+function effectiveConcurrency() {
+  if (cfg.concurrencyMode !== 'auto') {
+    const n = parseInt(cfg.concurrencyMode, 10);
+    return Number.isFinite(n) && n >= 1 && n <= 6 ? n : 3;
+  }
+  return cfg.concurrency || 3;
+}
+function applyConcurrencyMode() {
+  cfg.concurrency = effectiveConcurrency();
+  paintConcurrencyHint();
+  pump();
+}
+/** The Settings hint under the concurrency control: in
+ * Automatic it names the number the app is using right now. */
+function paintConcurrencyHint() {
+  const el = qs('#s-conc-now');
+  if (!el) return;
+  el.textContent = cfg.concurrencyMode === 'auto'
+    ? (T.concAutoNow || '').replace('{n}', effectiveConcurrency())
+    : '';
+}
 
 let pumping = false;
 async function pump() {
@@ -422,7 +508,7 @@ async function pump() {
   pumping = true;
   try {
     for (;;) {
-      const free = Math.max(1, cfg.concurrency || 2) - activeCount();
+      const free = Math.max(1, effectiveConcurrency()) - activeCount();
       // Auto-retry backoff: a re-queued job waits out its pause in
       // the queue (visible, with its attempt badge) and is only
       // eligible once retryAt has passed.
@@ -439,8 +525,11 @@ async function pump() {
         // geo-flip below never overrides a job pinned to the
         // tunnel - by measurement or by the connection mode.
         j.routePolicy = R.effectivePolicy(cfg.connMode, sitePolicyFor(j.url));
-        j.route = j.forceDirect ? 'direct' : routeArgFor(j.url);
-        j.usedProxy = j.route && j.route !== 'direct' ? j.route : '';
+        j.route = j.forceDirect ? 'direct'
+          : (j.forceTunnel ? (proxy || 'direct-first') : routeArgFor(j.url));
+        // 'direct-first' spawns direct in the main process, so
+        // it is not a tunnel use for the geo-flip's bookkeeping.
+        j.usedProxy = (j.route && j.route !== 'direct' && j.route !== 'direct-first') ? j.route : '';
         paintJob(j);
       }
       for (const j of batch) {
@@ -465,6 +554,8 @@ async function pump() {
             headers: j.headers || undefined,
             sha256: j.sha256 || undefined,
             sha1: j.sha1 || undefined,
+            duration: j.duration || undefined,
+            expectedSize: j.expectedSize || undefined,
           }, j.route);
         } catch (e) {
           j.status = 'failed';
@@ -529,6 +620,9 @@ K.onYtEvent((e) => {
     j.speedKb = e.speed || 0; j.eta = e.eta || '';
     paintJobProgress(j);
     updateOverall();
+    // The Automatic concurrency sampler (v6.1.0): a lone
+    // download's speed is the connection's solo speed.
+    if (e.speed > 0 && activeCount() === 1) noteSoloSpeed(e.speed);
     return;
   }
   if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
@@ -554,6 +648,20 @@ K.onYtEvent((e) => {
   }
   if (e.type === 'error') {
     if (j.status === 'paused') return;
+    // Iranian direct-first fallback (v6.1.0, owner's corrected
+    // order): the job ran direct, as Iranian hosts must by
+    // default; a retryable failure means this host apparently
+    // needs the other road, so the job flips ONCE to the app's
+    // separate connection and tries again there. A hard failure
+    // (the file is gone) does not flip - the other route would
+    // meet the same answer.
+    if (!j.routeFlipped && j.routePolicy === 'direct-first' && Q.isRetryableFailure(e.message)) {
+      j.routeFlipped = true;
+      j.forceTunnel = true;
+      j.status = 'queued'; j.pct = 0; j.error = '';
+      paintJob(j); persistQueue(); pump(); updateOverall();
+      return;
+    }
     // Per-site route flip: the tunnel exit is geo-blocked by some sites
     // (TikTok answers HTTP 451). Retry the job once on the direct route.
     // A platform the user pinned to the tunnel never flips (v4.1).
@@ -962,6 +1070,12 @@ function mountPreview(mount, info, sourceUrl) {
   const sessSel = qs('[data-role="sessuse"]', wrap);
   const base = () => ({
     url: info.url || sourceUrl, title: info.title, platform,
+    // The source's duration rides the job (v6.1.0): the
+    // engine's completion check compares the landed file's
+    // real length against it, so a truncated file that a
+    // previous run left at the destination can no longer be
+    // trusted as "already downloaded".
+    duration: info.duration || 0,
     thumb: info.thumb, subLang: subSel ? subSel.value || '' : '',
     ...(info.directMap ? { directMap: info.directMap } : {}),
     subLangs: (info.subtitles || []).map((s) => s.lang),
@@ -1172,6 +1286,10 @@ function mountPlay(mount, info, sourceUrl) {
         ...(folder ? { outDir: folder } : {}),
         headers: f.headers || null,
         sha256: f.sha256 || '', sha1: f.sha1 || '',
+        // Play declares each file's exact size (v6.1.0): the
+        // engine's landing check holds the file to it, so a
+        // short part can no longer complete an app package.
+        expectedSize: f.size || 0,
       });
       if (j && !dupJobs.has(j)) n++;
     }
@@ -1371,12 +1489,8 @@ function openPlatform(p) {
   qs('#pf-search-section').hidden = p.id !== 'youtube';
   qs('#page-title').textContent = T[p.nameKey] || p.id;
   paintPfHead(p);
+  paintPfDirRow();
   qs('#pf-url').value = '';
-  qs('#pf-search').hidden = !(p.capabilities && p.capabilities.search);
-  qs('#pf-list').hidden = !(p.capabilities && (p.capabilities.playlists || p.capabilities.collections));
-  qs('#pf-status').hidden = true;
-  qs('#pf-kind').hidden = true;
-  qs('#pf-listing').innerHTML = '';
   qs('#pf-url').focus();
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
@@ -1532,14 +1646,42 @@ if (K.onWlSession) {
  * entries keep resolving through accounts.js exactly as before;
  * they are just no longer edited on the platform page.) */
 qs('#pf-fetch').addEventListener('click', () => startFetch(qs('#pf-url').value, 'detail', 'platform'));
-qs('#pf-search').addEventListener('click', () => {
-  // Search lives inside the YouTube page itself now (v4.1): the
-  // button just takes the user down to that section.
-  qs('#pf-search-section').scrollIntoView({ block: 'start' });
-  qs('#search-input').focus();
+/* (The Search and Playlists buttons that sat under the paste
+ * box were removed in v6.1.0 with the actions row: Search only
+ * scrolled to the search section the YouTube page already
+ * shows, and Playlists re-fetched the pasted link through a
+ * second path - loadListing - when the Fetch button's own
+ * flow already lists a playlist link's entries. One way to do
+ * each thing.) */
+
+/* --------------------------------- per-platform folder (v6.1.0) ----
+ * The quiet row under the paste box: where THIS platform's
+ * downloads land. The path shown is the effective one - the
+ * platform's own folder when set, the general downloads folder
+ * otherwise - and the reset button appears only while an own
+ * folder is set. Changing it affects downloads started after
+ * the change; queued jobs keep the folder they were born with. */
+function paintPfDirRow() {
+  const pathEl = qs('#pf-dir-path');
+  if (!pathEl || !curPlatform) return;
+  const own = cfg.platformDirs[curPlatform.id] || '';
+  pathEl.textContent = own || downloadsDir;
+  const reset = qs('#pf-dir-reset');
+  if (reset) reset.hidden = !own;
+}
+qs('#pf-dir-pick').addEventListener('click', async () => {
+  if (!curPlatform) return;
+  const d = await K.pickDir();
+  if (!d) return;
+  cfg.platformDirs[curPlatform.id] = d;
+  await K.settingSet('platformDirs', cfg.platformDirs);
+  paintPfDirRow();
 });
-qs('#pf-list').addEventListener('click', () => {
-  loadListing(qs('#pf-url').value, qs('#pf-listing'), qs('#pf-status'), qs('#pf-kind'));
+qs('#pf-dir-reset').addEventListener('click', async () => {
+  if (!curPlatform) return;
+  delete cfg.platformDirs[curPlatform.id];
+  await K.settingSet('platformDirs', cfg.platformDirs);
+  paintPfDirRow();
 });
 
 /* --------------------------------------------------------- sites ------
@@ -2558,59 +2700,11 @@ qs('#detail-cancel').addEventListener('click', () => {
 qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
-/* ----------------------------------------------------- playlists ------ */
-/**
- * Listing loader (v3.3): lives inside each platform's own page - paste a
- * playlist / channel / profile / board link there and the entries mount
- * under it. The standalone Playlists page is gone.
- */
-async function loadListing(rawUrl, mount, status, kindLine) {
-  const url = String(rawUrl || '').trim();
-  mount.innerHTML = '';
-  kindLine.hidden = true;
-  if (!/^https?:\/\//i.test(url)) {
-    status.hidden = false; status.className = 'status-line err'; status.textContent = T.invalidUrl;
-    return;
-  }
-  if (urlBlocked(url)) {
-    status.hidden = false; status.className = 'status-line err'; status.textContent = T.blockedMsg;
-    return;
-  }
-  const kindKey = P.kindOf(url);
-  kindLine.hidden = false;
-  kindLine.textContent = (T.listDetected || '').replace('{kind}', T[kindKey] || '');
-  status.hidden = false; status.className = 'status-line'; status.textContent = T.loadingPlaylist;
-  const route = routeArgFor(url);
-  // Only a playlist-shaped answer may mount as a playlist
-  // (v5.0.4, team review): the fallback used to hand mountPlaylist
-  // whatever K.info returned, so a plain video rendered as an
-  // empty, dead "playlist" - title, "0 items", a quality select
-  // and a Download button with nothing behind them. A video
-  // answer goes to the video's own preview instead.
-  const mountListing = (info) => {
-    if (info && info.type === 'playlist' && Array.isArray(info.entries)) {
-      status.hidden = true;
-      mountPlaylist(mount, info, url);
-      return true;
-    }
-    return false;
-  };
-  try {
-    const info = await K.playlist(url, route, accountOpts(url));
-    if (mountListing(info)) return;
-    status.hidden = true;
-    mountPreview(mount, info, url);
-  } catch (e) {
-    try {
-      const info = await K.info(url, route, accountOpts(url));
-      if (mountListing(info)) return;
-      status.hidden = true;
-      mountPreview(mount, info, url);
-    } catch (e2) {
-      status.hidden = false; status.className = 'status-line err'; status.textContent = friendlyError(e2 && e2.message, url);
-    }
-  }
-}
+/* (The in-page listing loader that lived here was removed in
+ * v6.1.0 with the platform page's Playlists button: a playlist
+ * link pasted on a platform page now goes through the same
+ * Fetch flow as every other link, and its entries mount in the
+ * preview like everywhere else.) */
 
 /* ------------------------------------------------------- library ------ */
 /* Downloaded files and History are ONE section since v4.7
@@ -2724,6 +2818,15 @@ qs('#s-connmode').addEventListener('change', async (e) => {
   cfg.connMode = e.target.value;
   await K.tunnelModeSet(cfg.connMode).catch(() => {});
 });
+// Simultaneous downloads (v6.1.0): 'auto' or a fixed 1-6. The
+// queue honours a change at once - applyConcurrencyMode
+// recomputes the effective number and pumps, so raising the
+// number starts waiting downloads immediately.
+qs('#s-conc').addEventListener('change', async (e) => {
+  cfg.concurrencyMode = e.target.value;
+  await K.settingSet('concurrencyMode', cfg.concurrencyMode);
+  applyConcurrencyMode();
+});
 // v4.7: the Downloads section (the global quality select) is
 // gone from Settings at the owner's order - quality is chosen
 // per platform on its page and per download in the preview. A
@@ -2812,6 +2915,14 @@ async function loadVersions() {
   const connSel = qs('#s-connmode'); if (connSel) connSel.value = cfg.connMode;
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
+  // Per-platform download folders + the simultaneous-downloads
+  // choice (v6.1.0).
+  const savedPfDirs = await K.settingGet('platformDirs').catch(() => null);
+  if (savedPfDirs && typeof savedPfDirs === 'object') cfg.platformDirs = savedPfDirs;
+  const savedConc = await K.settingGet('concurrencyMode').catch(() => null);
+  if (savedConc === 'auto' || /^[1-6]$/.test(String(savedConc || ''))) cfg.concurrencyMode = String(savedConc);
+  const concSel = qs('#s-conc'); if (concSel) concSel.value = cfg.concurrencyMode;
+  applyConcurrencyMode();
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
   if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
   scanLoginCreds = await refreshScanCredHosts();

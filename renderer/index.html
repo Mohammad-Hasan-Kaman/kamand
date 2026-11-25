@@ -153,10 +153,22 @@
           <!-- v4.10: no quality control lives on the platform page.
                Quality is chosen per content, in that content's own
                download preview - never per platform. -->
-          <div class="pf-actions">
-            <span class="pf-actions-spacer"></span>
-            <button class="btn" id="pf-search" data-i18n="navSearch" hidden></button>
-            <button class="btn" id="pf-list" data-i18n="navPlaylists" hidden></button>
+          <!-- v6.1.0: the actions row that lived here (Search /
+               Playlists buttons) is gone - the owner found the
+               platform page cluttered, and both buttons only
+               repeated what the page already shows: Search merely
+               scrolled to the search box above, and Playlists
+               re-fetched the very link the Fetch button reads.
+               One way to do each thing: paste a link (a playlist
+               link lists its entries), or search above. -->
+          <!-- Per-platform download folder (v6.1.0): quiet row,
+               the platform's downloads land in the folder shown;
+               unset platforms use the general downloads folder. -->
+          <div class="pf-dir-row" id="pf-dir-row">
+            <span class="note" data-i18n="pfDirLabel"></span>
+            <span class="dir-path" id="pf-dir-path">…</span>
+            <button class="btn btn-small" id="pf-dir-pick" data-i18n="change"></button>
+            <button class="btn btn-small" id="pf-dir-reset" data-i18n="pfDirDefault" hidden></button>
           </div>
           <!-- v4.10: the platform page's whole connection/account
                card is gone (owner: the platform pages and their
@@ -187,9 +199,10 @@
               <p class="note" data-i18n="webLoginNote"></p>
             </div>
           </div>
-          <div class="status-line" id="pf-status" hidden></div>
-          <div class="kind-line" id="pf-kind" hidden></div>
-          <div id="pf-listing" class="pf-listing"></div>
+          <!-- v6.1.0: the status line, kind line and in-page
+               listing that lived here are gone with the second
+               fetch path - results of a pasted link now open in
+               the preview, like everywhere else in the app. -->
         </section>
 
         <!-- ======== SITE ======== -->
@@ -317,6 +330,20 @@
                     <option value="auto" data-i18n="connAuto"></option>
                     <option value="direct" data-i18n="connOwn"></option>
                     <option value="tunnel" data-i18n="connApp"></option>
+                  </select>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="set-text"><label for="s-conc" data-i18n="concLabel"></label><p class="note" id="s-conc-now"></p></div>
+                <div class="set-control">
+                  <select id="s-conc">
+                    <option value="auto" data-i18n="concAuto"></option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                    <option value="6">6</option>
                   </select>
                 </div>
               </div>

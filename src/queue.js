@@ -163,6 +163,37 @@ function retryPlanFor(job, retryable) {
 // has already been declared", window.KamanQueue stayed undefined, and
 // every pump() in the renderer died on Q.takeNext: jobs queued forever
 // and never downloaded (the v3.0.0 queue bug). Keep this name unique.
-const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor };
+/**
+ * The Automatic simultaneous-downloads pick (v6.1.0, owner's
+ * order): the Settings default lets the app decide how many
+ * downloads run at once, from what it measures of the user's
+ * connection. The input is the SOLO speed - what one download
+ * alone achieves (KB/s), sampled by the renderer while exactly
+ * one job is active. The rule, plainly:
+ *   a fast connection finishes a big file quickly on its own,
+ *   so two at a time is plenty and more only splits the same
+ *   pipe thinner; the slower a single download runs, the more
+ *   parallel downloads help, because most sources cap each
+ *   connection long before they cap the user's line.
+ *   solo >= 6000 KB/s  -> 2
+ *   solo >= 1500 KB/s  -> 3
+ *   solo >= 400 KB/s   -> 4
+ *   solo > 0           -> 5
+ *   no sample yet      -> 3 (the long-standing default)
+ * The result is clamped to 1..6, the same range the manual
+ * control offers.
+ */
+function autoConcurrencyForSpeed(soloKbPerSec) {
+  const s = Number(soloKbPerSec) || 0;
+  let n;
+  if (s <= 0) n = 3;
+  else if (s >= 6000) n = 2;
+  else if (s >= 1500) n = 3;
+  else if (s >= 400) n = 4;
+  else n = 5;
+  return Math.min(6, Math.max(1, n));
+}
+
+const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor, autoConcurrencyForSpeed };
 if (typeof module !== 'undefined' && module.exports) module.exports = queueApi;
 if (typeof window !== 'undefined') window.KamanQueue = queueApi;

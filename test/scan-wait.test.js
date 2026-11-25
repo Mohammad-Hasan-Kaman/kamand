@@ -24,10 +24,14 @@ const indexHtml = read('renderer/index.html');
 test('v501 scan budget: one overall deadline, shared by every attempt', () => {
   assert.match(mainJs, /const overallDeadline = Date\.now\(\) \+ 120000;/,
     'the page:scan handler opens a 120 s overall budget');
-  assert.match(mainJs, /const deadline = Math\.min\(Date\.now\(\) \+ 60000, overallDeadline \|\| Infinity\);/,
-    'each attempt caps its ~60 s deadline at what the overall budget leaves');
-  assert.match(mainJs, /attemptScan\(url, mode, ctl, overallDeadline\)/,
-    'attempts receive the shared deadline');
+  // v6.1.0: the per-attempt deadline is computed by the handler -
+  // ~60 s while another mode still gets a turn, the whole
+  // remaining budget for the last attempt (the flat cap starved
+  // the follow phase of single-mode scans).
+  assert.match(mainJs, /const attemptDeadline = \(i === modes\.length - 1\)\s*\?\s*overallDeadline\s*:\s*Math\.min\(Date\.now\(\) \+ 60000, overallDeadline\);/,
+    'the last attempt inherits the shared budget; earlier attempts keep the ~60 s cap');
+  assert.match(mainJs, /attemptScan\(url, mode, ctl, attemptDeadline\)/,
+    'attempts receive their deadline');
   assert.match(mainJs, /if \(lastResult && Date\.now\(\) >= overallDeadline\) break;/,
     'once the shared budget is spent, no further mode is started');
 });
@@ -84,8 +88,11 @@ test('v501 follow gate: a leaf activity landing skips the follow expansion', () 
   // (a leaf landing follows nothing) is unchanged.
   assert.match(mainJs, /const followLinks = pagescan\.isLeafActivityPage\(finalUrl\)\s*\?\s*\[\]\s*:\s*pagescan\.parseFollowLinks\(html, finalUrl\);/,
     'the follow list is empty when the landed page is itself an activity page');
-  assert.match(mainJs, /for \(const link of followLinks\) \{/,
-    'the follow loop iterates the gated list');
+  // v6.1.0: the follows run in parallel batches of four over
+  // the gated list (sequential fetches starved the budget on
+  // long course pages); the gate above is what feeds them.
+  assert.match(mainJs, /for \(let b = 0; b < followLinks\.length; b \+= 4\) \{/,
+    'the follow loop walks the gated list in batches');
 });
 
 test('v501 login watch: the login window closes itself once the sign-in lands', () => {

@@ -44,6 +44,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       process.exit(1);
     }
   }
+  // v6.1.0: a faithful fake leaves the file a real run leaves -
+  // the engine now verifies the output before completing, and a
+  // run reporting 100% of 1.00MiB with nothing on disk is (by
+  // design) an incomplete download, not a success.
+  try { fs.writeFileSync((process.env.FAKE_OUT || '/tmp') + '/f.mp4', Buffer.alloc(1024 * 1024, 7)); } catch (_) {}
   process.stdout.write('[download] Destination: ' + (process.env.FAKE_OUT || '/tmp') + '/f.mp4\\n');
   process.stdout.write('[download] 100% of    1.00MiB at    1.00MiB/s ETA 00:00\\n');
   process.exit(0);

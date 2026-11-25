@@ -60,12 +60,20 @@ const MOODLE_SECTION = `<!doctype html><html><head><title>Section</title></head>
 <a href="/mod/resource/view.php?id=101">duplicate</a>
 </body></html>`;
 
-test('parseFollowLinks: Moodle resource/folder activities, same host, deduped', () => {
+test('parseFollowLinks: Moodle resource/folder activities, deduped (cross-host since v6.1.0)', () => {
+  // Until v6.0.0 this test pinned a same-host restriction. The
+  // owner's academy runs two Moodles whose pages cross-link
+  // activities, and the restriction silently dropped those
+  // activities (and their files) from real scans - the v6.1.0
+  // scan fix removed it. The caller checks each link against
+  // the built-in filter before fetching, and the landed
+  // address again after.
   const links = P.parseFollowLinks(MOODLE_SECTION, 'https://training.example.com/course/section.php?id=1221');
   assert.deepEqual(links, [
     { url: 'https://training.example.com/mod/resource/view.php?id=101', text: 'Lecture 1 video' },
     { url: 'https://training.example.com/mod/resource/view.php?id=102', text: 'Slides' },
     { url: 'https://training.example.com/mod/folder/view.php?id=103', text: 'All files' },
+    { url: 'https://other.example.com/mod/resource/view.php?id=105', text: 'Foreign host' },
   ]);
 });
 
