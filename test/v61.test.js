@@ -458,6 +458,19 @@ test('P2 routes: main and renderer carry the direct-first fallback', () => {
   assert.match(app, /forceTunnel/, 'the flip is a real route change in the pump');
 });
 
+test('P2 session: a route pinned direct / direct-first never rides the web session', () => {
+  // The web session's proxy is global and follows the tunnel, so
+  // marking a pinned file job viaSession would re-route it onto
+  // the tunnel - and the session's uncapped retry would never
+  // hand it to the direct engines (the v6.1.0 live check caught
+  // an Iranian-host file sitting at 0% this way). The download
+  // handler must hold the session mark back for pinned routes;
+  // scan picks keep the session through fromScan in the engine.
+  const main = read('main.js');
+  assert.match(main, /proxy !== 'direct' && proxy !== 'direct-first'\) job\.viaSession = true/,
+    'the session mark skips pinned routes');
+});
+
 /* ================= P3: per-platform folders ======================== */
 
 test('P3 folders: explicit beats platform beats general', () => {

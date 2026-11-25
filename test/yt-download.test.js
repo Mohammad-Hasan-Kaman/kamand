@@ -136,8 +136,8 @@ test('scan jobs get the web session cookies and site files the session flag (v4.
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(main, /job\.fromScan && !job\.cookiesFile/, 'scan jobs resolve a cookies file');
   assert.match(main, /scanCookiesFile\(job\.url\)/, 'the pagescan session exports cookies scoped to the job host');
-  assert.match(main, /job\.kind === 'file' && !job\.headers\) job\.viaSession = true/,
-    'headerless file jobs are flagged for the web session');
+  assert.match(main, /job\.kind === 'file' && !job\.headers\s*&& proxy !== 'direct' && proxy !== 'direct-first'\) job\.viaSession = true/,
+    'headerless file jobs are flagged for the web session - unless their route is pinned direct / direct-first (v6.1.0: a pinned job must not be re-routed through the tunnel-following session)');
   assert.match(main, /fetchWebFileOnce/, 'the session fetch has a hardened single attempt');
   assert.match(main, /armWatchdog/, 'the session fetch has a stall watchdog');
 });

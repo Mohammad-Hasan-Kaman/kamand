@@ -1206,7 +1206,20 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   }
   // Plain site files (no API headers) ride the web session first,
   // with the plain downloaders as fallback (decided in yt.js).
-  if (job && job.kind === 'file' && !job.headers) job.viaSession = true;
+  // A route pinned direct (the user's own-connection mode) or
+  // direct-first (an Iranian host, v6.1.0) is the exception: the
+  // session's proxy is global and follows the tunnel, so a
+  // session-first download would quietly re-route a pinned job
+  // onto the tunnel - and the session's uncapped retry would
+  // never hand it to the direct engines (found by the v6.1.0
+  // live check: an Iranian-host file sat at 0% on the tunnel
+  // while its direct route was wide open). Pinned jobs start on
+  // the plain engines; when a direct-first job's direct attempt
+  // fails, the queue flips it and the unpinned respawn rides
+  // the session as usual. Scan picks are unaffected: fromScan
+  // already marks them for the session inside the engine.
+  if (job && job.kind === 'file' && !job.headers
+    && proxy !== 'direct' && proxy !== 'direct-first') job.viaSession = true;
   return yt.download(job, withProxy(proxy));
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
