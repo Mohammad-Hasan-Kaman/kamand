@@ -30,6 +30,15 @@ page is radically simpler.
   currently in effect. Changing the setting acts at once:
   raising it starts waiting downloads, lowering it never cuts
   one that is running.
+- **A folder for every platform and site.** Every platform
+  download now lands in a subfolder named after the platform
+  (YouTube, Instagram, TikTok, Pinterest, X, Google Play), and
+  every download belonging to a known site in a subfolder named
+  after that site - inside whichever folder applies, the
+  general one or the service's own folder above. A scan page's
+  own folder, an uploader's folder and a store package's folder
+  nest inside it. A bare link with no platform and no known
+  site keeps landing in the chosen folder itself, as before.
 - **A download folder per service.** A service page can name
   its own folder; downloads from that service, including
   page-scan downloads, land there. Services without one keep

@@ -577,6 +577,64 @@ test('P6 download: the .exe fixture lands byte-exact under the size check', asyn
   assert.deepEqual(fs.readFileSync(part), EXE_BODY);
 });
 
+/* ============ P7: a folder per platform / site (owner) =============
+ * Owner addition #2, 2026-11-25: every platform download lands
+ * in a subfolder named after the platform, and every download
+ * belonging to a known site in a subfolder named after the
+ * site, inside whichever base folder applies - the global one
+ * or the platform's own (P3). A bare link keeps the base. */
+
+test('P7 folders: the platform subfolder composes under both bases', () => {
+  assert.equal(FL.composeJobDir('D:\\Downloads', 'YouTube', ''), 'D:\\Downloads\\YouTube',
+    'under the global folder');
+  assert.equal(FL.composeJobDir('E:\\MyTube', 'YouTube', ''), 'E:\\MyTube\\YouTube',
+    'under the platform custom (P3) folder');
+  assert.equal(FL.composeJobDir('D:\\Downloads\\', 'Instagram', ''), 'D:\\Downloads\\Instagram',
+    'a trailing separator on the base does not double');
+  assert.equal(FL.composeJobDir('D:\\Downloads', '', ''), 'D:\\Downloads',
+    'a bare link keeps the base folder itself');
+  assert.equal(FL.composeJobDir('D:\\Downloads', 'GitHub', 'Release assets'),
+    'D:\\Downloads\\GitHub\\Release assets', 'a caller tail nests inside the owner folder');
+  assert.equal(FL.composeJobDir('D:\\Downloads', 'example.com:8971', ''),
+    'D:\\Downloads\\example.com_8971', 'a host owner name is made Windows-legal (the port colon goes)');
+});
+
+test('P7 folders: enqueue composes, and the callers pass their parts', () => {
+  const app = read('renderer/app.js');
+  assert.match(app, /FL\.composeJobDir\(/, 'enqueue composes the landing folder');
+  assert.match(app, /jobOwnerName\(input, url, platformKey\)/, 'through the owner-name rule');
+  assert.match(app, /youtube: 'YouTube', instagram: 'Instagram', tiktok: 'TikTok'/,
+    'the brand names are the folder names');
+  assert.match(app, /pinterest: 'Pinterest', x: 'X', play: 'Google Play'/);
+  assert.match(app, /ownerName, \.\.\.\(dir \? \{ subDir: dir \} : \{\}\)/,
+    'scan picks carry the scanned site as owner and the page folder as tail');
+  assert.match(app, /subDir: dir, fileName: baseName/, 'Instagram picks nest their uploader folder');
+  assert.match(app, /\{ subDir: folder \}/, 'Play packages nest their package folder');
+});
+
+test('P7 download: a file lands byte-exact in the composed platform folder', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));
+  const dir = FL.composeJobDir(path.join(root, 'base'), 'YouTube', '');
+  fs.mkdirSync(dir, { recursive: true });
+  const part = path.join(dir, 'clip.bin.part');
+  const calls = [];
+  const server = (partSize) => {
+    if (partSize === 0) {
+      return { status: 200, contentLength: 1000, body: FULL.subarray(0, 400) };
+    }
+    return {
+      status: 206, contentLength: 600,
+      contentRange: `bytes ${partSize}-999/1000`, body: FULL.subarray(partSize),
+    };
+  };
+  const r = await PS.runResumable(makeAttempt(server, part, calls), { sleep: noSleep });
+  assert.equal(r.size, 1000);
+  assert.deepEqual(fs.readFileSync(part), FULL, 'byte-exact under the P0 size check, in the subfolder');
+  const svc = new YtdlpService('/nonexistent-vendor-dir');
+  const verdict = await svc._verifyFile(part, { expectedSize: 1000 }, 'clip.bin');
+  assert.equal(verdict.ok, true);
+});
+
 test('P6 download: the .rar fixture, cut once, resumes and lands byte-exact', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));
   const part = path.join(dir, 'extras.rar.part');

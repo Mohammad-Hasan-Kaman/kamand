@@ -107,16 +107,51 @@ function pasteAction(text) {
 }
 
 /**
- * Which folder a new download lands in (v6.1.0): an explicit
- * folder chosen for this download (a scan pick's page folder,
- * a store package's own folder) wins; then the platform's own
- * folder when the user set one for that platform; then the
- * global downloads folder.
+ * Which BASE folder a new download starts from (v6.1.0): an
+ * explicit folder chosen for this download wins; then the
+ * platform's own folder when the user set one for that
+ * platform; then the global downloads folder. The platform /
+ * site subfolder and any caller tail are composed on top of
+ * the base by composeJobDir.
  */
 function pickDownloadDir(explicitDir, platformDir, globalDir) {
   return explicitDir || platformDir || globalDir || '';
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir };
+/**
+ * One folder level joined onto a base folder (v6.1.0, owner
+ * addition): the name is made Windows-legal first (a site's host
+ * carries a ':' in its port, an uploader name can carry anything),
+ * and an empty name leaves the base untouched.
+ */
+function subDirPath(base, name) {
+  const b = String(base || '').replace(/[\\/]+$/, '');
+  const n = sanitizeFileName(String(name || ''));
+  if (!b) return n;
+  if (!n) return b;
+  return `${b}\\${n}`;
+}
+
+/**
+ * The folder a job finally lands in (v6.1.0, owner addition):
+ * downloads never mix with the user's other files - every
+ * platform download goes into a subfolder named after its
+ * platform (YouTube, Instagram, ...) and every download that
+ * belongs to a known site into a subfolder named after that
+ * site, inside whichever base folder applies (the global
+ * folder or the platform's own folder from Settings). A
+ * caller's own tail (a scan page's folder, an uploader's
+ * folder, a store package's folder) nests inside it. A bare
+ * link with no platform and no known site keeps the base
+ * folder itself, exactly as before.
+ */
+function composeJobDir(base, ownerName, subDir) {
+  let dir = String(base || '');
+  if (ownerName) dir = subDirPath(dir, ownerName);
+  if (subDir) dir = subDirPath(dir, subDir);
+  return dir;
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

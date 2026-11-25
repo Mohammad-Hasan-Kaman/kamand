@@ -362,11 +362,33 @@ function toastEnqueued(j) {
   toast(dupJobs.has(j) ? T.alreadyInQueue : T.addedToQueue);
 }
 
+/** The subfolder a job's downloads live under (v6.1.0, owner
+ * addition): the platform's brand name for platform jobs, the
+ * site's name for downloads belonging to a known site (its
+ * host when the site has no listed name), and nothing for a
+ * bare link - those keep landing in the base folder itself.
+ * A caller that knows the owner better than the URL does (the
+ * scan results, which belong to the scanned page's site) says
+ * so through input.ownerName. */
+const PLATFORM_FOLDER_NAMES = {
+  youtube: 'YouTube', instagram: 'Instagram', tiktok: 'TikTok',
+  pinterest: 'Pinterest', x: 'X', play: 'Google Play',
+};
+function jobOwnerName(input, url, platformKey) {
+  if (input.ownerName) return input.ownerName;
+  if (PLATFORM_FOLDER_NAMES[platformKey]) return PLATFORM_FOLDER_NAMES[platformKey];
+  const svc = SV.serviceForUrl(url);
+  if (svc) return svc.name;
+  if (SV.isCatalogued(url)) return SV.svcHostOf(url) || '';
+  return '';
+}
+
 function enqueue(input) {
   const url = String(input.url || '').trim();
   if (!url) return null;
   if (urlBlocked(url)) { toast(T.blockedMsg, true); return null; }
   const formatId = input.formatId || 'best';
+  const platformKey = input.platform || P.detect(url) || 'web';
   for (const j of jobs.values()) {
     if (j.url === url && j.formatId === formatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
       dupJobs.add(j); // already there - the caller words the toast
@@ -378,7 +400,7 @@ function enqueue(input) {
     id: 'j' + Date.now().toString(36) + (++jobSeq).toString(36),
     url, title: input.title || url,
     maxHeight: input.maxHeight || 0,
-    platform: input.platform || P.detect(url) || 'web',
+    platform: platformKey,
     thumb: input.thumb || '', kind: input.kind || 'video',
     formatId, formatLabel: input.formatLabel || '',
     subLang: input.subLang || '',
@@ -386,11 +408,17 @@ function enqueue(input) {
     subAutoLangs: Array.isArray(input.subAutoLangs) ? input.subAutoLangs : [],
     priority: Number.isFinite(input.priority) ? input.priority : 0,
     seq: ++insertSeq,
-    // An explicit folder (a scan pick's page folder, a Play
-    // package folder) wins; then the platform's own folder when
-    // the user set one (v6.1.0); then the global folder.
-    outDir: FL.pickDownloadDir(input.outDir,
-      cfg.platformDirs[input.platform || P.detect(url) || 'web'], downloadsDir),
+    // The landing folder (v6.1.0): the base is an explicit
+    // folder for this download, then the platform's own folder
+    // when the user set one, then the global folder - and the
+    // platform/site subfolder (plus a caller's own tail: a scan
+    // page's folder, an uploader's folder, a package folder)
+    // is composed inside it, so downloads never mix with the
+    // user's other files.
+    outDir: FL.composeJobDir(
+      FL.pickDownloadDir(input.outDir, cfg.platformDirs[platformKey], downloadsDir),
+      jobOwnerName(input, url, platformKey),
+      input.subDir || ''),
     fileName: input.fileName || '',
     // Completion evidence (v6.1.0): the source's duration for
     // media, the exact promised size for store files - the
@@ -1273,8 +1301,7 @@ function mountPlay(mount, info, sourceUrl) {
   mount.appendChild(wrap);
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
     const folder = multi
-      ? downloadsDir.replace(/[\\/]+$/, '') + '\\'
-        + (FL.sanitizeFileName(`${info.title || info.pkg} [${info.pkg}]`) || info.pkg)
+      ? (FL.sanitizeFileName(`${info.title || info.pkg} [${info.pkg}]`) || info.pkg)
       : '';
     let n = 0;
     for (const f of files) {
@@ -1283,7 +1310,7 @@ function mountPlay(mount, info, sourceUrl) {
         kind: 'file', formatId: 'file',
         formatLabel: f.kind === 'obb' ? 'OBB' : 'APK',
         fileName: f.name, thumb: info.icon || '',
-        ...(folder ? { outDir: folder } : {}),
+        ...(folder ? { subDir: folder } : {}),
         headers: f.headers || null,
         sha256: f.sha256 || '', sha1: f.sha1 || '',
         // Play declares each file's exact size (v6.1.0): the
@@ -1352,7 +1379,7 @@ function mountIg(mount, info, sourceUrl) {
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const folder = FL.sanitizeFileName(`${info.uploader || 'instagram'} [${info.code || info.id || 'ig'}]`) || 'instagram';
-    const dir = downloadsDir.replace(/[\\/]+$/, '') + '\\' + folder;
+    const dir = folder;
     let n = 0;
     let picked = 0;
     for (const b of boxes()) {
@@ -1367,7 +1394,7 @@ function mountIg(mount, info, sourceUrl) {
         url: item.url, title: info.title || baseName, platform: 'instagram',
         thumb: item.thumb || info.thumb, kind: 'file', formatId: 'file',
         formatLabel: item.kind === 'video' ? (T.typeVideo || '') : (T.typeImage || ''),
-        outDir: dir, fileName: baseName,
+        subDir: dir, fileName: baseName,
       });
       if (j && !dupJobs.has(j)) n++;
     }
@@ -2603,23 +2630,26 @@ function mountScanResults(mount, r, pageUrl) {
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   const downloadPicks = (picks) => {
     if (!picks.length) { toast(T.nothingSelected); return; }
-    const folderName = FL.sanitizeFileName(r.title || host) || host;
+    // The picks belong to the scanned page's site (v6.1.0, owner
+    // addition): they land in that site's subfolder, and a
+    // multi-pick keeps its page folder inside it.
+    const ownerName = (SV.serviceForUrl(pageUrl) || {}).name || host;
     const dir = picks.length > 1
-      ? downloadsDir.replace(/[\\/]+$/, '') + '\\' + folderName
+      ? (FL.sanitizeFileName(r.title || host) || host)
       : '';
     let n = 0;
     for (const it of picks) {
       const j = it.kind === 'stream'
         ? enqueue({
-          url: it.url, title: it.name, platform: 'web', kind: 'video',
+          url: it.url, title: it.name, kind: 'video',
           formatId: 'best', formatLabel: T.qualityBest, fromScan: true,
-          ...(dir ? { outDir: dir } : {}),
+          ownerName, ...(dir ? { subDir: dir } : {}),
         })
         : enqueue({
-          url: it.url, title: it.name, platform: 'web', kind: 'file',
+          url: it.url, title: it.name, kind: 'file',
           formatId: 'file', formatLabel: kindLabel(it.kind),
           fileName: it.name, fromScan: true,
-          ...(dir ? { outDir: dir } : {}),
+          ownerName, ...(dir ? { subDir: dir } : {}),
         });
       if (j && !dupJobs.has(j)) n++;
     }
