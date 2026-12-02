@@ -440,8 +440,13 @@ function enqueue(input) {
     // Resolved direct URLs (Aparat): the detail/scan page resolved
     // the page into a { height: direct mp4 URL } map - it must ride
     // the job, or the engine falls back to the page URL and the
-    // download can never succeed (v6.1.1 fix).
+    // download can never succeed (v6.1.1 fix). The same holds for a
+    // Pinterest image pin's direct image URL (v6.1.2). sourceId is
+    // the resolved page's own id (pin id, video hash) for the
+    // engine's output filename - without it a Pinterest image
+    // landed as "[aparat]".
     ...(input.directMap ? { directMap: input.directMap } : {}),
+    ...(input.sourceId ? { sourceId: input.sourceId } : {}),
   };
   jobs.set(job.id, job);
   renderQueueItem(job);
@@ -588,6 +593,9 @@ async function pump() {
             // fix): without this the map dies in the renderer even
             // though the job carries it.
             directMap: j.directMap || undefined,
+            // The resolved page's own id (v6.1.2): the engine pins
+            // the output filename to it instead of "[aparat]".
+            sourceId: j.sourceId || undefined,
             headers: j.headers || undefined,
             sha256: j.sha256 || undefined,
             sha1: j.sha1 || undefined,
@@ -1199,6 +1207,8 @@ function mountImage(mount, info, sourceUrl) {
     toastEnqueued(enqueue({
       url: info.url || sourceUrl, title: info.title, platform, thumb: info.thumb,
       kind: 'image', formatId: info.image ? info.image.formatId : 'best', formatLabel: T.typeImage,
+      sourceId: info.id || '',
+      ...(info.directMap ? { directMap: info.directMap } : {}),
     }));
     go('queue');
   });
@@ -2092,6 +2102,8 @@ async function enqueueBatch(urls) {
         enqueue({
           url, title: info.title, platform, thumb: info.thumb, kind: 'image',
           formatId: info.image ? info.image.formatId : 'best', formatLabel: T.typeImage,
+          sourceId: info.id || '',
+          ...(info.directMap ? { directMap: info.directMap } : {}),
         });
         added++;
       } else if (info && info.type === 'playlist') {

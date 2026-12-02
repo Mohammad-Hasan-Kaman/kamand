@@ -12,6 +12,7 @@ const { EventEmitter } = require('events');
 const https = require('https');
 const http = require('http');
 const aparat = require('./aparat');
+const pinterest = require('./pinterest');
 const { isBlocked } = require('./providers');
 const files = require('./files');
 
@@ -323,16 +324,33 @@ class YtdlpService extends EventEmitter {
     const key = `${url}|${proxy || ''}|${(opts && opts.cookiesFile) || ''}|${(opts && opts.cookiesBrowser) || ''}`;
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
-    const p = this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
-      const extra = ['--dump-single-json', url];
-      if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-      const stdout = await this._exec(this._commonArgs(proxy, extra, opts), attemptTimeout || 90000);
-      const o = JSON.parse(stdout);
-      if (o._type === 'playlist' && o.entries) {
-        return this._playlistShape(o);
+    const p = (async () => {
+      try {
+        return await this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
+          const extra = ['--dump-single-json', url];
+          if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
+          const stdout = await this._exec(this._commonArgs(proxy, extra, opts), attemptTimeout || 90000);
+          const o = JSON.parse(stdout);
+          if (o._type === 'playlist' && o.entries) {
+            return this._playlistShape(o);
+          }
+          return this._videoShape(o, url);
+        }, 150000);
+      } catch (e) {
+        // Pinterest image pins: yt-dlp only knows video pins, so an
+        // image pin dies above with "No video formats found!". Resolve
+        // the pin page itself instead - video pins never reach this
+        // branch because their extraction succeeds, so their path is
+        // untouched. A resolver miss rethrows the original error.
+        if (pinterest.isPinterestPinUrl(url)) {
+          try {
+            const resolved = await this._pinterestInfo(url, proxy);
+            if (resolved) return resolved;
+          } catch (_) { /* fall through to the original error */ }
+        }
+        throw e;
       }
-      return this._videoShape(o, url);
-    }, 150000);
+    })();
     this._infoCache.set(key, { t: Date.now(), p });
     p.catch(() => {
       const c = this._infoCache.get(key);
@@ -521,6 +539,70 @@ class YtdlpService extends EventEmitter {
     return aparat.parseAparatInfo(json, url);
   }
 
+  /** Resolve a Pinterest image pin via the pin page itself (see
+   *  src/pinterest.js). Video pins never get here - their yt-dlp
+   *  extraction succeeds and info() returns before this fallback.
+   *  A resolver miss returns null so the caller rethrows the
+   *  original yt-dlp error. */
+  async _pinterestInfo(url, proxy) {
+    if (!pinterest.isPinterestPinUrl(url)) return null;
+    const page = await this._fetchPinPage(url, proxy);
+    if (!page) return null;
+    const pin = pinterest.parsePinterestPin(page.html, page.finalUrl || url);
+    if (!pin) return null;
+    return {
+      type: 'image',
+      id: pin.id,
+      url: page.finalUrl || url,
+      title: pin.title,
+      uploader: pin.uploader,
+      views: 0,
+      duration: 0,
+      thumb: pin.thumb,
+      uploadDate: '',
+      description: '',
+      subtitles: [],
+      autoSubtitles: [],
+      qualities: [],
+      audio: null,
+      image: {
+        formatId: 'pinterest-0', ext: pin.ext,
+        width: 0, height: 0, size: 0,
+      },
+      resolvedFrom: 'pinterest',
+      directMap: { 0: pin.imageUrl },
+    };
+  }
+
+  /**
+   * Fetch a pin page's HTML with system curl (the same transport
+   * ig.js uses for Instagram's api: curl speaks the SOCKS tunnel
+   * natively, node https does not). A browser User-Agent is required
+   * - Pinterest answers curl's default UA with 403 (verified
+   * 2026-12-02). Returns { html, finalUrl } (finalUrl follows
+   * redirects, so pin.it short links resolve to the pin page) or
+   * null on any fetch failure.
+   */
+  _fetchPinPage(url, proxy) {
+    const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sS', '-L', '--max-time', '20',
+      '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
+    if (proxy) args.push('-x', String(proxy));
+    args.push('-w', '\n%{url_effective}', String(url));
+    return new Promise((resolve) => {
+      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) { resolve(null); return; }
+          const text = String(stdout);
+          const cut = text.lastIndexOf('\n');
+          const finalUrl = cut >= 0 ? text.slice(cut + 1).trim() : '';
+          const html = cut >= 0 ? text.slice(0, cut) : text;
+          if (!html || html.length < 1000) { resolve(null); return; }
+          resolve({ html, finalUrl: finalUrl || String(url) });
+        });
+    });
+  }
+
   /** Minimal JSON GET with redirect following (node https). */
   _fetchJson(url, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -632,7 +714,10 @@ class YtdlpService extends EventEmitter {
       // page's own values so the per-video folder and file carry the
       // real title. '^.*$' (not '.*', which matches twice in re.sub).
       const safeTitle = String(job.title || 'video').replace(/\\/g, '\\\\');
-      const vid = aparat.aparatHash(job.url) || 'aparat';
+      // The resolved page's own id (Pinterest pin id; Aparat hash
+      // below). Without it a Pinterest image landed as "[aparat]".
+      const vid = (job.sourceId && String(job.sourceId))
+        || aparat.aparatHash(job.url) || 'aparat';
       args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
         '--replace-in-metadata', 'id', '^.*$', String(vid));
     }

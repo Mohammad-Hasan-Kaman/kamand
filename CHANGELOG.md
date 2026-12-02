@@ -4,6 +4,26 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.2] - 2026-12-02
+
+Pinterest image pins now download. A video pin already worked; an
+image pin failed with `No video formats found!` because yt-dlp finds
+no formats for image pins and the app had no image resolver of its
+own. The app now reads the pin page itself, takes the original image,
+and downloads it as an image job.
+
+### Fixed
+
+- **Pinterest image pins download.** The pin page is fetched and the
+  original image (`i.pinimg.com/originals`) is extracted from the
+  page's structured data, falling back to the most common image on the
+  page. The job is queued as an image with the pin's own id, so the
+  file is named after the pin, not after another service.
+- **Image jobs keep their resolved link through the queue.** The
+  image preview and the multi-link image row dropped the resolved
+  link and the pin id when queuing, the same class of bug fixed for
+  Aparat in 6.1.1. Both now survive.
+
 ## [6.1.1] - 2026-12-02
 
 A small fix release: the Aparat download that never finished, and
