@@ -196,6 +196,30 @@ function applySessionProxy() {
 
 let splashWin = null;
 
+// Renderer readiness (v6.1.3, loading-window fix): ready-to-show fires
+// at the first paint - the shell, before the renderer's boot (i18n,
+// queue restore, history) has run - so it no longer hands the window
+// over on its own. The renderer signals 'renderer-ready' when its boot
+// finishes; the hand-over waits for that signal. pendingHandOver is the
+// live window's tryHandOver, so the signal reaches it.
+let rendererReady = false;
+let pendingHandOver = null;
+
+// Startup trace (v6.1.3, loading-window verification): with
+// KEMAND_STARTUP_TRACE=1, append timestamped window milestones to
+// startup-trace.log in the app data dir - the hand-over order
+// (splash -> main ready-to-show -> renderer ready -> main shown)
+// is then checkable without watching the screen.
+function traceStartup(msg) {
+  if (!process.env.KEMAND_STARTUP_TRACE) return;
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'startup-trace.log'), `${new Date().toISOString()} ${msg}\n`); } catch (_) {}
+}
+ipcMain.on('renderer-ready', () => {
+  rendererReady = true;
+  traceStartup('renderer-ready');
+  if (pendingHandOver) pendingHandOver();
+});
+
 /**
  * Startup splash (v4.7): a small window shown the moment the app
  * launches and closed the moment the main window is ready, so a
@@ -231,6 +255,7 @@ function showSplash() {
     t: strings.appLoading || 'Loading',
   });
   splashWin.loadFile(path.join(__dirname, 'renderer', 'splash.html'), { search: q.toString() });
+  traceStartup('splash-created');
   return splashWin;
 }
 
@@ -240,6 +265,9 @@ function closeSplash() {
 }
 
 function createWindow(isDev) {
+  // A fresh window means a fresh renderer boot: the previous window's
+  // ready signal must not hand this one over early.
+  rendererReady = false;
   // Splash timing (v4.8): the v4.7 hand-over raced the splash's own
   // first paint - the main window loads from local disk so fast that
   // it fired ready-to-show and closed the splash before the splash
@@ -252,7 +280,7 @@ function createWindow(isDev) {
   let splashPaintedAt = 0;
   showSplash();
   if (splashWin && !splashWin.isDestroyed()) {
-    splashWin.once('ready-to-show', () => { splashPaintedAt = Date.now(); });
+    splashWin.once('ready-to-show', () => { splashPaintedAt = Date.now(); traceStartup('splash-painted'); });
   }
 
   win = new BrowserWindow({
@@ -275,25 +303,29 @@ function createWindow(isDev) {
   win.setMenuBarVisibility(false);
 
   // The main window appears only when its first frame is ready AND
-  // the splash has had its minimum on-screen time; the timeout is
-  // the safety net: a page that never signals ready must not leave
-  // the splash (or a hidden main window) up forever.
+  // the renderer has finished its boot (v6.1.3: ready-to-show alone
+  // is an empty shell - the owner saw the main window before the app
+  // was loaded) AND the splash has had its minimum on-screen time;
+  // the timeout is the safety net: a page that never signals ready
+  // must not leave the splash (or a hidden main window) up forever.
   let handedOver = false;
   let mainReady = false;
   const handOver = () => {
     if (handedOver) return;
     handedOver = true;
+    traceStartup('handover main-show');
     closeSplash();
     if (win && !win.isDestroyed()) win.show();
   };
   const tryHandOver = () => {
-    if (handedOver || !mainReady) return;
+    if (handedOver || !mainReady || !rendererReady) return;
     const since = Date.now() - (splashPaintedAt || splashCreatedAt);
     const wait = MIN_SPLASH_MS - since;
     if (wait > 0) { setTimeout(tryHandOver, wait); return; }
     handOver();
   };
-  win.once('ready-to-show', () => { mainReady = true; tryHandOver(); });
+  pendingHandOver = tryHandOver;
+  win.once('ready-to-show', () => { mainReady = true; traceStartup('main-ready-to-show'); tryHandOver(); });
   setTimeout(handOver, 15000);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -307,6 +339,7 @@ function createWindow(isDev) {
     // Until v4.7 a leftover login window held the single-instance
     // lock with no UI anywhere - the app was running but
     // invisible, and every relaunch just nudged that ghost.
+    pendingHandOver = null;
     closeLoginWindows();
     win = null;
   });

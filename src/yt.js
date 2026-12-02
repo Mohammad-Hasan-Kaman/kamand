@@ -126,6 +126,39 @@ function isRetryable(msg, youtube) {
   return isSoftWall(msg, youtube) || isTransportError(msg);
 }
 
+/**
+ * Decode one chunk of yt-dlp console output (v6.1.3 fix, TikTok /
+ * SoundCloud 2026-12-02). The bundled yt-dlp.exe prints in the
+ * Windows console codepage, not UTF-8: ø arrives as the single
+ * byte 0xF8 and ’ as 0x92, and Node's UTF-8 decode turns both
+ * into U+FFFD - which then corrupts every stdout-derived path
+ * (the Destination line no longer names the file on disk).
+ * Neither PYTHONIOENCODING=utf-8 nor PYTHONUTF8=1 changes what
+ * the exe emits (probe 2026-12-02: identical bytes under all
+ * three env variants). So decode defensively: valid UTF-8 passes
+ * through untouched, anything else is read as windows-1252 -
+ * the codepage those bytes came from. Single-byte decoding is
+ * also chunk-safe, unlike UTF-8 (no multi-byte sequence can
+ * split across a chunk boundary).
+ */
+const CP1252_HIGH = {
+  0x80: '€', 0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†',
+  0x87: '‡', 0x88: 'ˆ', 0x89: '‰', 0x8A: 'Š', 0x8B: '‹', 0x8C: 'Œ',
+  0x8E: 'Ž', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•',
+  0x96: '–', 0x97: '—', 0x98: '˜', 0x99: '™', 0x9A: 'š', 0x9B: '›',
+  0x9C: 'œ', 0x9E: 'ž', 0x9F: 'Ÿ',
+};
+const _utf8Strict = new TextDecoder('utf-8', { fatal: true });
+function decodeConsoleText(chunk) {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''));
+  try { return _utf8Strict.decode(buf); }
+  catch (_) {
+    let out = '';
+    for (const b of buf) out += b < 0x80 ? String.fromCharCode(b) : (CP1252_HIGH[b] || String.fromCharCode(b));
+    return out;
+  }
+}
+
 function isYouTubeHost(url) {
   let h = '';
   try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
@@ -290,13 +323,14 @@ class YtdlpService extends EventEmitter {
     return { ...env, NO_PROXY: '*', no_proxy: '*' };
   }
 
-  _exec(args, timeoutMs) {
+  _exec(args, timeoutMs, signal) {
     return new Promise((resolve, reject) => {
       const child = execFile(this.binPath(), args, {
         windowsHide: true,
         maxBuffer: 256 * 1024 * 1024,
         timeout: timeoutMs || 120000,
         env: this._spawnEnv(args.includes('--proxy') ? 'x' : ''),
+        ...(signal ? { signal } : {}),
       }, (err, stdout, stderr) => {
         // A timed-out yt-dlp is a PyInstaller one-file build: killing
         // the bootloader alone can leave its inner process running
@@ -326,15 +360,25 @@ class YtdlpService extends EventEmitter {
    *
    * budgetMs (optional) bounds the WHOLE rotation: each attempt
    * receives the remaining budget as its timeout (attemptFn's
-   * second argument, capped at 90 s), no new attempt starts once
-   * the budget is spent, and when the budget runs out mid-rotation
-   * the bot-wall error - the actionable answer - is thrown in
-   * preference to a bare timeout. Without a budget the behaviour
-   * is exactly the unbounded original.
+   * second argument, capped at 90 s), and when the budget runs out
+   * mid-rotation the bot-wall error - the actionable answer - is
+   * thrown in preference to a bare timeout. Without a budget the
+   * behaviour is exactly the unbounded original.
    * (Field report, v5.0.1 stress campaign: one bot-walled video's
    * preview spun past 15 minutes - four clients x 90 s x two
    * routes plus the playlist probe - with no process alive at
    * check time and no error ever surfacing.)
+   *
+   * Parallel race (v6.1.3, slow info 2026-12-02): the attempts
+   * used to run one after another, so a walled direct route burned
+   * ~26 s - four client attempts back to back, each failing with
+   * the same wall - before the tunnel fallback even started (cold
+   * info: 45 s; warm tunnel info: 12 s). All attempts now run at
+   * once; the first success wins and the rest are aborted through
+   * the signal attemptFn receives as its third argument. When
+   * every attempt fails, the bot-wall error wins as before. The
+   * budget still bounds the wall-clock: every attempt starts
+   * together, so each one's timeout is the budget (capped at 90 s).
    */
   async _runWithRotation(clients, attemptFn, budgetMs) {
     const sequence = [null, ...(Array.isArray(clients) ? clients : [])];
@@ -342,29 +386,62 @@ class YtdlpService extends EventEmitter {
     // returns [] for every other host), so a non-empty list is the
     // YouTube signal for the "No video formats found!" rule.
     const youtube = sequence.length > 1;
+    if (!sequence.length) throw new Error('request failed');
+    const attemptTimeout = budgetMs ? Math.min(90000, budgetMs) : undefined;
+    // The budget bounds the race's wall-clock, not the attempt
+    // count (the old sequential rotation gated starts on the
+    // remaining budget; the race starts every client at once).
+    // A bot wall recorded before the budget ran out still beats
+    // a late timeout - the wall is the actionable answer, and
+    // the old rotation surfaced it over a timeout for the same
+    // reason.
     const deadline = budgetMs ? Date.now() + budgetMs : Infinity;
-    let lastErr = null;
-    let lastBotErr = null;
-    for (let i = 0; i < sequence.length; i++) {
-      const remaining = deadline - Date.now();
-      if (i > 0 && remaining <= 0) break;
-      const attemptTimeout = budgetMs
-        ? Math.min(90000, remaining)
-        : undefined;
-      try {
-        return await attemptFn(sequence[i], attemptTimeout);
-      } catch (e) {
-        lastErr = e;
-        if (isRetryable(e && e.message, youtube)) lastBotErr = e;
-        if (i === sequence.length - 1) break;
-        if (!isRetryable(e && e.message, youtube)) {
-          if (budgetMs && Date.now() >= deadline && lastBotErr) break;
-          throw e;
-        }
-        if (budgetMs && Date.now() >= deadline) break;
-      }
-    }
-    throw lastBotErr || lastErr || new Error('request failed');
+    const controllers = sequence.map(() => new AbortController());
+    let done = false;
+    let failures = 0;
+    let firstErr = null;
+    let botErr = null;
+    const abortRest = () => {
+      for (const c of controllers) { try { c.abort(); } catch (_) { /* ignore */ } }
+    };
+    return await new Promise((resolve, reject) => {
+      sequence.forEach((client, i) => {
+        attemptFn(client, attemptTimeout, controllers[i].signal).then((value) => {
+          if (done) return;
+          done = true;
+          abortRest();
+          resolve(value);
+        }).catch((e) => {
+          if (done) return;
+          // A non-retryable error aborts the race at once, as the
+          // sequential ladder did: for YouTube it is about the video
+          // (unavailable, private), not the client, so the other
+          // attempts would only repeat it.
+          if (!isRetryable(e && e.message, youtube)) {
+            done = true;
+            abortRest();
+            // A bot wall recorded before the budget ran out
+            // still beats a late timeout: the wall is the
+            // actionable answer, and the old rotation surfaced
+            // it over a timeout for the same reason. A
+            // definitive error with the budget unspent wins,
+            // as before (a private video is the real answer
+            // even after a wall).
+            if (botErr && Date.now() >= deadline) reject(botErr);
+            else reject(e);
+            return;
+          }
+          if (!firstErr) firstErr = e;
+          botErr = e;
+          failures += 1;
+          if (failures === sequence.length) {
+            done = true;
+            abortRest();
+            reject(botErr || firstErr || new Error('request failed'));
+          }
+        });
+      });
+    });
   }
 
   /**
@@ -546,10 +623,10 @@ class YtdlpService extends EventEmitter {
     const p = (async () => {
       // One rotation ladder per route: the direct route first, then
       // (v6.1.3) the tunnel route when the direct one is bot-walled.
-      const runRotation = (routeProxy) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
+      const runRotation = (routeProxy) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
         const extra = ['--dump-single-json', url];
         if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-        const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000);
+        const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000, signal);
         const o = JSON.parse(stdout);
         if (o._type === 'playlist' && o.entries) {
           return this._playlistShape(o);
@@ -879,6 +956,18 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * True when this job's format selection is the default constrained
+   * selector (bestvideo[ext=mp4]+bestaudio[ext=m4a]/best) - the only
+   * one the relaxed-format retry may replace. Explicit format picks,
+   * quality caps (whose selector already falls back to /best) and
+   * direct-URL jobs (no format selection at all) are never relaxed.
+   */
+  _usesDefaultFormat(job, dlUrl) {
+    return !!job && job.kind === 'video' && !dlUrl
+      && (!job.formatId || job.formatId === 'best') && !job.maxHeight;
+  }
+
+  /**
    * Build the yt-dlp argument list for a download job.
    * useAria: run the transfer through the bundled aria2c (multi-
    * connection) - only ever true on the direct route, because aria2c
@@ -886,7 +975,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
@@ -914,7 +1003,13 @@ class YtdlpService extends EventEmitter {
       // (HLS/DASH) downloads use --concurrent-fragments below.
       '--http-chunk-size', '10M',
       '--merge-output-format', 'mp4',
-      '--trim-filenames', '110',
+      // Filename trim (v6.1.3): yt-dlp cuts the whole path-minus-
+      // extension to this many characters, folder included - at
+      // 110 a real title squeezed to a few characters ("Major L.m4a"
+      // for a 54-char title in a deep verify dir). 200 keeps full
+      // titles in any realistic download folder while staying well
+      // under Windows' 260-char MAX_PATH.
+      '--trim-filenames', '200',
       '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
@@ -972,7 +1067,10 @@ class YtdlpService extends EventEmitter {
       const h = parseInt(job.maxHeight, 10);
       args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else {
-      args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
+      // Relaxed form (v6.1.3 fix, Pinterest video 2026-12-02): the
+      // pinned mp4+m4a selector matches nothing on sites whose only
+      // audio track is mp4 - the retry ladder re-runs with this.
+      args.push('-f', relaxedFormat ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
     if (job.kind !== 'image' && thumbMode === 'separate') {
@@ -1072,6 +1170,8 @@ class YtdlpService extends EventEmitter {
     let tunnelTried = false;
     // ...and its fresh-connection retry at most once per job.
     let tunnelFreshTried = false;
+    // The relaxed-format retry (v6.1.3, Pinterest video): at most once per job.
+    let formatRelaxed = false;
     // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
     // the egress IP mid-download - the run already saw the wall
     // ("Sign in to confirm you're not a bot", media 403s, reloads)
@@ -1094,7 +1194,7 @@ class YtdlpService extends EventEmitter {
     const fetchSubsOnce = () => new Promise((resolve) => {
       const sArgs = [
         '--no-warnings', '--skip-download', '--no-playlist',
-        '--socket-timeout', '20', '--trim-filenames', '110',
+        '--socket-timeout', '20', '--trim-filenames', '200', // same trim as the main run - the subtitle name must match the video name
         ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
         '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
         ...(routeProxy ? ['--proxy', routeProxy] : []),
@@ -1124,7 +1224,7 @@ class YtdlpService extends EventEmitter {
         finish({ ok: false, rateLimited: false });
       }, 120000);
       if (sChild.stdout) sChild.stdout.on('data', () => { /* drain */ });
-      if (sChild.stderr) sChild.stderr.on('data', (c) => { errText += c.toString(); });
+      if (sChild.stderr) sChild.stderr.on('data', (c) => { errText += decodeConsoleText(c); });
       sChild.on('error', () => finish({ ok: false, rateLimited: false }));
       sChild.on('close', (c) => finish({
         ok: c === 0,
@@ -1140,7 +1240,7 @@ class YtdlpService extends EventEmitter {
     let ariaRetried = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -1212,7 +1312,7 @@ class YtdlpService extends EventEmitter {
       };
       child.stdout.on('data', (chunk) => {
         lastProgress = Date.now(); // extraction-phase activity (F4)
-        for (const line of chunk.toString().split('\n')) {
+        for (const line of decodeConsoleText(chunk).split('\n')) {
           const dest = /\[download\] Destination: (.+)$/.exec(line);
           if (dest) {
             curPart = parts.length;
@@ -1240,6 +1340,10 @@ class YtdlpService extends EventEmitter {
           if (aria) {
             const p = ensurePart();
             if (aria.totalKb > p.totalKb) p.totalKb = aria.totalKb;
+            // The latest total, not the max (v6.1.3): HLS/DASH totals
+            // balloon mid-download, so the completion size check must
+            // use the last estimate, not the biggest one.
+            p.finalKb = aria.totalKb;
             p.downKb = Math.max(p.downKb, Math.min(aria.downKb, p.totalKb || aria.downKb));
             pushProgress(aria.speedKb, aria.eta);
             continue;
@@ -1251,6 +1355,7 @@ class YtdlpService extends EventEmitter {
             const p = ensurePart();
             const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
             if (totalKb > p.totalKb) p.totalKb = totalKb;
+            p.finalKb = totalKb; // latest estimate (see the aria branch)
             p.downKb = Math.max(p.downKb, (p.totalKb || totalKb) * (parseFloat(m[1]) / 100));
             pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
@@ -1263,7 +1368,7 @@ class YtdlpService extends EventEmitter {
 
       let lastError = '';
       child.stderr.on('data', (chunk) => {
-        const t = chunk.toString();
+        const t = decodeConsoleText(chunk);
         for (const line of t.split('\n')) {
           if (/ERROR/i.test(line)) {
             lastError = line.trim().slice(0, 240);
@@ -1315,6 +1420,23 @@ class YtdlpService extends EventEmitter {
           if (wall && clientIdx + 1 < rotClients.length) {
             clientIdx += 1;
             run(useAria, rotClients[clientIdx]);
+            return;
+          }
+          // Format fallback (v6.1.3 fix, Pinterest video 2026-12-02):
+          // the default selector pins mp4 video + m4a audio, but some
+          // sites serve their only audio track as mp4 (Pinterest's HLS
+          // audio) so the pinned selector matches nothing and yt-dlp
+          // fails with "Requested format is not available" - while the
+          // relaxed selector resolves fine. A mid-download wall wears
+          // the same final line, so this fires only when no wall was
+          // seen anywhere in the run (sawWall): a walled video keeps
+          // its rotation and tunnel ladder instead of burning its one
+          // relaxed attempt on the wrong cause.
+          if (!wall && /Requested format is not available/i.test(lastError)
+            && !formatRelaxed && this._usesDefaultFormat(job, dlUrl)) {
+            formatRelaxed = true;
+            ariaRetried = false;
+            run(useAria, activeClient);
             return;
           }
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
@@ -1439,6 +1561,61 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * Find a landed file by video id (v6.1.3 fix, TikTok/SoundCloud
+   * 2026-12-02): when yt-dlp's stdout path is unusable - a title
+   * outside the console codepage prints as '?' or U+FFFD, so the
+   * folder the run wrote into cannot be named from the Destination
+   * line - the per-video folder is still findable, because its name
+   * always carries the ASCII video id in brackets. For media jobs
+   * a real media file wins over a thumbnail when both are present.
+   */
+  _findByVideoId(outDir, vid, job) {
+    if (!outDir || !vid) return '';
+    let entries = [];
+    try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return ''; }
+    const needle = `[${vid}]`;
+    const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
+    const wantMedia = job && (job.kind === 'video' || job.kind === 'audio');
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.includes(needle)) continue;
+      const dir = path.join(outDir, e.name);
+      let files = [];
+      try { files = fs.readdirSync(dir); } catch (_) { continue; }
+      let best = -1; let bestPath = '';
+      let bestMedia = -1; let bestMediaPath = '';
+      for (const name of files) {
+        if (/\.part$/i.test(name)) continue;
+        const p = path.join(dir, name);
+        let s = -1;
+        try { const st = fs.statSync(p); s = st.isFile() ? st.size : -1; } catch (_) { s = -1; }
+        if (s < 0) continue;
+        if (s > best) { best = s; bestPath = p; }
+        if (mediaRe.test(name) && s > bestMedia) { bestMedia = s; bestMediaPath = p; }
+      }
+      if (wantMedia && bestMediaPath) return bestMediaPath;
+      if (bestPath) return bestPath;
+    }
+    return '';
+  }
+
+  /**
+   * The video id to look a landed file up by: the job's own
+   * sourceId first (the renderer sets it from info.id), else the
+   * last bracketed group of the Destination folder - the outtmpl
+   * always ends the folder name with [id], and the id is ASCII
+   * even when the title around it is mangled past recovery.
+   */
+  _videoIdForVerify(job, v) {
+    if (job && job.sourceId) return String(job.sourceId);
+    for (const p of [v.lastDest, v.mergedPath, v.alreadyPath]) {
+      if (!p) continue;
+      const groups = [...path.dirname(String(p)).matchAll(/\[([^\]\[]+)\]/g)];
+      if (groups.length) return groups[groups.length - 1][1];
+    }
+    return '';
+  }
+
+  /**
    * The completion verdict for a yt-dlp run that exited 0
    * (v6.1.0, the owner's false-completion report). Exit 0 alone
    * proved nothing in v6.0.0: a truncated file already sitting
@@ -1470,6 +1647,13 @@ class YtdlpService extends EventEmitter {
     const isFreshPart = (i) => !(v.sawAlready && partDests[i] && partDests[i] === v.alreadyPath);
     let file = '';
     let size = 0;
+    // The total a part's size is judged against: the LATEST progress
+    // estimate (finalKb), not the biggest one seen (totalKb). HLS/DASH
+    // totals balloon mid-download - a Pinterest HLS total ran 12 -> 47
+    // MiB before settling at 6.18 for a 5.64 MiB file - so judging
+    // against the max condemns complete files. Parts recorded before
+    // finalKb existed (or with no progress lines) fall back to totalKb.
+    const reportedKb = (p) => (p && p.finalKb > 0 ? p.finalKb : (p && p.totalKb) || 0);
     const stat = (p) => {
       try { const st = fs.statSync(p); return st.isFile() ? st.size : -1; } catch (_) { return -1; }
     };
@@ -1479,21 +1663,28 @@ class YtdlpService extends EventEmitter {
     };
     if (v.mergedPath) {
       size = stat(v.mergedPath);
-      if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
-      file = v.mergedPath;
+      let mergedFile = v.mergedPath;
+      if (size < 0) {
+        // The merge line came from stdout too - the same mangling
+        // can hide it. Recover the file by video id instead.
+        mergedFile = this._findByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
+        size = mergedFile ? stat(mergedFile) : -1;
+        if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
+      }
+      file = mergedFile;
       let expected = 0;
       // One entry per destination: yt-dlp re-prints a Destination
       // line when it restarts a file inside one run, and the same
       // file would then count twice toward the expected total.
       const seenDests = new Set();
       parts.forEach((p, i) => {
-        if (!isFreshPart(i) || !(p.totalKb > 1)) return;
+        if (!isFreshPart(i) || !(reportedKb(p) > 1)) return;
         const d = partDests[i];
         if (d) {
           if (seenDests.has(d)) return;
           seenDests.add(d);
         }
-        expected += p.totalKb * 1024;
+        expected += reportedKb(p) * 1024;
       });
       if (expected > 0 && size < expected * 0.75) {
         return failIncomplete('incomplete download: the merged file is much smaller than its parts');
@@ -1517,7 +1708,7 @@ class YtdlpService extends EventEmitter {
           // it finds (v6.1.3 fix, TikTok/SoundCloud 2026-12-02).
           continue;
         }
-        if (isFreshPart(i) && parts[i].totalKb > 1 && s < parts[i].totalKb * 1024 * 0.8) {
+        if (isFreshPart(i) && reportedKb(parts[i]) > 1 && s < reportedKb(parts[i]) * 1024 * 0.8) {
           return failIncomplete('incomplete download: the file on disk is much smaller than the download reported');
         }
       }
@@ -1538,6 +1729,12 @@ class YtdlpService extends EventEmitter {
               if (s > best) { best = s; bestPath = p; }
             }
           } catch (_) { /* no folder to scan */ }
+        }
+        if (best < 0) {
+          // The folder itself is unnameable from stdout (its title
+          // mangled past recovery) - find it by video id instead.
+          bestPath = this._findByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
+          best = bestPath ? stat(bestPath) : -1;
         }
         if (best < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
         file = bestPath; size = best;
@@ -2201,4 +2398,4 @@ class YtdlpService extends EventEmitter {
   }
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isYouTubeHost, rotationClients, estimateFormatSize };
+module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isYouTubeHost, rotationClients, estimateFormatSize };

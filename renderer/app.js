@@ -3028,4 +3028,13 @@ async function loadVersions() {
   // The app always starts on Home (the v4.2 start-page choice was
   // removed with the rest of personalization in v4.5).
   go('home');
-})();
+  // Loading-window handover (v6.1.3): the main window stays hidden
+  // behind the splash until this boot finishes - first paint alone
+  // is an empty shell, not a ready app.
+  try { if (K.rendererReady) K.rendererReady(); } catch (_) { /* the safety timeout shows the window instead */ }
+})().catch((e) => {
+  // A boot that throws must still release the splash: the window
+  // shows (possibly half-built) instead of hanging on loading.
+  console.error('[boot]', e);
+  try { if (K.rendererReady) K.rendererReady(); } catch (_) { /* ignore */ }
+});

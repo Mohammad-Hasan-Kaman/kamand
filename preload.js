@@ -68,6 +68,9 @@ contextBridge.exposeInMainWorld('kaman', {
 
   // app info (v4.5)
   dataDir: () => ipcRenderer.invoke('app:dataDir'),
+  // Loading-window handover (v6.1.3): the renderer sends this once
+  // its boot finishes, and only then may the main window appear.
+  rendererReady: () => ipcRenderer.send('renderer-ready'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   themeGet: () => ipcRenderer.invoke('theme:get'),
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),

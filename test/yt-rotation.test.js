@@ -55,20 +55,27 @@ test('rotation sequencing: a later client can succeed; the result is returned', 
   };
   const out = await svc._runWithRotation(PLAYER_CLIENTS, attempt);
   assert.deepEqual(out, { ok: true });
-  assert.deepEqual(seen, [null, 'tv', 'ios']);
+  // The race starts every client at once, so every client runs;
+  // the winner is the one that returns first.
+  assert.equal(seen.length, 4);
+  assert.ok(seen.includes('ios'), 'the winning client ran');
 });
 
 test('rotation sequencing: a non-bot error aborts immediately', async () => {
-  const seen = [];
   const attempt = async (client) => {
-    seen.push(client);
     // "Private video" is definitive: since v6.1.3 "Video
     // unavailable" is a soft wall on YouTube (runs E/F), so it no
     // longer serves as the abort-immediately example.
-    throw new Error('ERROR: [youtube] x: Private video');
+    if (client === null) throw new Error('ERROR: [youtube] x: Private video');
+    await new Promise((r) => setTimeout(r, 1000));
+    return { ok: true };
   };
+  const t0 = Date.now();
   await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt), /Private video/);
-  assert.deepEqual(seen, [null]);
+  // The race starts every client at once, so "aborts immediately"
+  // is a timing claim now, not a count of started attempts: the
+  // slow attempts must not be waited on.
+  assert.ok(Date.now() - t0 < 500, 'the race must not wait for the slow attempts');
 });
 
 test('rotation sequencing: no clients -> a single default attempt', async () => {
@@ -89,15 +96,19 @@ test('rotation budget: attempts get the remaining budget as their timeout, cappe
   assert.ok(timeouts.every((t) => t === 90000)); // every attempt is capped at 90 s of the 150 s budget
 });
 
-test('rotation budget: once the budget is spent no new attempt starts', async () => {
-  const seen = [];
-  const attempt = async (client) => {
-    seen.push(client);
-    await new Promise((r) => setTimeout(r, 60));
+test('rotation budget: the budget caps each attempt timeout, not the attempt count', async () => {
+  // The race starts every client at once, so the budget no longer
+  // gates which attempts start (the old sequential ladder did);
+  // it bounds the race's wall-clock by capping each attempt's
+  // timeout, and each attempt's own timeout enforces it.
+  const timeouts = [];
+  const attempt = async (client, timeout) => {
+    timeouts.push(timeout);
     throw new Error('Sign in to confirm you\u2019re not a bot');
   };
   await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 100), /not a bot/);
-  assert.ok(seen.length >= 1 && seen.length < 4, `expected the budget to cut the sequence, saw ${seen.length} attempts`);
+  assert.equal(timeouts.length, 4);
+  assert.ok(timeouts.every((t) => t === 100));
 });
 
 test('rotation budget: a timeout after a bot wall surfaces the bot wall, not the timeout', async () => {
@@ -112,17 +123,18 @@ test('rotation budget: a timeout after a bot wall surfaces the bot wall, not the
 });
 
 test('rotation budget: a definitive non-bot error still aborts inside the budget', async () => {
-  const seen = [];
   const attempt = async (client) => {
-    seen.push(client);
     // "Private video" is definitive: since v6.1.3 "Video
     // unavailable" is a soft wall on YouTube (runs E/F), so it no
     // longer serves as the abort-immediately example.
     if (client === 'tv') throw new Error('ERROR: [youtube] x: Private video');
-    throw new Error('Sign in to confirm you\u2019re not a bot');
+    if (client === null) throw new Error('Sign in to confirm you\u2019re not a bot');
+    await new Promise((r) => setTimeout(r, 1000));
+    return { ok: true };
   };
+  const t0 = Date.now();
   await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 150000), /Private video/);
-  assert.deepEqual(seen, [null, 'tv']);
+  assert.ok(Date.now() - t0 < 500, 'the race must not wait for the slow attempts');
 });
 
 test('estimateFormatSize: filesize, then approx, then tbr x duration estimate', () => {

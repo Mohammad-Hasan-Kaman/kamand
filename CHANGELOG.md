@@ -52,11 +52,16 @@ destination counts once).
   prints non-ASCII in the console codepage, so a title like "I've"
   came back with its apostrophe as U+FFFD and the parsed Destination
   path matched no file on disk, while the real file sat there
-  (TikTok and SoundCloud). Every yt-dlp spawn now runs with
-  `PYTHONIOENCODING=utf-8` so the printed paths decode correctly,
-  and a parts-loop file that still cannot be found no longer fails
-  the job outright - the folder scan is the fallback, and the media
-  probe is the final judge of what it finds.
+  (TikTok and SoundCloud). A probe showed neither
+  `PYTHONIOENCODING=utf-8` nor `PYTHONUTF8=1` changes the bytes the
+  exe emits, so the engine now decodes yt-dlp's console output in
+  the console codepage (windows-1252) instead of UTF-8, and a
+  parts-loop file that still cannot be found no longer fails the job
+  outright: the folder scan is the fallback, and when even the folder
+  name is mangled past recovery the folder is found by the video id
+  it always carries in brackets. Filenames also keep their full
+  titles now - the filename trim is 200 characters instead of 110
+  (at 110 a real title squeezed to a few characters, "Major L.m4a").
 - **Aparat downloads resolve their direct link again.** The stock
   extractor is broken against Aparat's current pages ("Unable to
   extract og:title"), so a download needs the direct-URL ladder
@@ -65,6 +70,28 @@ destination counts once).
   process now resolves the ladder at the download boundary, and
   the engine resolves it as well, so no caller can reach the
   broken extractor for an Aparat URL.
+- **Pinterest videos download.** The default format selector pins
+  mp4 video + m4a audio, but Pinterest serves its only audio track
+  as mp4, so the pinned selector matched nothing ("Requested format
+  is not available") while the relaxed selector resolves fine - a
+  download that fails this way now retries once with the relaxed
+  selector. The completion check also judges a part against the
+  last progress estimate instead of the biggest one seen: HLS
+  totals balloon mid-download (one Pinterest total ran 12 -> 47 MiB
+  for a 5.64 MiB file), so a complete file no longer fails the
+  size check.
+- **YouTube info is much faster.** The player-client rotation for
+  info used to run one client after another, burning ~26 s on a
+  walled direct route before the tunnel fallback even started (a
+  cold info fetch measured 45 s, a warm one on the tunnel 12 s).
+  All client attempts now run at once; the first success wins and
+  the rest are aborted.
+- **The main window no longer appears before the app is loaded.**
+  First paint is an empty shell - the window used to show as soon
+  as it painted, before the interface had finished loading. The
+  window now stays behind the loading splash until the interface
+  signals that its startup is done (with the same 15-second safety
+  net as before).
 
 ## [6.1.2] - 2026-12-02
 

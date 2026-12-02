@@ -93,7 +93,8 @@ test('v47 splash: shown at launch, main window hidden until ready', () => {
   assert.match(mainJs, /function showSplash\(\)/, 'main creates the splash');
   assert.match(mainJs, /appLoading/, 'the loading word is localized');
   assert.match(mainJs, /show: false,\s*\n\s*title: 'Kemand'/, 'main window starts hidden');
-  assert.match(mainJs, /win\.once\('ready-to-show', \(\) => \{ mainReady = true; tryHandOver\(\); \}\)/, 'hand-over is gated on ready-to-show');
+  assert.match(mainJs, /win\.once\('ready-to-show', \(\) => \{ mainReady = true;/, 'hand-over is gated on ready-to-show');
+  assert.match(mainJs, /!mainReady \|\| !rendererReady/, 'hand-over also waits for the renderer boot (v6.1.3: first paint is an empty shell)');
   assert.match(mainJs, /const MIN_SPLASH_MS = 1200;/, 'the splash has a minimum on-screen time (v4.8: it raced its own first paint in v4.7)');
   assert.match(mainJs, /splashPaintedAt/, 'the minimum is counted from the splash\u2019s own first paint');
   assert.match(mainJs, /setTimeout\(handOver, 15000\)/, 'hand-over has a safety timeout');

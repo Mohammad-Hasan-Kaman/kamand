@@ -238,9 +238,13 @@ test('info(): a bot-walled direct extraction retries through the tunnel', async 
   const info = await svc.info(YT, '', {});
   assert.equal(info.type, 'video');
   assert.equal(info.title, 'Me at the zoo');
-  assert.ok(seen.length > 1, 'the direct route must be tried first');
-  assert.equal(seen[seen.length - 1], TUNNEL_PROXY, 'the last attempt rides the tunnel');
-  assert.ok(seen.slice(0, -1).every((p) => p === ''), 'every earlier attempt is direct');
+  // The direct rotation runs first (every client at once), then
+  // the tunnel rotation; the tunnel attempts only start after the
+  // direct route failed.
+  const firstTunnel = seen.indexOf(TUNNEL_PROXY);
+  assert.ok(firstTunnel > 0, 'the direct route must be tried first');
+  assert.ok(seen.slice(0, firstTunnel).every((p) => p === ''), 'every attempt before the tunnel is direct');
+  assert.ok(seen.includes(TUNNEL_PROXY), 'an attempt rides the tunnel');
 });
 
 test('playlist(): a bot wall retries through the tunnel', async () => {
