@@ -79,7 +79,12 @@ destination counts once).
   last progress estimate instead of the biggest one seen: HLS
   totals balloon mid-download (one Pinterest total ran 12 -> 47 MiB
   for a 5.64 MiB file), so a complete file no longer fails the
-  size check.
+  size check. One pin's HLS stream reports fragment byte-ranges
+  off by one (start = end + 1 on every fragment), so yt-dlp's
+  native HLS downloader rejects every fragment ("Conflicting
+  range") and the merge ends empty - a run that hits the range
+  error now retries once with ffmpeg as the HLS downloader, which
+  fetches the stream without byte-range fragment requests.
 - **YouTube info is much faster.** The player-client rotation for
   info used to run one client after another, burning ~26 s on a
   walled direct route before the tunnel fallback even started (a

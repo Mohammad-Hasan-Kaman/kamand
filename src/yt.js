@@ -975,7 +975,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
@@ -1024,6 +1024,14 @@ class YtdlpService extends EventEmitter {
     } else {
       args.push('--concurrent-fragments', '16');
     }
+
+    // HLS via ffmpeg (v6.1.3 fix, Pinterest video 2026-12-02):
+    // some HLS streams report fragment byte-ranges off by one
+    // (start = end + 1), so yt-dlp's native HLS downloader rejects
+    // every fragment with "Conflicting range" and the merge ends
+    // empty. ffmpeg fetches the stream without byte-range fragment
+    // requests, so it is the retry downloader for that error only.
+    if (preferFfmpegHls) args.push('--hls-prefer-ffmpeg');
 
     // Bot-wall rotation (info/download): a non-default player client
     // for this attempt. Null/absent means yt-dlp's default client.
@@ -1172,6 +1180,10 @@ class YtdlpService extends EventEmitter {
     let tunnelFreshTried = false;
     // The relaxed-format retry (v6.1.3, Pinterest video): at most once per job.
     let formatRelaxed = false;
+    // The ffmpeg-HLS retry (v6.1.3, Pinterest video): at most once
+    // per job - a run that hit the HLS "Conflicting range" error
+    // retries once with ffmpeg as the HLS downloader.
+    let ffmpegHls = false;
     // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
     // the egress IP mid-download - the run already saw the wall
     // ("Sign in to confirm you're not a bot", media 403s, reloads)
@@ -1182,6 +1194,13 @@ class YtdlpService extends EventEmitter {
     // distinguishable. Spans every run of this job (rotation,
     // aria retry, tunnel retry) - never reset inside run().
     let sawWall = false;
+    // HLS range-conflict memory (v6.1.3 fix, run C): some HLS
+    // streams report fragment byte-ranges off by one, so the native
+    // downloader rejects every fragment ("Conflicting range") and
+    // the merge ends empty. Spans every run of this job, like
+    // sawWall - the final line alone may be its mask ("The
+    // downloaded file is empty").
+    let sawRangeConflict = false;
 
     // One subtitle-only pass: same output template, same route and
     // account options as the main run, media skipped.
@@ -1240,7 +1259,7 @@ class YtdlpService extends EventEmitter {
     let ariaRetried = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -1313,6 +1332,9 @@ class YtdlpService extends EventEmitter {
       child.stdout.on('data', (chunk) => {
         lastProgress = Date.now(); // extraction-phase activity (F4)
         for (const line of decodeConsoleText(chunk).split('\n')) {
+          // An HLS range conflict can surface on either stream (see
+          // sawRangeConflict): remember it wherever it appears.
+          if (/Conflicting range/i.test(line)) sawRangeConflict = true;
           const dest = /\[download\] Destination: (.+)$/.exec(line);
           if (dest) {
             curPart = parts.length;
@@ -1375,6 +1397,10 @@ class YtdlpService extends EventEmitter {
             // Remember the wall for the whole job (see sawWall):
             // the final line alone may be its mask.
             if (isRetryable(line, isYouTubeHost(job.url))) sawWall = true;
+            // Remember an HLS range conflict for the whole job
+            // (see sawRangeConflict): the final line alone may be
+            // its mask ("The downloaded file is empty").
+            if (/Conflicting range/i.test(line)) sawRangeConflict = true;
           }
         }
         if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
@@ -1435,6 +1461,22 @@ class YtdlpService extends EventEmitter {
           if (!wall && /Requested format is not available/i.test(lastError)
             && !formatRelaxed && this._usesDefaultFormat(job, dlUrl)) {
             formatRelaxed = true;
+            ariaRetried = false;
+            run(useAria, activeClient);
+            return;
+          }
+          // HLS range-conflict retry (v6.1.3 fix, Pinterest video
+          // 2026-12-02): the run's fragments were all rejected with
+          // "Conflicting range" (start = end + 1 on every fragment),
+          // so the native HLS downloader can never fetch this stream.
+          // ffmpeg does not request byte ranges per fragment, so the
+          // job retries once with ffmpeg as the HLS downloader. It
+          // fires after the relaxed-format retry (a run that never
+          // resolved a format has no fragments to conflict over),
+          // and before the aria retry (the native downloader would
+          // only repeat the same range failure).
+          if (sawRangeConflict && !ffmpegHls) {
+            ffmpegHls = true;
             ariaRetried = false;
             run(useAria, activeClient);
             return;

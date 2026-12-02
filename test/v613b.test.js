@@ -75,6 +75,29 @@ test('v613b format: _usesDefaultFormat only matches the default video selector',
   assert.equal(plain._usesDefaultFormat(JOB, 'https://cdn.example/x.mp4'), false);
 });
 
+/* ------------------------------------------- ffmpeg HLS downloader --- */
+
+test('v613b format: the ffmpeg-HLS retry flag adds --hls-prefer-ffmpeg and only then', () => {
+  const withFfmpeg = plain._downloadArgs(JOB, '', false, null, null, true, true);
+  assert.ok(withFfmpeg.includes('--hls-prefer-ffmpeg'));
+  assert.ok(withFfmpeg.includes('bestvideo+bestaudio/best'));
+  const without = plain._downloadArgs(JOB, '', false, null, null, true, false);
+  assert.ok(!without.includes('--hls-prefer-ffmpeg'));
+  const plainDefault = plain._downloadArgs(JOB, '', false, null);
+  assert.ok(!plainDefault.includes('--hls-prefer-ffmpeg'));
+});
+
+test('v613b format: the range-conflict retry is wired (source)', () => {
+  // The retry ladder lives in download()'s close handler; the unit
+  // coverage for it is the flag above plus this wiring check, and
+  // the live PIN1 re-verify is the real proof.
+  const src = read('src/yt.js');
+  assert.ok(src.includes('sawRangeConflict'), 'the range-conflict memory must exist');
+  assert.ok(src.includes('/Conflicting range/i'), 'the range error must be recognised');
+  assert.ok(src.includes('if (sawRangeConflict && !ffmpegHls)'), 'the retry must fire once on a range conflict');
+  assert.ok(src.includes("args.push('--hls-prefer-ffmpeg')"), 'the retry must ask yt-dlp for the ffmpeg HLS downloader');
+});
+
 /* ------------------------------------------------------- trim 200 ---- */
 
 test('v613b trim: both yt-dlp arg lists trim filenames at 200, not 110', () => {
