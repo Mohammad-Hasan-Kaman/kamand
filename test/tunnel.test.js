@@ -93,12 +93,12 @@ const tunnelSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'tunnel.js')
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 
 test('tunnel.js: ensure() returns the in-flight promise while a run is active', () => {
-  const at = tunnelSrc.indexOf('ensure() {');
+  const at = tunnelSrc.indexOf('ensure(force) {');
   assert.notEqual(at, -1, 'ensure() not found');
   const head = tunnelSrc.slice(at, at + 400);
   assert.match(head, /if \(this\.ensureRunning\) return this\._ensurePromise/,
     'a mid-run call must hand back the in-flight promise');
-  assert.match(head, /this\._ensurePromise = this\._ensureRun\(\)/,
+  assert.match(head, /this\._ensurePromise = this\._ensureRun\(!!force\)/,
     'a fresh call must store the run it starts');
 });
 

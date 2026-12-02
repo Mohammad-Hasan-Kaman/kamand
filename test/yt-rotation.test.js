@@ -62,9 +62,12 @@ test('rotation sequencing: a non-bot error aborts immediately', async () => {
   const seen = [];
   const attempt = async (client) => {
     seen.push(client);
-    throw new Error('ERROR: Video unavailable');
+    // "Private video" is definitive: since v6.1.3 "Video
+    // unavailable" is a soft wall on YouTube (runs E/F), so it no
+    // longer serves as the abort-immediately example.
+    throw new Error('ERROR: [youtube] x: Private video');
   };
-  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt), /unavailable/);
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt), /Private video/);
   assert.deepEqual(seen, [null]);
 });
 
@@ -112,10 +115,13 @@ test('rotation budget: a definitive non-bot error still aborts inside the budget
   const seen = [];
   const attempt = async (client) => {
     seen.push(client);
-    if (client === 'tv') throw new Error('ERROR: Video unavailable');
+    // "Private video" is definitive: since v6.1.3 "Video
+    // unavailable" is a soft wall on YouTube (runs E/F), so it no
+    // longer serves as the abort-immediately example.
+    if (client === 'tv') throw new Error('ERROR: [youtube] x: Private video');
     throw new Error('Sign in to confirm you\u2019re not a bot');
   };
-  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 150000), /unavailable/);
+  await assert.rejects(() => svc._runWithRotation(PLAYER_CLIENTS, attempt, 150000), /Private video/);
   assert.deepEqual(seen, [null, 'tv']);
 });
 

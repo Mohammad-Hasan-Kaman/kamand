@@ -4,6 +4,51 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.3] - 2026-12-02
+
+Anonymous YouTube downloads work again. YouTube had started walling
+the app's direct route ("Sign in to confirm you're not a bot") for
+every player client, and the tunnel route it fell back to was walled
+on some of its egress IPs too. The app now brings the tunnel up on
+demand when a YouTube call is walled, restarts it once for a fresh
+egress IP when that one is walled as well, and treats YouTube's
+other soft blocks the same way: the media-download 403, "the page
+needs to be reloaded", "No video formats found!", and transient
+transport glitches all rotate to the next player client instead of
+failing the job. The bundled yt-dlp is now 2026.11.23, and the app
+passes it a JavaScript runtime (Node 22+) when one is available,
+which yt-dlp has needed for full YouTube support since 2025.11.12.
+Two follow-up fixes from the PC verification runs: the ladder now
+remembers a wall seen anywhere in a run (a mid-download wall used
+to end masked as "Requested format is not available" and never
+trigger the tunnel fallback), and direct yt-dlp calls now run with
+NO_PROXY=* so a dead Windows system proxy can no longer break even
+direct downloads - the tunnel route keeps its explicit proxy.
+Two more fixes from the next verification runs: "Video unavailable"
+is now treated as the wall in another form on YouTube (the same
+public video flipped between it and working across two tunnel
+connections minutes apart), and the merge verifier no longer
+rejects a complete file when yt-dlp's reported totals overshoot
+the real bytes - a DASH manifest overstated a 155 MB merge by
+~18% (margin 85% to 75%, and a part reported twice under one
+destination counts once).
+
+### Fixed
+
+- **Anonymous YouTube downloads through the tunnel fallback.**
+  A bot-walled YouTube call now retries through the tunnel
+  automatically, with no user action; when the tunnel's egress IP
+  is walled too, the tunnel restarts once for a fresh egress.
+  The media 403, the page-reload error, the no-formats error and
+  transport glitches all rotate clients the same way the bot wall
+  always did. Verified end to end on a clean network: "Me at the
+  zoo" downloads and plays (av1 + aac, 19 s).
+- **Bundled yt-dlp updated to 2026.11.23** (was 2026.10.26).
+- **YouTube extraction gets a JavaScript runtime.** The app now
+  passes `--js-runtimes node` when Node 22+ is available (Deno
+  needs no flag, it is yt-dlp's default); without a runtime some
+  formats go missing.
+
 ## [6.1.2] - 2026-12-02
 
 Pinterest image pins now download. A video pin already worked; an

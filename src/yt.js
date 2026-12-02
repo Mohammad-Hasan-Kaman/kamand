@@ -35,6 +35,97 @@ function isBotWall(msg) {
   return false;
 }
 
+/**
+ * A YouTube media-download 403 (v6.1.3): extraction succeeded but
+ * the media CDN refused the format URL ("unable to download video
+ * data: HTTP Error 403"). The wall in another form - the format
+ * URL was minted for a different egress IP, or without a PO token
+ * (verified on the PC 2026-12-02: the tunnel extraction of "Me at
+ * the zoo" succeeded while its media download 403'd). A video that
+ * is genuinely gone or region-locked fails at extraction, not
+ * here, so this is a rotation/fallback signal, not a terminal
+ * answer. Only used on the download path, where the job is known
+ * to be a YouTube download - other sites' media 403s keep their
+ * old behaviour.
+ */
+function isMedia403(msg) {
+  return /unable to download (video|audio) data: HTTP Error 403/i.test(String(msg || ''));
+}
+
+/**
+ * A YouTube soft block (v6.1.3): the bot wall, the media-download
+ * 403, the "page needs to be reloaded" player error, or "Video
+ * unavailable" - the wall in another form (verified on the PC
+ * 2026-12-02: the same public video flipped between it and working
+ * across two tunnel connections minutes apart). All are YouTube
+ * telling an anonymous client to go away in different words; none
+ * is a terminal answer about the video itself (a deleted, private
+ * or region-locked video fails with its own message at extraction).
+ * Rotation and tunnel fallback treat them alike - verified on the
+ * PC 2026-12-02: a "page needs to be reloaded" on the tunnel tv
+ * run aborted a download that the next client would have saved.
+ *
+ * With youtube=true, "No video formats found!" counts too: on
+ * YouTube it means the player answered but withheld every format
+ * (verified on the PC 2026-12-02: a fresh tunnel connection's run
+ * failed exactly so). It stays OUT of the match for other hosts:
+ * a Pinterest image pin fails with the same words, and that is
+ * the signal for the pin resolver, not for a tunnel bring-up.
+ * "Video unavailable" is gated the same way: a genuinely removed
+ * video fails with those words on any host, and only on YouTube
+ * is it also a wall answer.
+ */
+function isSoftWall(msg, youtube) {
+  const m = String(msg || '');
+  return isBotWall(m) || isMedia403(m)
+    || /the page needs to be reloaded/i.test(m)
+    || (!!youtube && /no video formats found/i.test(m))
+    // "Video unavailable" on YouTube (v6.1.3 fix, run E/F): the
+    // wall in another form - verified on the PC 2026-12-02, the
+    // same public video flipped between "Video unavailable" and
+    // working across two tunnel connections seven minutes apart
+    // (different egress IPs). A genuinely removed or private
+    // video fails with the same words, so it stays OUT of the
+    // match for other hosts and the ladder still surfaces the
+    // message - it only earns the rotation and tunnel retries
+    // first, which are bounded (one tunnel attempt, one fresh).
+    || (!!youtube && /video unavailable/i.test(m));
+}
+
+/**
+ * A transient transport error on the route (v6.1.3): the request
+ * itself broke - the server or a middlebox closed the connection
+ * mid-response (requests' EOFError), the connection was reset, or
+ * DNS/routing failed for a moment. Verified on the PC 2026-12-02:
+ * the tunnel transport glitched twice in one session ("EOFError:
+ * 4 bytes missing"), each time killing a call whose very next
+ * attempt on the same tunnel worked. A dead route fails fast per
+ * attempt, so retrying costs little; a one-off glitch must not
+ * kill the call.
+ */
+function isTransportError(msg) {
+  const m = String(msg || '');
+  return /EOFError/i.test(m)
+    || /connection (reset|aborted|timed out)/i.test(m)
+    || /remote end closed connection/i.test(m)
+    || /read timed out/i.test(m)
+    || /temporary failure in name resolution/i.test(m)
+    || /name or service not known/i.test(m)
+    || /network is unreachable/i.test(m)
+    || /no route to host/i.test(m);
+}
+
+/**
+ * Whether a failed attempt is worth rotating / falling back for
+ * (v6.1.3): a YouTube soft block or a transient transport error.
+ * Anything else - a dead route that stays dead, a removed video -
+ * fails the call outright. youtube=true lets the YouTube-only
+ * "No video formats found!" count (see isSoftWall).
+ */
+function isRetryable(msg, youtube) {
+  return isSoftWall(msg, youtube) || isTransportError(msg);
+}
+
 function isYouTubeHost(url) {
   let h = '';
   try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
@@ -48,6 +139,34 @@ function rotationClients(url, src) {
   if (!isYouTubeHost(url)) return [];
   if (src && (src.cookiesFile || src.cookiesBrowser || src.playerClient)) return [];
   return [...PLAYER_CLIENTS];
+}
+
+/**
+ * The JavaScript runtime yt-dlp may use (v6.1.3): since yt-dlp
+ * 2025.11.12, YouTube extraction without a JS runtime is
+ * deprecated - some formats (android, signature-deciphered ones)
+ * go missing and the web client cannot run its challenges.
+ * Deno is yt-dlp's default runtime, so when it is on PATH nothing
+ * has to be passed. Node 22+ is the only other runtime yt-dlp
+ * accepts, and only when asked for explicitly (--js-runtimes node).
+ * Detected once per process (two short spawns); a constructor
+ * option overrides it (tests pass '' to force it off).
+ */
+let _jsRuntimeCache = null;
+function detectJsRuntime() {
+  if (_jsRuntimeCache !== null) return _jsRuntimeCache;
+  _jsRuntimeCache = '';
+  try {
+    const { spawnSync } = require('child_process');
+    const deno = spawnSync('deno', ['--version'], { timeout: 5000, windowsHide: true });
+    if (!deno.error && deno.status === 0) return _jsRuntimeCache; // Deno is the default: no arg
+    const node = spawnSync('node', ['--version'], { timeout: 5000, windowsHide: true });
+    if (!node.error && node.status === 0) {
+      const m = /v(\d+)\./.exec(String(node.stdout || ''));
+      if (m && Number(m[1]) >= 22) _jsRuntimeCache = 'node';
+    }
+  } catch (_) { /* no usable runtime on PATH */ }
+  return _jsRuntimeCache;
 }
 
 /**
@@ -87,6 +206,17 @@ class YtdlpService extends EventEmitter {
     // Optional main-process hook (v4.9): fetch a page-scan file
     // through the scan session itself - see _downloadFile.
     this._fetchViaSession = hooks.fetchViaSession || null;
+    // Optional main-process hook (v6.1.3): bring the tunnel up on
+    // demand and return its SOCKS proxy URL ('' when it cannot be
+    // brought up, or when the user chose 'direct' mode). Used by
+    // the bot-wall tunnel fallback - see _withTunnelFallback.
+    this._getTunnelProxy = hooks.getTunnelProxy || null;
+    // The JS runtime for yt-dlp (v6.1.3): '' means none detected
+    // (yt-dlp runs as before, with its deprecation warning) or
+    // Deno is present (its default, no arg needed); 'node' means
+    // pass --js-runtimes node. Overridable per construction.
+    this._jsRuntime = (hooks && typeof hooks.jsRuntime === 'string')
+      ? hooks.jsRuntime : detectJsRuntime();
   }
 
   /** Fresh cancellation control for one run of a job id. */
@@ -136,12 +266,28 @@ class YtdlpService extends EventEmitter {
 
   hasAria2() { return !!this.aria2Path(); }
 
+  /**
+   * Spawn environment for a yt-dlp call (v6.1.3 hardening, run C):
+   * yt-dlp inherits the Windows system proxy when no --proxy is
+   * given, so a dead system proxy (a VPN that died with its proxy
+   * setting still on, or a killed tunnel) breaks even DIRECT
+   * downloads. NO_PROXY=* makes the direct route truly direct.
+   * It must NEVER be set on a tunnel run: it would bypass the
+   * explicit --proxy too. Returns undefined for a tunnel route
+   * (plain inheritance) so callers can pass it straight through.
+   */
+  _spawnEnv(routeProxy) {
+    if (routeProxy) return undefined;
+    return { ...process.env, NO_PROXY: '*', no_proxy: '*' };
+  }
+
   _exec(args, timeoutMs) {
     return new Promise((resolve, reject) => {
       const child = execFile(this.binPath(), args, {
         windowsHide: true,
         maxBuffer: 256 * 1024 * 1024,
         timeout: timeoutMs || 120000,
+        env: this._spawnEnv(args.includes('--proxy') ? 'x' : ''),
       }, (err, stdout, stderr) => {
         // A timed-out yt-dlp is a PyInstaller one-file build: killing
         // the bootloader alone can leave its inner process running
@@ -162,9 +308,12 @@ class YtdlpService extends EventEmitter {
 
   /**
    * Run attemptFn(null) first (default player client); while it
-   * fails with a bot-wall error and rotation clients remain, retry
-   * with the next client. Any other error aborts immediately - a
-   * dead route or a removed video is not a bot wall.
+   * fails with a retryable error (v6.1.3: a YouTube soft block -
+   * the bot wall, a media 403, or "the page needs to be
+   * reloaded" - or a transient transport error; see isRetryable)
+   * and rotation clients remain, retry with the next client. Any
+   * other error aborts immediately - a dead route or a removed
+   * video is not retryable.
    *
    * budgetMs (optional) bounds the WHOLE rotation: each attempt
    * receives the remaining budget as its timeout (attemptFn's
@@ -180,6 +329,10 @@ class YtdlpService extends EventEmitter {
    */
   async _runWithRotation(clients, attemptFn, budgetMs) {
     const sequence = [null, ...(Array.isArray(clients) ? clients : [])];
+    // Rotation clients only ever exist for YouTube (rotationClients
+    // returns [] for every other host), so a non-empty list is the
+    // YouTube signal for the "No video formats found!" rule.
+    const youtube = sequence.length > 1;
     const deadline = budgetMs ? Date.now() + budgetMs : Infinity;
     let lastErr = null;
     let lastBotErr = null;
@@ -193,9 +346,9 @@ class YtdlpService extends EventEmitter {
         return await attemptFn(sequence[i], attemptTimeout);
       } catch (e) {
         lastErr = e;
-        if (isBotWall(e && e.message)) lastBotErr = e;
+        if (isRetryable(e && e.message, youtube)) lastBotErr = e;
         if (i === sequence.length - 1) break;
-        if (!isBotWall(e && e.message)) {
+        if (!isRetryable(e && e.message, youtube)) {
           if (budgetMs && Date.now() >= deadline && lastBotErr) break;
           throw e;
         }
@@ -203,6 +356,54 @@ class YtdlpService extends EventEmitter {
       }
     }
     throw lastBotErr || lastErr || new Error('request failed');
+  }
+
+  /**
+   * Bot-wall tunnel fallback (v6.1.3): run fn(routeProxy); when it
+   * fails with a retryable error (see isRetryable), bring the
+   * app's tunnel up on demand (its egress IP is a different one,
+   * and the wall is per-IP - verified on the PC: the direct IP is
+   * walled for every player client, the tunnel egress answers
+   * normally) and run fn once there. Only one tunnel attempt, and
+   * only when the hook is wired (main owns the tunnel) and returns
+   * a proxy different from the one that just failed. A failure
+   * that is not a soft block never retries - the other route would
+   * meet the same answer. When the tunnel attempt also fails, the
+   * error that is not a soft block wins (it is the real answer);
+   * otherwise the original error is rethrown.
+   *
+   * The tunnel's egress is a small pool of Cloudflare IPs and the
+   * wall is per-IP (verified on the PC 2026-12-02: one tunnel
+   * connection, egress .179, walled for every client and both
+   * yt-dlp versions; the next connection, egress .178, answered
+   * normally). So when the tunnel attempt is ALSO soft-blocked,
+   * the hook is asked once for a FRESH connection (it restarts the
+   * tunnel - a new draw from the pool) and fn runs once more
+   * there. A fresh proxy is trusted as a new connection even when
+   * its port matches the old one - the hook only returns one when
+   * the restart actually happened, and '' when it could not.
+   */
+  async _withTunnelFallback(fn, proxy, youtube) {
+    try {
+      return await fn(proxy);
+    } catch (e) {
+      if (!isRetryable(e && e.message, youtube)) throw e;
+      if (!this._getTunnelProxy) throw e;
+      const tp = await this._getTunnelProxy().catch(() => '');
+      if (!tp || tp === proxy) throw e;
+      try {
+        return await fn(tp);
+      } catch (e2) {
+        if (!isRetryable(e2 && e2.message, youtube)) throw e2;
+        const fp = await this._getTunnelProxy(true).catch(() => '');
+        if (!fp) throw e;
+        try {
+          return await fn(fp);
+        } catch (e3) {
+          throw (!isRetryable(e3 && e3.message, youtube)) ? e3 : e;
+        }
+      }
+    }
   }
 
   /**
@@ -215,19 +416,23 @@ class YtdlpService extends EventEmitter {
       : formatId === 'audio' ? 'bestaudio/best' : String(formatId);
     // Built by hand, not via _commonArgs: that helper's
     // --skip-download flag must not sit next to -g.
-    const args = [
-      '--no-warnings', '--no-playlist',
-      '--socket-timeout', '15', '--retries', '2',
-      '-g', '-f', sel,
-      ...(proxy ? ['--proxy', proxy] : []),
-      ...(opts && opts.cookiesFile ? ['--cookies', String(opts.cookiesFile)] : []),
-      ...(opts && opts.cookiesBrowser ? ['--cookies-from-browser', String(opts.cookiesBrowser)] : []),
-      url,
-    ];
-    const stdout = await this._exec(args, 90000);
-    const line = stdout.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//.test(s));
-    if (!line) throw new Error('no direct URL in yt-dlp output');
-    return line;
+    const run = async (routeProxy) => {
+      const args = [
+        '--no-warnings', '--no-playlist',
+        '--socket-timeout', '15', '--retries', '2',
+        ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+        '-g', '-f', sel,
+        ...(routeProxy ? ['--proxy', routeProxy] : []),
+        ...(opts && opts.cookiesFile ? ['--cookies', String(opts.cookiesFile)] : []),
+        ...(opts && opts.cookiesBrowser ? ['--cookies-from-browser', String(opts.cookiesBrowser)] : []),
+        url,
+      ];
+      const stdout = await this._exec(args, 90000);
+      const line = stdout.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//.test(s));
+      if (!line) throw new Error('no direct URL in yt-dlp output');
+      return line;
+    };
+    return this._withTunnelFallback(run, proxy, isYouTubeHost(url));
   }
 
   _commonArgs(proxy, extra, opts) {
@@ -241,6 +446,11 @@ class YtdlpService extends EventEmitter {
       '--socket-timeout', '15',
       '--retries', '2',
       '--extractor-retries', '1',
+      // JS runtime (v6.1.3): without one, YouTube extraction is
+      // deprecated and signature-deciphered formats go missing.
+      // Only passed when a usable runtime was detected (Node 22+);
+      // Deno needs no arg - it is yt-dlp's default.
+      ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
       ...(extra || []),
       ...(proxy ? ['--proxy', proxy] : []),
       // Optional, explicit user opt-in only: use the signed-in session from
@@ -325,17 +535,20 @@ class YtdlpService extends EventEmitter {
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
     const p = (async () => {
+      // One rotation ladder per route: the direct route first, then
+      // (v6.1.3) the tunnel route when the direct one is bot-walled.
+      const runRotation = (routeProxy) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
+        const extra = ['--dump-single-json', url];
+        if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
+        const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000);
+        const o = JSON.parse(stdout);
+        if (o._type === 'playlist' && o.entries) {
+          return this._playlistShape(o);
+        }
+        return this._videoShape(o, url);
+      }, 150000);
       try {
-        return await this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout) => {
-          const extra = ['--dump-single-json', url];
-          if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-          const stdout = await this._exec(this._commonArgs(proxy, extra, opts), attemptTimeout || 90000);
-          const o = JSON.parse(stdout);
-          if (o._type === 'playlist' && o.entries) {
-            return this._playlistShape(o);
-          }
-          return this._videoShape(o, url);
-        }, 150000);
+        return await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url));
       } catch (e) {
         // Pinterest image pins: yt-dlp only knows video pins, so an
         // image pin dies above with "No video formats found!". Resolve
@@ -369,10 +582,12 @@ class YtdlpService extends EventEmitter {
   }
 
   async playlist(url, proxy, opts) {
-    const args = this._commonArgs(proxy, ['--dump-single-json', '--flat-playlist', url], opts);
-    const stdout = await this._exec(args, 120000);
-    const o = JSON.parse(stdout);
-    return this._playlistShape(o);
+    return this._withTunnelFallback(async (routeProxy) => {
+      const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
+      const stdout = await this._exec(args, 120000);
+      const o = JSON.parse(stdout);
+      return this._playlistShape(o);
+    }, proxy, isYouTubeHost(url));
   }
 
   _playlistShape(o) {
@@ -680,6 +895,10 @@ class YtdlpService extends EventEmitter {
       '--retries', '5',
       '--fragment-retries', '10',
       '--extractor-retries', '3',
+      // JS runtime (v6.1.3): see _commonArgs - without one, YouTube
+      // extraction is deprecated and signature-deciphered formats
+      // go missing.
+      ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
       // Bigger read chunks for plain HTTP downloads (v6.0.0):
       // the 1 MB default request size leaves fast links idle
       // between requests; 10 MB keeps them fed. Fragmented
@@ -812,6 +1031,29 @@ class YtdlpService extends EventEmitter {
     const rotClients = rotationClients(job.url, job);
     let clientIdx = -1;
     let activeClient = null;
+    // The route this run is on (v6.1.3): starts on the caller's
+    // route, flips to the tunnel proxy when the bot-wall ladder
+    // below brings the tunnel up - the subtitle pass and any
+    // re-run read it, so the whole job rides one route at a time.
+    let routeProxy = proxy;
+    // Whether the run is currently on the app's tunnel (its proxy is
+    // the local SOCKS endpoint). A job may already start there when
+    // the queue flipped the route before the download began.
+    let routeIsTunnel = /^socks5h:\/\/127\.0\.0\.1:/i.test(proxy || '');
+    // The bot-wall tunnel fallback runs at most once per job...
+    let tunnelTried = false;
+    // ...and its fresh-connection retry at most once per job.
+    let tunnelFreshTried = false;
+    // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
+    // the egress IP mid-download - the run already saw the wall
+    // ("Sign in to confirm you're not a bot", media 403s, reloads)
+    // before its final line became the mask "Requested format is
+    // not available". The ladder must remember the wall, not just
+    // read the last line: a genuinely-gone video fails with the
+    // same final line but never shows a wall, so the two stay
+    // distinguishable. Spans every run of this job (rotation,
+    // aria retry, tunnel retry) - never reset inside run().
+    let sawWall = false;
 
     // One subtitle-only pass: same output template, same route and
     // account options as the main run, media skipped.
@@ -825,8 +1067,9 @@ class YtdlpService extends EventEmitter {
       const sArgs = [
         '--no-warnings', '--skip-download', '--no-playlist',
         '--socket-timeout', '20', '--trim-filenames', '110',
+        ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
         '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
-        ...(proxy ? ['--proxy', proxy] : []),
+        ...(routeProxy ? ['--proxy', routeProxy] : []),
         ...(job.cookiesFile ? ['--cookies', String(job.cookiesFile)] : []),
         ...(job.cookiesBrowser ? ['--cookies-from-browser', String(job.cookiesBrowser)] : []),
         ...(activeClient ? ['--extractor-args', `youtube:player_client=${activeClient}`] : []),
@@ -835,7 +1078,7 @@ class YtdlpService extends EventEmitter {
       ];
       let errText = '';
       let sChild;
-      try { sChild = spawn(this.binPath(), sArgs, { windowsHide: true }); } catch (_) {
+      try { sChild = spawn(this.binPath(), sArgs, { windowsHide: true, env: this._spawnEnv(routeProxy) }); } catch (_) {
         resolve({ ok: false, rateLimited: false });
         return;
       }
@@ -869,8 +1112,8 @@ class YtdlpService extends EventEmitter {
     let ariaRetried = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, proxy, useAria, dlUrl, activeClient);
-      const child = spawn(this.binPath(), args, { windowsHide: true });
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient);
+      const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
       // Stall watchdog measures PROGRESS, not output: yt-dlp retry warnings
@@ -994,7 +1237,12 @@ class YtdlpService extends EventEmitter {
       child.stderr.on('data', (chunk) => {
         const t = chunk.toString();
         for (const line of t.split('\n')) {
-          if (/ERROR/i.test(line)) lastError = line.trim().slice(0, 240);
+          if (/ERROR/i.test(line)) {
+            lastError = line.trim().slice(0, 240);
+            // Remember the wall for the whole job (see sawWall):
+            // the final line alone may be its mask.
+            if (isRetryable(line, isYouTubeHost(job.url))) sawWall = true;
+          }
         }
         if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
       });
@@ -1022,15 +1270,65 @@ class YtdlpService extends EventEmitter {
         if (settled) return;
         settled = true;
         if (code !== 0) {
+          // The failure is retryable when extraction was walled,
+          // the media CDN refused the format URL, the player page
+          // needs reloading, YouTube withheld every format, or the
+          // request broke mid-flight (v6.1.3, see isRetryable): a
+          // video that is genuinely gone fails at extraction with
+          // its own message, so these earn the same rotation and
+          // tunnel fallback as the wall itself. The wall is read
+          // from the whole run (sawWall), not just the last line:
+          // a mid-download wall ends masked as "Requested format
+          // is not available" (run C), which alone is terminal.
+          const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url));
           // Bot wall: extraction died before any byte moved, so the
           // downloader choice is irrelevant - rotate the player
           // client first (tv -> ios -> web_safari, three attempts).
-          if (isBotWall(lastError) && clientIdx + 1 < rotClients.length) {
+          if (wall && clientIdx + 1 < rotClients.length) {
             clientIdx += 1;
             run(useAria, rotClients[clientIdx]);
             return;
           }
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
+          // Bot-wall tunnel fallback (v6.1.3): the client rotation is
+          // exhausted on this route, so bring the tunnel up and run
+          // the whole ladder once there (native downloader only -
+          // aria2c has no SOCKS support). A cancel during the
+          // bring-up stays silent (F1/F2). When the run that just
+          // failed was ALREADY on the tunnel, its egress IP is
+          // walled - the tunnel's egress is a small pool and the
+          // wall is per-IP - so ask once for a FRESH connection
+          // (a new draw from the pool) and run the ladder there.
+          if (wall && this._getTunnelProxy) {
+            const retryViaTunnel = (fresh) => {
+              this._getTunnelProxy(fresh).then((tp) => {
+                if (ctl.canceled) return;
+                if (!tp || (!fresh && tp === routeProxy)) {
+                  this._ctls.delete(id);
+                  send({ type: 'error', message: lastError || `exited with code ${code}` });
+                  return;
+                }
+                routeProxy = tp;
+                routeIsTunnel = true;
+                clientIdx = -1;
+                run(false, null);
+              }).catch(() => {
+                if (ctl.canceled) return;
+                this._ctls.delete(id);
+                send({ type: 'error', message: lastError || `exited with code ${code}` });
+              });
+            };
+            if (!routeIsTunnel && !tunnelTried) {
+              tunnelTried = true;
+              retryViaTunnel(false);
+              return;
+            }
+            if (routeIsTunnel && !tunnelFreshTried) {
+              tunnelFreshTried = true;
+              retryViaTunnel(true);
+              return;
+            }
+          }
           this._ctls.delete(id);
           send({ type: 'error', message: lastError || `exited with code ${code}` });
           return;
@@ -1130,9 +1428,12 @@ class YtdlpService extends EventEmitter {
    *     source's duration when the job knows it.
    * A file the run merely found and the verdict rejects is
    * deleted: left in place, the retry would find and trust it
-   * again forever. Margins (85-90%) exist because yt-dlp's
-   * reported totals are estimates on some sites; the owner's
-   * case (200 MB of 2 GB) sits far below every margin.
+   * again forever. Margins (75-80%) exist because yt-dlp's
+   * reported totals are estimates on some sites - a DASH manifest
+   * overshot the real bytes by ~18% in the run-D PC verification
+   * (2026-12-02), failing a complete 155 MB merge at the old 85%
+   * margin; the owner's case (200 MB of 2 GB) sits far below
+   * every margin.
    */
   async _verifyYtOutput(v) {
     const job = v.job || {};
@@ -1153,8 +1454,20 @@ class YtdlpService extends EventEmitter {
       if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
       file = v.mergedPath;
       let expected = 0;
-      parts.forEach((p, i) => { if (isFreshPart(i) && p.totalKb > 1) expected += p.totalKb * 1024; });
-      if (expected > 0 && size < expected * 0.85) {
+      // One entry per destination: yt-dlp re-prints a Destination
+      // line when it restarts a file inside one run, and the same
+      // file would then count twice toward the expected total.
+      const seenDests = new Set();
+      parts.forEach((p, i) => {
+        if (!isFreshPart(i) || !(p.totalKb > 1)) return;
+        const d = partDests[i];
+        if (d) {
+          if (seenDests.has(d)) return;
+          seenDests.add(d);
+        }
+        expected += p.totalKb * 1024;
+      });
+      if (expected > 0 && size < expected * 0.75) {
         return failIncomplete('incomplete download: the merged file is much smaller than its parts');
       }
     } else {
@@ -1167,7 +1480,7 @@ class YtdlpService extends EventEmitter {
         if (!dest) continue;
         const s = stat(dest);
         if (s < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
-        if (isFreshPart(i) && parts[i].totalKb > 1 && s < parts[i].totalKb * 1024 * 0.9) {
+        if (isFreshPart(i) && parts[i].totalKb > 1 && s < parts[i].totalKb * 1024 * 0.8) {
           return failIncomplete('incomplete download: the file on disk is much smaller than the download reported');
         }
       }
@@ -1851,4 +2164,4 @@ class YtdlpService extends EventEmitter {
   }
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, isBotWall, isYouTubeHost, rotationClients, estimateFormatSize };
+module.exports = { YtdlpService, PLAYER_CLIENTS, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isYouTubeHost, rotationClients, estimateFormatSize };

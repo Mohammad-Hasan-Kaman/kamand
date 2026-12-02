@@ -172,6 +172,7 @@ class TunnelManager extends EventEmitter {
 
   stop() {
     this._killProc();
+    this._forced = false;
     this.isActive = false;
     this.usingTunnel = false;
     this.emitStatus();
@@ -428,14 +429,38 @@ class TunnelManager extends EventEmitter {
    * awaits ensure() (route resolution in main) only continues
    * once the attempt has settled and usingTunnel is final.
    */
-  ensure() {
+  ensure(force) {
     if (this.ensureRunning) return this._ensurePromise || Promise.resolve();
     this.ensureRunning = true;
-    this._ensurePromise = this._ensureRun();
+    this._ensurePromise = this._ensureRun(!!force);
     return this._ensurePromise;
   }
 
-  async _ensureRun() {
+  /**
+   * Bring the tunnel up even when the network does not need it by
+   * country or mode (v6.1.3, YouTube bot-wall fallback): the direct
+   * route is walled for this IP while the tunnel's egress is not,
+   * so a walled YouTube call brings the tunnel up once and retries
+   * there. Never touches the persisted tunnelMode; 'direct' mode
+   * still refuses outright (the user explicitly chose their own
+   * connection). Once up, the tunnel stays up like any other
+   * start - the refresh monitor keeps it alive (see _forced) -
+   * so later calls ride it without paying the start cost again.
+   * Resolves true when the tunnel is up afterwards, false when
+   * it could not be brought up (and clears the forced flag so a
+   * dead forced start does not retry forever).
+   */
+  async ensureForced() {
+    if (state.get('tunnelMode', 'auto') === 'direct') return false;
+    if (this.usingTunnel && this.port) return true;
+    this._forced = true;
+    await this.ensure(true);
+    const up = !!(this.usingTunnel && this.port);
+    if (!up) this._forced = false;
+    return up;
+  }
+
+  async _ensureRun(force) {
     try {
       this.emitStatus({ state: 'checking' });
 
@@ -459,7 +484,8 @@ class TunnelManager extends EventEmitter {
         this.emit('log', 'Tunnel disabled by user (direct mode)');
         return;
       }
-      const needsTunnel = BLOCKED_COUNTRIES.includes(this.lastCountry)
+      const needsTunnel = force
+        || BLOCKED_COUNTRIES.includes(this.lastCountry)
         || tunnelMode === 'tunnel';
       if (!needsTunnel) {
         this.usingTunnel = false;
@@ -560,8 +586,11 @@ class TunnelManager extends EventEmitter {
       this.isActive = true;
 
       const tunnelMode = state.get('tunnelMode', 'auto');
+      // A forced tunnel (brought up for a walled YouTube call) counts
+      // as needed, or the 45 s refresh would kill it on the next run
+      // and every YouTube call would pay the start cost again.
       const needsTunnel = tunnelMode !== 'direct'
-        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'tunnel');
+        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'tunnel' || this._forced);
 
       if (!needsTunnel) {
         if (this.proc) this._killProc();

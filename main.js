@@ -75,7 +75,37 @@ if (!gotLock) {
       ? path.join(__dirname, 'vendor')
       : path.join(resourcesDir, 'vendor');
 
-    yt = new YtdlpService(vendorDir, { fetchViaSession: fetchScanFile });
+    yt = new YtdlpService(vendorDir, {
+      fetchViaSession: fetchScanFile,
+      // Bot-wall tunnel fallback (v6.1.3): when a YouTube call is
+      // walled on the direct route, the engine asks here for the
+      // tunnel proxy. The tunnel is brought up on demand (forced -
+      // the direct IP is walled, the tunnel egress is not) and the
+      // call is retried once there. 'direct' mode never starts it.
+      // Bounded at 5 minutes: the first forced start takes ~2.5-4.5
+      // minutes (MASQUE h2 fails slow, h3 connects); if it is not
+      // up by then, the call fails as before and a later call finds
+      // the tunnel still starting in the background.
+      // fresh=true: the tunnel is already up but its egress IP is
+      // walled (the egress is a small pool and the wall is per-IP),
+      // so restart it for a new draw from the pool - a 2 s pause
+      // lets the old process die before the new one starts.
+      getTunnelProxy: async (fresh) => {
+        if (!tunnel) return '';
+        if (state.get('tunnelMode', 'auto') === 'direct') return '';
+        if (fresh) {
+          tunnel.stop();
+          await new Promise((r) => setTimeout(r, 2000));
+        } else if (tunnel.usingTunnel && tunnel.port) {
+          return tunnel.proxyUrl();
+        }
+        const ok = await Promise.race([
+          tunnel.ensureForced().catch(() => false),
+          new Promise((r) => setTimeout(() => r(false), 300000)),
+        ]).catch(() => false);
+        return ok && tunnel.usingTunnel && tunnel.port ? tunnel.proxyUrl() : '';
+      },
+    });
     tunnel = new SmartRoutingManager(vendorDir);
 
     tunnel.on('status', (s) => {
