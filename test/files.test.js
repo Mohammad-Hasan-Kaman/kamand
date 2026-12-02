@@ -123,3 +123,14 @@ test('extractUrls: persian sentence punctuation does not glue to links (v5.0.3)'
     F.extractUrls('این لینک رو ببین: https://example.com/v.mp4، و این یکی https://a.b/x.mp4؛'),
     ['https://example.com/v.mp4', 'https://a.b/x.mp4']);
 });
+
+test('subDirPath: separator follows the base path style (v6.1.1)', () => {
+  assert.equal(F.subDirPath('/home/user/Videos', 'Aparat'), '/home/user/Videos/Aparat');
+  assert.equal(F.subDirPath('/home/user/Videos/', 'Aparat'), '/home/user/Videos/Aparat');
+  assert.equal(F.subDirPath('D:\\Downloads', 'YouTube'), 'D:\\Downloads\\YouTube');
+  assert.equal(F.subDirPath('D:\\Downloads\\', 'Instagram'), 'D:\\Downloads\\Instagram');
+  assert.equal(F.subDirPath('', 'Aparat'), 'Aparat');
+  assert.equal(F.subDirPath('/home/user/Videos', ''), '/home/user/Videos');
+  assert.equal(F.composeJobDir('/tmp/base', 'YouTube', ''), '/tmp/base/YouTube');
+  assert.equal(F.composeJobDir('/tmp/base', 'YouTube', 'uploader'), '/tmp/base/YouTube/uploader');
+});

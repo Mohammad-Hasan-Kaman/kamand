@@ -241,6 +241,19 @@ test('the fromScan flag survives every hand-off to the engine (v4.9)', () => {
   assert.match(app, /fromScan: j\.fromScan \|\| undefined/, 'the pump payload carries the flag across IPC');
 });
 
+test('the directMap survives every hand-off to the engine (v6.1.1 fix)', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  // Both callers attach the resolved map: the detail page (base())
+  // and the scan page - they share enqueue(), so one carry-through
+  // covers both paths.
+  assert.match(app, /\.\.\.\(info\.directMap \? \{ directMap: info\.directMap \} : \{\}\)/,
+    'the callers attach the resolved map');
+  assert.match(app, /\.\.\.\(input\.directMap \? \{ directMap: input\.directMap \} : \{\}\)/,
+    'enqueue keeps the map on the job');
+  assert.match(app, /directMap: j\.directMap \|\| undefined/,
+    'the pump payload carries the map across IPC');
+});
+
 test('aria line parsing: standard readout', () => {
   const a = plain._parseAriaLine('[#2089b6 5.2MiB/20MiB(26%) CN:16 DL:1.4MiB ETA:10s]');
   assert.ok(a);

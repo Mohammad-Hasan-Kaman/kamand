@@ -4,6 +4,22 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.1] - 2026-12-02
+
+A small fix release: the Aparat download that never finished, and
+download folders that landed in the wrong place on Linux and macOS.
+
+### Fixed
+
+- **Aparat downloads now complete.** The detail page already resolved
+  the video's direct link, but the link was dropped when the job was
+  queued, so the download fell back to the page address, failed, and
+  retried at 0% forever. The resolved link now survives queuing.
+- **Download subfolders on Linux and macOS.** Folder paths were
+  always joined with a backslash, which created one folder literally
+  named `Videos\Aparat` instead of a nested folder. The join now
+  follows the base path's own separator.
+
 ## [6.1.0] - 2026-11-25
 
 The honesty release. The owner tested v6.0.0 himself and caught

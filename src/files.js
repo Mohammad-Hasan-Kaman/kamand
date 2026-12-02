@@ -122,14 +122,22 @@ function pickDownloadDir(explicitDir, platformDir, globalDir) {
  * One folder level joined onto a base folder (v6.1.0, owner
  * addition): the name is made Windows-legal first (a site's host
  * carries a ':' in its port, an uploader name can carry anything),
- * and an empty name leaves the base untouched.
+ * and an empty name leaves the base untouched. The separator
+ * follows the base path's own style (v6.1.1 fix): a Windows-style
+ * base (D:\Downloads) keeps '\', a POSIX base (/home/x/Videos)
+ * takes '/'. A hardcoded '\' created a folder literally named
+ * `Videos\Aparat` on Linux/macOS instead of a nested folder.
+ * This file also loads as a plain script in the renderer
+ * (nodeIntegration off), so the separator is read off the base
+ * string rather than from require('path').
  */
 function subDirPath(base, name) {
   const b = String(base || '').replace(/[\\/]+$/, '');
   const n = sanitizeFileName(String(name || ''));
   if (!b) return n;
   if (!n) return b;
-  return `${b}\\${n}`;
+  const sep = b.includes('\\') ? '\\' : '/';
+  return b + sep + n;
 }
 
 /**

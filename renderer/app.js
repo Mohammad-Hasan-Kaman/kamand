@@ -437,6 +437,11 @@ function enqueue(input) {
     ...jobOptions(input),
     ...(input.subsMode ? { subsMode: input.subsMode } : {}),
     ...(input.thumbMode ? { thumbMode: input.thumbMode } : {}),
+    // Resolved direct URLs (Aparat): the detail/scan page resolved
+    // the page into a { height: direct mp4 URL } map - it must ride
+    // the job, or the engine falls back to the page URL and the
+    // download can never succeed (v6.1.1 fix).
+    ...(input.directMap ? { directMap: input.directMap } : {}),
   };
   jobs.set(job.id, job);
   renderQueueItem(job);
@@ -579,6 +584,10 @@ async function pump() {
             // files download cookieless and shielded sites answer
             // with an HTML page instead of the file (v4.9).
             fromScan: j.fromScan || undefined,
+            // Resolved direct URLs ride the IPC payload too (v6.1.1
+            // fix): without this the map dies in the renderer even
+            // though the job carries it.
+            directMap: j.directMap || undefined,
             headers: j.headers || undefined,
             sha256: j.sha256 || undefined,
             sha1: j.sha1 || undefined,
