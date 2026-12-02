@@ -254,6 +254,18 @@ test('the directMap survives every hand-off to the engine (v6.1.1 fix)', () => {
     'the pump payload carries the map across IPC');
 });
 
+test('the yt:download handler resolves the Aparat directMap when the job lacks it (v6.1.3 fix)', () => {
+  // Aparat 2026-12-02: a job that reaches the main process without
+  // the resolved map fell back to yt-dlp's broken Aparat extractor
+  // ("Unable to extract og:title"). The handler must resolve the
+  // ladder from Aparat's own API at the IPC boundary, before the
+  // engine ever sees the job.
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /require\('\.\/src\/aparat'\)/, 'main requires the Aparat resolver');
+  assert.match(main, /aparat\.isAparatUrl\(job\.url\)/, 'the download handler checks for Aparat URLs');
+  assert.match(main, /job\.directMap = info\.directMap/, 'the handler attaches the resolved map');
+});
+
 test('aria line parsing: standard readout', () => {
   const a = plain._parseAriaLine('[#2089b6 5.2MiB/20MiB(26%) CN:16 DL:1.4MiB ETA:10s]');
   assert.ok(a);

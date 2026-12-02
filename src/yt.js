@@ -273,12 +273,21 @@ class YtdlpService extends EventEmitter {
    * setting still on, or a killed tunnel) breaks even DIRECT
    * downloads. NO_PROXY=* makes the direct route truly direct.
    * It must NEVER be set on a tunnel run: it would bypass the
-   * explicit --proxy too. Returns undefined for a tunnel route
-   * (plain inheritance) so callers can pass it straight through.
+   * explicit --proxy too. A tunnel run therefore gets an explicit
+   * copy of the ambient environment (the same values inheritance
+   * would give) minus NO_PROXY.
+   * PYTHONIOENCODING=utf-8 rides every spawn (v6.1.3 fix,
+   * TikTok/SoundCloud 2026-12-02): yt-dlp.exe on Windows prints
+   * non-ASCII in the console codepage, so a title like "I've"
+   * came back with its U+2019 as U+FFFD and the parsed
+   * Destination path matched no file on disk. Forcing the
+   * child's stdio to UTF-8 makes the bytes Node decodes the
+   * same bytes yt-dlp printed.
    */
   _spawnEnv(routeProxy) {
-    if (routeProxy) return undefined;
-    return { ...process.env, NO_PROXY: '*', no_proxy: '*' };
+    const env = { ...process.env, PYTHONIOENCODING: 'utf-8' };
+    if (routeProxy) return env;
+    return { ...env, NO_PROXY: '*', no_proxy: '*' };
   }
 
   _exec(args, timeoutMs) {
@@ -1011,6 +1020,25 @@ class YtdlpService extends EventEmitter {
     // subtitle failure - classically YouTube's HTTP 429 on the captions
     // endpoint - used to fail the whole download with it.
     const subArgs = this._subArgs(job, subsMode);
+    // Aparat: the stock extractor is broken ("Unable to extract
+    // og:title"), so a download needs the direct-URL ladder from
+    // Aparat's own JSON API. The renderer and the main process
+    // usually attach it, but a job that reaches the engine
+    // without it must not fall back to yt-dlp's broken
+    // extractor - resolve it here, at the choke point, before
+    // the run is built. A resolver failure falls through: the
+    // run then reports the extractor error exactly as before
+    // (v6.1.3 fix, 2026-12-02).
+    if (!job.directMap && aparat.isAparatUrl(job.url)) {
+      try {
+        const info = await this._aparatInfo(job.url);
+        if (info && info.directMap) {
+          job.directMap = info.directMap;
+          if (!job.title && info.title) job.title = info.title;
+          if (!job.duration && info.duration) job.duration = info.duration;
+        }
+      } catch (_) { /* fall through to the engine's extractor error */ }
+    }
     const dlUrl = this._directUrlFor(job);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
@@ -1479,7 +1507,16 @@ class YtdlpService extends EventEmitter {
         const dest = partDests[i];
         if (!dest) continue;
         const s = stat(dest);
-        if (s < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
+        if (s < 0) {
+          // The destination path came from yt-dlp's stdout, which
+          // on Windows is printed in the console codepage: a
+          // non-ASCII title can mangle it (U+2019 -> U+FFFD) while
+          // the real file sits on disk. Do not fail here - the
+          // folder scan below is the fallback for exactly this
+          // case, and the media probe is the final judge of what
+          // it finds (v6.1.3 fix, TikTok/SoundCloud 2026-12-02).
+          continue;
+        }
         if (isFreshPart(i) && parts[i].totalKb > 1 && s < parts[i].totalKb * 1024 * 0.8) {
           return failIncomplete('incomplete download: the file on disk is much smaller than the download reported');
         }

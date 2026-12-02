@@ -48,6 +48,23 @@ destination counts once).
   passes `--js-runtimes node` when Node 22+ is available (Deno
   needs no flag, it is yt-dlp's default); without a runtime some
   formats go missing.
+- **Non-ASCII titles no longer fail the verdict.** yt-dlp on Windows
+  prints non-ASCII in the console codepage, so a title like "I've"
+  came back with its apostrophe as U+FFFD and the parsed Destination
+  path matched no file on disk, while the real file sat there
+  (TikTok and SoundCloud). Every yt-dlp spawn now runs with
+  `PYTHONIOENCODING=utf-8` so the printed paths decode correctly,
+  and a parts-loop file that still cannot be found no longer fails
+  the job outright - the folder scan is the fallback, and the media
+  probe is the final judge of what it finds.
+- **Aparat downloads resolve their direct link again.** The stock
+  extractor is broken against Aparat's current pages ("Unable to
+  extract og:title"), so a download needs the direct-URL ladder
+  from Aparat's own API. A job that reached the download without
+  the resolved map fell back to the broken extractor; the main
+  process now resolves the ladder at the download boundary, and
+  the engine resolves it as well, so no caller can reach the
+  broken extractor for an Aparat URL.
 
 ## [6.1.2] - 2026-12-02
 

@@ -211,6 +211,25 @@ test('P0 yt: a full-size fresh download completes', async () => {
   assert.equal(verdict.ok, true);
 });
 
+test('P0 yt: a mangled destination path falls through to the folder scan (v6.1.3 fix)', async () => {
+  // TikTok/SoundCloud 2026-12-02: yt-dlp.exe printed a non-ASCII
+  // title in the console codepage, the parsed Destination path
+  // carried U+FFFD, and the parts loop returned fatal before the
+  // folder-scan fallback - while the real file sat on disk. The
+  // verdict must find it by scanning the folder instead.
+  const svc = new YtdlpService('/nonexistent-vendor-dir');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));
+  const real = tmpFile(dir, 'Real Title [abc123].mp4', 1024 * 1024);
+  const mangled = path.join(dir, 'Real Titl\uFFFD [abc123].mp4');
+  const verdict = await svc._verifyYtOutput({
+    job: { kind: 'video' }, outDir: dir, lastDest: mangled, mergedPath: '',
+    alreadyPath: '', sawAlready: false,
+    parts: [{ totalKb: 1024, downKb: 1024 }], partDests: [mangled],
+  });
+  assert.equal(verdict.ok, true, `expected ok, got: ${JSON.stringify(verdict)}`);
+  assert.equal(verdict.file, real);
+});
+
 test('P0 yt: a missing output file does not complete', async () => {
   const svc = new YtdlpService('/nonexistent-vendor-dir');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-'));

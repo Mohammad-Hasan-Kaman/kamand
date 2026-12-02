@@ -491,7 +491,26 @@ test('_spawnEnv: a direct spawn neutralises the system proxy, a tunnel spawn inh
   assert.equal(direct.NO_PROXY, '*', 'direct spawns must bypass any proxy');
   assert.equal(direct.no_proxy, '*');
   assert.equal(svc._spawnEnv(null).NO_PROXY, '*', 'null counts as direct');
-  assert.equal(svc._spawnEnv(TUNNEL_PROXY), undefined, 'tunnel spawns must inherit (the explicit --proxy rules)');
+  // A tunnel spawn gets an explicit copy of the ambient environment
+  // (the same values inheritance would give) - it must never carry
+  // NO_PROXY='*', or it would bypass the explicit --proxy as well.
+  const tunnel = svc._spawnEnv(TUNNEL_PROXY);
+  assert.notEqual(tunnel.NO_PROXY, '*', 'tunnel spawns must not bypass the proxy');
+  assert.notEqual(tunnel.no_proxy, '*');
+  assert.equal(tunnel.NO_PROXY, process.env.NO_PROXY, 'tunnel spawns inherit the ambient environment');
+});
+
+test('_spawnEnv: every yt-dlp spawn forces UTF-8 stdio (v6.1.3 fix)', () => {
+  // yt-dlp.exe on Windows prints non-ASCII in the console codepage;
+  // without this a title like "I've" came back with its U+2019 as
+  // U+FFFD and the parsed Destination path matched no file on disk
+  // (TikTok/SoundCloud, 2026-12-02). Both routes need it: the
+  // tunnel run inherits the environment, so the var must ride
+  // there too.
+  const svc = new YtdlpService('/nonexistent-vendor-dir', { jsRuntime: '' });
+  assert.equal(svc._spawnEnv('').PYTHONIOENCODING, 'utf-8');
+  assert.equal(svc._spawnEnv(null).PYTHONIOENCODING, 'utf-8');
+  assert.equal(svc._spawnEnv(TUNNEL_PROXY).PYTHONIOENCODING, 'utf-8');
 });
 
 test('download(): direct runs carry NO_PROXY=*, tunnel runs do not', async () => {
@@ -512,6 +531,30 @@ test('download(): direct runs carry NO_PROXY=*, tunnel runs do not', async () =>
   // that the code never sets '*' on it: '*' would bypass the proxy.
   assert.notEqual(noProxyLines[noProxyLines.length - 1], 'NO_PROXY=*', 'the tunnel run must not carry NO_PROXY=*');
   assert.ok(noProxyLines.slice(0, -1).every((l) => l === 'NO_PROXY=*'), 'every direct run must neutralise the system proxy');
+});
+
+test('download(): an Aparat job without directMap resolves the ladder and downloads the direct file', async () => {
+  // The engine is the choke point (v6.1.3 fix, 2026-12-02): a job
+  // that reaches it without the resolved map - queue restore, a
+  // headless caller - must not fall back to yt-dlp's broken
+  // Aparat extractor. The resolver is stubbed here (no network
+  // in the suite); the real resolver is covered by
+  // test/aparat.test.js and the live check.
+  const { dir, log } = fakeVendorDir();
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-dl-'));
+  const svc = new YtdlpService(dir, { jsRuntime: '', getTunnelProxy: async () => TUNNEL_PROXY });
+  svc._aparatInfo = async () => ({
+    directMap: { 720: 'https://cdn.example/v-720.mp4' },
+    title: 'Test Aparat Video', duration: 60,
+  });
+  const job = {
+    kind: 'video', url: 'https://www.aparat.com/v/j96oqjv', title: 'Test Aparat Video',
+    formatId: 'best', subsMode: 'disabled', thumbMode: 'none', outDir,
+  };
+  const events = await runDownload(svc, job, outDir);
+  assert.ok(events.find((e) => e.type === 'done'), `expected done, got: ${JSON.stringify(events.map((e) => e.type))}`);
+  const calls = fs.readFileSync(log, 'utf8');
+  assert.ok(calls.includes('https://cdn.example/v-720.mp4'), 'the run must fetch the resolved direct URL, not the page');
 });
 
 test('isMedia403: matches the YouTube media-download 403, nothing else', () => {

@@ -12,6 +12,7 @@ const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
 const { YtdlpService, isBotWall } = require('./src/yt');
+const aparat = require('./src/aparat');
 const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
@@ -1250,6 +1251,25 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   // already marks them for the session inside the engine.
   if (job && job.kind === 'file' && !job.headers
     && proxy !== 'direct' && proxy !== 'direct-first') job.viaSession = true;
+  // Aparat: the stock extractor is broken against Aparat's current
+  // pages ("Unable to extract og:title"), so a download needs the
+  // direct-URL ladder from Aparat's own JSON API. The renderer
+  // usually attaches it (v6.1.1), but a job that arrives without
+  // it - queue restore, a paste-and-go, a headless caller - must
+  // not fall back to yt-dlp's broken extractor. Resolve it here,
+  // at the IPC boundary, before the engine ever sees the job. A
+  // resolver failure falls through: the engine then reports the
+  // extractor error exactly as before (v6.1.3 fix, 2026-12-02).
+  if (job && !job.directMap && aparat.isAparatUrl(job.url)) {
+    try {
+      const info = await yt._aparatInfo(job.url);
+      if (info && info.directMap) {
+        job.directMap = info.directMap;
+        if (!job.title && info.title) job.title = info.title;
+        if (!job.duration && info.duration) job.duration = info.duration;
+      }
+    } catch (_) { /* fall through to the engine's extractor error */ }
+  }
   return yt.download(job, withProxy(proxy));
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
