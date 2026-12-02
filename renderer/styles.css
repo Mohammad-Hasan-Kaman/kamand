@@ -510,7 +510,7 @@ fieldset.card legend {
 .about-name { font-size: 24px; margin: 4px 0 0; }
 .about-slogan { color: var(--accent-strong); font-weight: 650; margin-top: 2px; }
 .about-ver { color: var(--text-faint); margin-top: 4px; }
-.about-text { margin-top: 14px; color: var(--text); }
+.about-text { margin-top: 14px; color: var(--text); white-space: pre-line; }
 .repo-link { color: var(--accent-strong); font-weight: 600; text-decoration: none; }
 .repo-link:hover { text-decoration: underline; }
 
