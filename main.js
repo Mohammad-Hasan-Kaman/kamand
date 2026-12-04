@@ -11,6 +11,7 @@ const { execFile } = require('child_process');
 const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
+const routes = require('./src/routes');
 const { YtdlpService, isBotWall } = require('./src/yt');
 const aparat = require('./src/aparat');
 const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
@@ -105,6 +106,20 @@ if (!gotLock) {
           new Promise((r) => setTimeout(() => r(false), 300000)),
         ]).catch(() => false);
         return ok && tunnel.usingTunnel && tunnel.port ? tunnel.proxyUrl() : '';
+      },
+      // The user's own OS proxy as a route (v6.1.6, TikTok):
+      // when the tunnel fails for a host, the engine asks here
+      // for the live system proxy (their VPN) and retries once
+      // there. 'tunnel' mode never uses it - that mode means the
+      // app's own connection only. The hook returns '' when
+      // nothing is configured or the proxy does not answer, so
+      // the ladder keeps its old shape on machines without one.
+      getSystemProxy: async (url) => {
+        if (state.get('tunnelMode', 'auto') === 'tunnel') return '';
+        const proxy = await systemProxyFor(url).catch(() => '');
+        if (!proxy) return '';
+        const alive = await systemProxyAlive(proxy, url).catch(() => false);
+        return alive ? proxy : '';
       },
     });
     tunnel = new SmartRoutingManager(vendorDir);
@@ -470,7 +485,19 @@ ipcMain.handle('tunnel:recheck', async () => { await tunnel.ensure(); return nul
 // included). If partitioning is unavailable, fall back to the
 // default session and strip the app's own tunnel address.
 let probeSession = null;
-ipcMain.handle('net:systemProxy', async (_e, url) => {
+/**
+ * The OS proxy for one URL, as Electron's resolveProxy reports
+ * it (v4.1, extracted v6.1.6 so the engine hook shares it):
+ * "PROXY host:port", "SOCKS5 host:port", "DIRECT", or a
+ * '; '-joined list. resolveProxy must NOT run on the default
+ * session - applySessionProxy points that one at the app's own
+ * tunnel, which would flag the app itself. A dedicated probe
+ * partition is never reconfigured, so it stays in 'system'
+ * proxy mode and reports the OS setting (VPN clients included).
+ * If partitioning is unavailable, fall back to the default
+ * session and strip the app's own tunnel address.
+ */
+async function resolveSystemProxy(url) {
   const target = typeof url === 'string' && /^https?:\/\//.test(url) ? url : 'https://www.youtube.com/';
   try {
     if (!probeSession && session && typeof session.fromPartition === 'function') {
@@ -488,7 +515,49 @@ ipcMain.handle('net:systemProxy', async (_e, url) => {
     }
     return raw;
   } catch (_) { return ''; }
-});
+}
+ipcMain.handle('net:systemProxy', async (_e, url) => resolveSystemProxy(url));
+
+/**
+ * The user's own OS proxy as a yt-dlp --proxy URL (v6.1.6,
+ * TikTok): resolveProxy's answer parsed by routes, or '' when
+ * nothing is configured. The tunnel's own address never reaches
+ * here - resolveSystemProxy strips it.
+ */
+async function systemProxyFor(url) {
+  const raw = await resolveSystemProxy(url).catch(() => '');
+  return routes.systemProxyForResolveProxy(raw);
+}
+
+// Liveness of the OS proxy, cached 5 minutes per proxy+host
+// (v6.1.6): a configured proxy is not a working one - the VPN
+// may have died with its setting still on, which is exactly the
+// failure the NO_PROXY hardening (src/yt.js _spawnEnv) protects
+// the direct route against. A quick curl through the proxy to
+// the destination itself decides: any HTTP answer (even a 403)
+// proves the proxy delivers, 000 means it does not. The cache
+// keeps the ladder from paying the probe on every retry; a proxy
+// that dies mid-session is re-probed at most 5 minutes later,
+// and a failed attempt still falls through to the next route.
+const systemProxyAliveCache = new Map(); // key -> { at, alive }
+function systemProxyAlive(proxy, url) {
+  const host = (() => { try { return new URL(url).hostname; } catch (_) { return String(url || ''); } })();
+  const key = `${proxy}|${host}`;
+  const hit = systemProxyAliveCache.get(key);
+  if (hit && Date.now() - hit.at < 300000) return Promise.resolve(hit.alive);
+  return new Promise((resolve) => {
+    execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
+      ['--proxy', proxy, '--max-time', '8', '-s', '-o', process.platform === 'win32' ? 'nul' : '/dev/null', '-w', '%{http_code}', url],
+      { windowsHide: true, timeout: 12000 },
+      (err, stdout) => {
+        if (err && err.code === 'ENOENT') { resolve(false); return; }
+        const code = parseInt(String(stdout || '').trim(), 10);
+        const alive = Number.isFinite(code) && code >= 200 && code < 500;
+        systemProxyAliveCache.set(key, { at: Date.now(), alive });
+        resolve(alive);
+      });
+  });
+}
 
 // yt-dlp operations
 // Per-site routing (mission section 7.3): the best route depends on the

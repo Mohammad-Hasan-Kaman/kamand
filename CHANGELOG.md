@@ -4,6 +4,37 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.6] - 2026-12-04
+
+TikTok would not download from the owner's PC at all: the direct
+route is dead there and the tunnel egress times out for TikTok,
+while his VPN proxy answers in ~2 s - but the app never tried
+that route. The route ladder now includes the user's own OS proxy
+(their VPN) as a real route: after the tunnel, before the fresh
+tunnel draw, for info and download calls alike. The proxy is
+resolved from the OS setting for the destination and probed live
+first, so a dead proxy is never offered - the NO_PROXY hardening
+that protects the direct route still stands. In 'tunnel' mode the
+system proxy is never used. A job that moves onto it shows the
+'own connection' label in its queue row, like the direct route.
+
+### Fixed
+
+- **TikTok downloads via the system proxy.** The route ladder
+  (info, playlist, direct URL, download) tries the live OS proxy
+  after the tunnel and before the fresh tunnel draw.
+- **HTTP 451 no longer stops the ladder.** TikTok answers 451
+  (Unavailable For Legal Reasons) on the tunnel egress while the
+  system proxy serves the same video; the 451 is a route problem,
+  not a video problem, so the ladder now keeps going to the next
+  route instead of failing at once.
+- **urllib timeout wording recognised.** The YouTube API page
+  fails with "Connection to www.youtube.com timed out.
+  (connect timeout=15.0)" - the same dead route as curl's
+  "Connection timed out after N milliseconds", but in words the
+  old patterns missed, so the ladder stopped before trying the
+  tunnel. Both wordings now count as a transport error.
+
 ## [6.1.5] - 2026-12-04
 
 The six issues the owner reported in a voice note after installing

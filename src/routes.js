@@ -176,6 +176,33 @@ function routeArg(policy, tunnelProxy) {
   return tunnelProxy || '';
 }
 
-const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy };
+/**
+ * The yt-dlp --proxy value for one Electron resolveProxy answer
+ * (v6.1.6, TikTok): resolveProxy reports the OS proxy as
+ * "PROXY host:port", "SOCKS5 host:port", "SOCKS host:port" or
+ * "HTTPS host:port" - or a '; '-joined list, first entry wins -
+ * and "DIRECT" when nothing is configured. yt-dlp wants a URL:
+ * http:// for PROXY, https:// for HTTPS, socks5h:// for SOCKS
+ * (DNS through the proxy, so geo-DNS follows the proxy's egress
+ * instead of the machine's). An empty, DIRECT or unparsable
+ * answer means no proxy (''). The tunnel's own address never
+ * reaches this parser: the probe session main resolves through
+ * is never pointed at the tunnel, and the default-session
+ * fallback strips it first (see main.js resolveSystemProxy).
+ */
+function systemProxyForResolveProxy(raw) {
+  const first = String(raw || '').split(';')[0].trim();
+  if (!first || /^DIRECT$/i.test(first)) return '';
+  const m = /^(PROXY|SOCKS5?|HTTPS)\s+(\S+)$/i.exec(first);
+  if (!m) return '';
+  const host = m[2];
+  if (!/:\d+$/.test(host)) return '';
+  const kind = m[1].toUpperCase();
+  if (kind === 'PROXY') return `http://${host}`;
+  if (kind === 'HTTPS') return `https://${host}`;
+  return `socks5h://${host}`; // SOCKS / SOCKS5
+}
+
+const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy, systemProxyForResolveProxy };
 if (typeof module !== 'undefined' && module.exports) module.exports = routesApi;
 if (typeof window !== 'undefined') window.KamanRoutes = routesApi;

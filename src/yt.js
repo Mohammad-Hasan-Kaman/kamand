@@ -79,6 +79,13 @@ function isSoftWall(msg, youtube) {
   const m = String(msg || '');
   return isBotWall(m) || isMedia403(m)
     || /the page needs to be reloaded/i.test(m)
+    // HTTP 451 (v6.1.6, TikTok): the egress is geo-blocked for
+    // this host - a route problem, not a video problem (verified
+    // on the PC 2026-12-04: TikTok answers 451 on the tunnel
+    // egress while the system proxy serves the same video).
+    // Before, the ladder stopped at the 451 and the working
+    // route was never tried.
+    || /HTTP Error 451\b/i.test(m)
     || (!!youtube && /no video formats found/i.test(m))
     // "Video unavailable" on YouTube (v6.1.3 fix, run E/F): the
     // wall in another form - verified on the PC 2026-12-02, the
@@ -109,6 +116,14 @@ function isTransportError(msg) {
     || /connection (reset|aborted|timed out)/i.test(m)
     || /remote end closed connection/i.test(m)
     || /read timed out/i.test(m)
+    // urllib's timeout wording (v6.1.6, YouTube): "Connection to
+    // www.youtube.com timed out. (connect timeout=15.0)" - the
+    // same dead route as curl's "Connection timed out after N
+    // milliseconds", which the pattern above already catches,
+    // but in words the old patterns miss, so the ladder stopped
+    // before trying the tunnel (verified on the PC 2026-12-04).
+    || /connection to \S+ timed out/i.test(m)
+    || /\(connect timeout=/i.test(m)
     || /temporary failure in name resolution/i.test(m)
     || /name or service not known/i.test(m)
     || /network is unreachable/i.test(m)
@@ -272,6 +287,15 @@ class YtdlpService extends EventEmitter {
     // brought up, or when the user chose 'direct' mode). Used by
     // the bot-wall tunnel fallback - see _withTunnelFallback.
     this._getTunnelProxy = hooks.getTunnelProxy || null;
+    // Optional main-process hook (v6.1.6, TikTok): return the
+    // user's own live OS proxy as a yt-dlp --proxy URL ('' when
+    // none is configured, when it is not reachable, or when the
+    // user chose 'tunnel' mode). The hook resolves the proxy for
+    // the destination and probes it live, so a dead proxy is
+    // never offered - see _withTunnelFallback and the download
+    // route ladder. Without it the ladder is the old
+    // tunnel-only one.
+    this._getSystemProxy = hooks.getSystemProxy || null;
     // The JS runtime for yt-dlp (v6.1.3): '' means none detected
     // (yt-dlp runs as before, with its deprecation warning) or
     // Deno is present (its default, no arg needed); 'node' means
@@ -476,79 +500,86 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
-   * Bot-wall tunnel fallback (v6.1.3): run fn(routeProxy); when it
-   * fails with a retryable error (see isInfoRetryable), bring the
-   * app's tunnel up on demand (its egress IP is a different one,
-   * and the wall is per-IP - verified on the PC: the direct IP is
-   * walled for every player client, the tunnel egress answers
-   * normally) and run fn once there. Only one tunnel attempt, and
-   * only when the hook is wired (main owns the tunnel) and returns
-   * a proxy different from the one that just failed. A failure
-   * that is not a soft block never retries - the other route would
-   * meet the same answer. When the tunnel attempt also fails, the
-   * error that is not a soft block wins (it is the real answer);
-   * otherwise the original error is rethrown.
+   * Route ladder for an info-style call (v6.1.3 bot-wall tunnel
+   * fallback, extended v6.1.6 for the system proxy): run
+   * fn(routeProxy); when it fails with a retryable error (see
+   * isInfoRetryable), try the next route. The order is the tunnel
+   * (the app's own connection, whose egress may be walled per
+   * IP), then the user's own OS proxy (v6.1.6, TikTok: the one
+   * route the ladder never tried - on the owner's PC the direct
+   * route is dead and the tunnel egress times out for TikTok,
+   * while his VPN proxy answers in ~2 s), then one fresh tunnel
+   * draw (a new egress from the pool). Each route runs at most
+   * once; a route that cannot offer a new proxy is skipped, and
+   * a failure that is not retryable ends the call at once with
+   * that error. When every retryable attempt fails, the FIRST
+   * error is rethrown (the actionable answer, as before).
    *
-   * Already on the tunnel (v6.1.5): when the call STARTED on the
-   * tunnel proxy and fails retryably, the hook returns that same
-   * proxy - the old code threw there, so the fresh draw was
-   * unreachable from the tunnel-first path (verified on the PC
-   * 2026-12-04: TikTok timeouts died at once although the
-   * download path's fresh retry exists). Now the hook is asked
-   * once for a FRESH connection instead, and fn runs once there.
+   * The system step needs the URL (the hook resolves the OS
+   * proxy for that destination and probes it live) and a wired
+   * _getSystemProxy hook; without either it is skipped, so
+   * callers that cannot name the destination keep the old
+   * tunnel-only ladder. The hook never offers a dead proxy (it
+   * probes liveness first), so this cannot resurrect the
+   * dead-proxy failure the NO_PROXY hardening (see _spawnEnv)
+   * protects the direct route against - and in 'tunnel' mode
+   * the hook returns '' outright, so the user's connection is
+   * never used there.
    *
-   * The tunnel's egress is a small pool of Cloudflare IPs and the
-   * wall is per-IP (verified on the PC 2026-12-02: one tunnel
-   * connection, egress .179, walled for every client and both
-   * yt-dlp versions; the next connection, egress .178, answered
-   * normally). So when the tunnel attempt is ALSO soft-blocked,
-   * the hook is asked once for a FRESH connection (it restarts the
-   * tunnel - a new draw from the pool) and fn runs once more
-   * there. A fresh proxy is trusted as a new connection even when
-   * its port matches the old one - the hook only returns one when
-   * the restart actually happened, and '' when it could not.
+   * A fresh proxy is trusted as a new connection even when its
+   * port matches an old one - the hook only returns one when
+   * the restart actually happened - but never when it is a
+   * route already tried above: the tried set, not a single
+   * comparison, is what stops the loop (v6.1.5 asked the hook
+   * for a fresh connection when the call started on the tunnel
+   * because the hook returned the same proxy - verified on the
+   * PC 2026-12-04: TikTok timeouts died at once although the
+   * download path's fresh retry exists).
    */
-  async _withTunnelFallback(fn, proxy, youtube) {
-    try {
-      return await fn(proxy);
-    } catch (e) {
-      if (!isInfoRetryable(e && e.message, youtube)) throw e;
-      if (!this._getTunnelProxy) throw e;
-      const tp = await this._getTunnelProxy().catch(() => '');
-      if (!tp) throw e;
-      if (tp === proxy) {
-        // Already on the tunnel and it failed with a retryable
-        // error (v6.1.5, round 5): the egress itself is the
-        // problem - a TikTok/Instagram connection timeout, or a
-        // YouTube no-formats answer on a throttled exit IP.
-        // Before, this threw at once (the hook returns the same
-        // proxy when the tunnel is already up), so a call that
-        // started on the tunnel could never reach the fresh
-        // draw the download path already gets. One fresh draw:
-        // the hook restarts the tunnel for a new egress, and a
-        // failure there is the original error (it is the
-        // actionable answer; a non-retryable one wins instead).
-        const fp = await this._getTunnelProxy(true).catch(() => '');
-        if (!fp || fp === proxy) throw e;
-        try {
-          return await fn(fp);
-        } catch (e3) {
-          throw (!isInfoRetryable(e3 && e3.message, youtube)) ? e3 : e;
-        }
-      }
+  async _withTunnelFallback(fn, proxy, youtube, url) {
+    const tried = new Set([proxy || '']);
+    let firstErr = null;
+    const attempt = async (p) => {
       try {
-        return await fn(tp);
-      } catch (e2) {
-        if (!isInfoRetryable(e2 && e2.message, youtube)) throw e2;
-        const fp = await this._getTunnelProxy(true).catch(() => '');
-        if (!fp || fp === tp) throw e;
-        try {
-          return await fn(fp);
-        } catch (e3) {
-          throw (!isInfoRetryable(e3 && e3.message, youtube)) ? e3 : e;
-        }
+        return { ok: true, value: await fn(p) };
+      } catch (e) {
+        if (!isInfoRetryable(e && e.message, youtube)) throw e;
+        if (!firstErr) firstErr = e;
+        return { ok: false };
+      }
+    };
+    let r = await attempt(proxy);
+    if (r.ok) return r.value;
+    // The tunnel: the app's own connection. Skipped when the
+    // call already started on it (its proxy is in `tried`).
+    if (this._getTunnelProxy) {
+      const tp = await this._getTunnelProxy().catch(() => '');
+      if (tp && !tried.has(tp)) {
+        tried.add(tp);
+        r = await attempt(tp);
+        if (r.ok) return r.value;
       }
     }
+    // The user's own OS proxy (their VPN): the route the ladder
+    // never tried. Only when the destination is known, so the
+    // hook can resolve and probe the proxy for that host.
+    if (this._getSystemProxy && url) {
+      const sp = await this._getSystemProxy(url).catch(() => '');
+      if (sp && !tried.has(sp)) {
+        tried.add(sp);
+        r = await attempt(sp);
+        if (r.ok) return r.value;
+      }
+    }
+    // One fresh tunnel draw: a new egress from the pool.
+    if (this._getTunnelProxy) {
+      const fp = await this._getTunnelProxy(true).catch(() => '');
+      if (fp && !tried.has(fp)) {
+        r = await attempt(fp);
+        if (r.ok) return r.value;
+      }
+    }
+    throw firstErr || new Error('request failed');
   }
 
   /**
@@ -577,7 +608,7 @@ class YtdlpService extends EventEmitter {
       if (!line) throw new Error('no direct URL in yt-dlp output');
       return line;
     };
-    return this._withTunnelFallback(run, proxy, isYouTubeHost(url));
+    return this._withTunnelFallback(run, proxy, isYouTubeHost(url), url);
   }
 
   _commonArgs(proxy, extra, opts) {
@@ -693,7 +724,7 @@ class YtdlpService extends EventEmitter {
         return this._videoShape(o, url);
       }, 150000);
       try {
-        const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url));
+        const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url), url);
         // A video pin's page carries its cover image too (v6.1.5,
         // round 5): offer the pin as a pick-list - the video with
         // its qualities, and the picture - instead of silently
@@ -766,7 +797,7 @@ class YtdlpService extends EventEmitter {
       const stdout = await this._exec(args, 120000);
       const o = JSON.parse(stdout);
       return this._playlistShape(o);
-    }, proxy, isYouTubeHost(url));
+    }, proxy, isYouTubeHost(url), url);
   }
 
   _playlistShape(o) {
@@ -1283,10 +1314,17 @@ class YtdlpService extends EventEmitter {
     // the local SOCKS endpoint). A job may already start there when
     // the queue flipped the route before the download began.
     let routeIsTunnel = /^socks5h:\/\/127\.0\.0\.1:/i.test(proxy || '');
-    // The bot-wall tunnel fallback runs at most once per job...
-    let tunnelTried = false;
+    // The route ladder below runs each route at most once per
+    // job. A job that STARTS on the tunnel has already tried
+    // that route, so tunnelTried starts true for it (v6.1.6:
+    // without this the fresh draw was unreachable after the
+    // system-proxy step moved the job off the tunnel - the old
+    // code gated it on routeIsTunnel, which the move clears).
+    let tunnelTried = routeIsTunnel;
     // ...and its fresh-connection retry at most once per job.
     let tunnelFreshTried = false;
+    // The system-proxy step (v6.1.6, TikTok): at most once per job.
+    let systemTried = false;
     // The relaxed-format retry (v6.1.3, Pinterest video): at most once per job.
     let formatRelaxed = false;
     // The ffmpeg-HLS retry (v6.1.3, Pinterest video): at most once
@@ -1593,47 +1631,83 @@ class YtdlpService extends EventEmitter {
             return;
           }
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
-          // Bot-wall tunnel fallback (v6.1.3): the client rotation is
-          // exhausted on this route, so bring the tunnel up and run
-          // the whole ladder once there (native downloader only -
-          // aria2c has no SOCKS support). A cancel during the
-          // bring-up stays silent (F1/F2). When the run that just
-          // failed was ALREADY on the tunnel, its egress IP is
-          // walled - the tunnel's egress is a small pool and the
-          // wall is per-IP - so ask once for a FRESH connection
-          // (a new draw from the pool) and run the ladder there.
-          if (wall && this._getTunnelProxy) {
-            const retryViaTunnel = (fresh) => {
-              this._getTunnelProxy(fresh).then((tp) => {
-                if (ctl.canceled) return;
-                if (!tp || (!fresh && tp === routeProxy)) {
-                  this._ctls.delete(id);
-                  send({ type: 'error', message: lastError || `exited with code ${code}` });
-                  return;
-                }
-                routeProxy = tp;
-                routeIsTunnel = true;
-                // The job moved routes mid-download (v6.1.5): the
-                // queue row's connection label follows the move.
-                send({ type: 'route', routeIsTunnel: true });
-                clientIdx = -1;
-                run(false, null);
-              }).catch(() => {
-                if (ctl.canceled) return;
-                this._ctls.delete(id);
-                send({ type: 'error', message: lastError || `exited with code ${code}` });
-              });
+          // Route ladder after a retryable failure (v6.1.6,
+          // TikTok): the tunnel, then the user's own OS proxy
+          // (their VPN - the one route the ladder never tried),
+          // then one fresh tunnel draw. Each step runs at most
+          // once per job; a step that cannot offer a new route
+          // falls through to the next instead of failing the job.
+          // A failure that is not retryable never reaches here
+          // (wall is false for it), and a cancel during any
+          // bring-up stays silent (F1/F2). Runs after a route
+          // move use the native downloader only - aria2c has no
+          // SOCKS support, and the system proxy may be SOCKS.
+          if (wall) {
+            const failJob = () => {
+              this._ctls.delete(id);
+              send({ type: 'error', message: lastError || `exited with code ${code}` });
             };
-            if (!routeIsTunnel && !tunnelTried) {
-              tunnelTried = true;
-              retryViaTunnel(false);
-              return;
-            }
-            if (routeIsTunnel && !tunnelFreshTried) {
-              tunnelFreshTried = true;
-              retryViaTunnel(true);
-              return;
-            }
+            const tryFreshOrFail = () => {
+              if (tunnelTried && !tunnelFreshTried && this._getTunnelProxy) {
+                tunnelFreshTried = true;
+                this._getTunnelProxy(true).then((fp) => {
+                  if (ctl.canceled) return;
+                  if (!fp || fp === routeProxy) { failJob(); return; }
+                  routeProxy = fp;
+                  routeIsTunnel = true;
+                  // The job moved routes mid-download (v6.1.5):
+                  // the queue row's connection label follows the
+                  // move.
+                  send({ type: 'route', routeIsTunnel: true });
+                  clientIdx = -1;
+                  run(false, null);
+                }).catch(() => { if (!ctl.canceled) failJob(); });
+                return;
+              }
+              failJob();
+            };
+            const trySystemOrFresh = () => {
+              if (!systemTried && this._getSystemProxy) {
+                systemTried = true;
+                this._getSystemProxy(job.url).then((sp) => {
+                  if (ctl.canceled) return;
+                  if (sp && sp !== routeProxy) {
+                    routeProxy = sp;
+                    routeIsTunnel = false;
+                    // The job moved routes mid-download (v6.1.5):
+                    // the queue row's connection label follows the
+                    // move - the system proxy is the user's own
+                    // connection, so the row shows the 'own
+                    // connection' label (routeIsTunnel: false).
+                    send({ type: 'route', routeIsTunnel: false });
+                    clientIdx = -1;
+                    run(false, null);
+                    return;
+                  }
+                  tryFreshOrFail();
+                }).catch(() => { if (!ctl.canceled) tryFreshOrFail(); });
+                return;
+              }
+              tryFreshOrFail();
+            };
+            const tryTunnelOrSystem = () => {
+              if (!tunnelTried && this._getTunnelProxy) {
+                tunnelTried = true;
+                this._getTunnelProxy(false).then((tp) => {
+                  if (ctl.canceled) return;
+                  if (!tp || tp === routeProxy) { trySystemOrFresh(); return; }
+                  routeProxy = tp;
+                  routeIsTunnel = true;
+                  send({ type: 'route', routeIsTunnel: true });
+                  clientIdx = -1;
+                  run(false, null);
+                }).catch(() => { if (!ctl.canceled) trySystemOrFresh(); });
+                return;
+              }
+              trySystemOrFresh();
+            };
+            tryTunnelOrSystem();
+            return;
           }
           this._ctls.delete(id);
           send({ type: 'error', message: lastError || `exited with code ${code}` });
