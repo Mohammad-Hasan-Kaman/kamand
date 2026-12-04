@@ -119,16 +119,19 @@ test('v45 settings: personalization is gone, data location is shown read-only', 
 
 /* ------------------------------------------------------- items 6+7+8 -- */
 
-test('v45 pages: roomy connection card on SITE pages only, live route stated (v4.10)', () => {
+test('v45 pages: roomy connection card on SITE pages, live route stated; platform page carries the one-line row (v6.1.5)', () => {
   // v4.10 removed the platform page's card; the site pages keep
-  // theirs, with the same live-route painter.
+  // theirs, with the same live-route painter. v6.1.5 (round 5,
+  // the owner's order) adds the route back to the platform page
+  // as one quiet line - badge + sentence, no card.
   assert.doesNotMatch(indexHtml, /id="pf-account-card"/, 'platform connection card removed in v4.10');
   assert.match(indexHtml, /class="card conn-card" id="site-conn-card"/);
   assert.doesNotMatch(indexHtml, /<fieldset class="card pf-account"/, 'crammed fieldset gone');
   for (const id of ['site-route-badge', 'site-conn-state', 'site-open-btn', 'site-domain']) {
     assert.match(indexHtml, new RegExp(`id="${id}"`), `#${id} present`);
   }
-  assert.doesNotMatch(indexHtml, /id="pf-route-badge"|id="pf-conn-state"/, 'platform route elements gone');
+  assert.match(indexHtml, /id="pf-route-badge"/, 'platform route badge present (v6.1.5 line)');
+  assert.match(indexHtml, /id="pf-conn-state"/, 'platform route sentence present (v6.1.5 line)');
   assert.match(styles, /\.conn-card \{[^}]*padding: 20px/, 'card has roomy padding');
   assert.match(styles, /\.route-badge\.via-aether/, 'Aether state is visually distinct');
   assert.match(appJs, /const renderConnCards = renderPfConnState;/, 'one painter for the remaining cards');

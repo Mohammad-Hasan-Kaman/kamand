@@ -127,6 +127,34 @@ function isRetryable(msg, youtube) {
 }
 
 /**
+ * A YouTube "no formats" answer (v6.1.5, round 5): yt-dlp reports
+ * "Requested format is not available" when the player response
+ * carries no usable formats at all - the wall in another form
+ * (verified on the PC 2026-12-04: Big Buck Bunny, downloaded whole
+ * at 1080p through the tunnel the day before, extracted with ZERO
+ * formats on the current egress, and a music video the same way;
+ * "Me at the zoo" kept only its genuine 240p/144p). It is NOT a
+ * terminal answer about the video: the formats exist, this egress
+ * is being throttled. It stays OUT of isSoftWall/isRetryable on
+ * purpose: the download path's relaxed-format retry fires only
+ * when the error is NOT a wall, and a genuinely format-less
+ * download (a Pinterest HLS audio track the pinned selector
+ * cannot match) must keep that retry. The info/playlist/direct-
+ * URL ladders below use isInfoRetryable instead, so a no-formats
+ * answer rotates clients and tries the tunnel and a fresh egress
+ * like any other soft block.
+ */
+function isNoFormats(msg, youtube) {
+  return !!youtube && /requested format is not available/i.test(String(msg || ''));
+}
+
+/** Retryable for an info-style call: a soft block, a transport
+ *  break, or a YouTube no-formats answer (see isNoFormats). */
+function isInfoRetryable(msg, youtube) {
+  return isRetryable(msg, youtube) || isNoFormats(msg, youtube);
+}
+
+/**
  * Decode one chunk of yt-dlp console output (v6.1.3 fix, TikTok /
  * SoundCloud 2026-12-02). The bundled yt-dlp.exe prints in the
  * Windows console codepage, not UTF-8: ø arrives as the single
@@ -416,8 +444,11 @@ class YtdlpService extends EventEmitter {
           // A non-retryable error aborts the race at once, as the
           // sequential ladder did: for YouTube it is about the video
           // (unavailable, private), not the client, so the other
-          // attempts would only repeat it.
-          if (!isRetryable(e && e.message, youtube)) {
+          // attempts would only repeat it. (The retryable test
+          // here is the info one: a YouTube no-formats answer is
+          // a throttled egress, not a verdict on the video - see
+          // isNoFormats.)
+          if (!isInfoRetryable(e && e.message, youtube)) {
             done = true;
             abortRest();
             // A bot wall recorded before the budget ran out
@@ -446,7 +477,7 @@ class YtdlpService extends EventEmitter {
 
   /**
    * Bot-wall tunnel fallback (v6.1.3): run fn(routeProxy); when it
-   * fails with a retryable error (see isRetryable), bring the
+   * fails with a retryable error (see isInfoRetryable), bring the
    * app's tunnel up on demand (its egress IP is a different one,
    * and the wall is per-IP - verified on the PC: the direct IP is
    * walled for every player client, the tunnel egress answers
@@ -457,6 +488,14 @@ class YtdlpService extends EventEmitter {
    * meet the same answer. When the tunnel attempt also fails, the
    * error that is not a soft block wins (it is the real answer);
    * otherwise the original error is rethrown.
+   *
+   * Already on the tunnel (v6.1.5): when the call STARTED on the
+   * tunnel proxy and fails retryably, the hook returns that same
+   * proxy - the old code threw there, so the fresh draw was
+   * unreachable from the tunnel-first path (verified on the PC
+   * 2026-12-04: TikTok timeouts died at once although the
+   * download path's fresh retry exists). Now the hook is asked
+   * once for a FRESH connection instead, and fn runs once there.
    *
    * The tunnel's egress is a small pool of Cloudflare IPs and the
    * wall is per-IP (verified on the PC 2026-12-02: one tunnel
@@ -473,20 +512,40 @@ class YtdlpService extends EventEmitter {
     try {
       return await fn(proxy);
     } catch (e) {
-      if (!isRetryable(e && e.message, youtube)) throw e;
+      if (!isInfoRetryable(e && e.message, youtube)) throw e;
       if (!this._getTunnelProxy) throw e;
       const tp = await this._getTunnelProxy().catch(() => '');
-      if (!tp || tp === proxy) throw e;
-      try {
-        return await fn(tp);
-      } catch (e2) {
-        if (!isRetryable(e2 && e2.message, youtube)) throw e2;
+      if (!tp) throw e;
+      if (tp === proxy) {
+        // Already on the tunnel and it failed with a retryable
+        // error (v6.1.5, round 5): the egress itself is the
+        // problem - a TikTok/Instagram connection timeout, or a
+        // YouTube no-formats answer on a throttled exit IP.
+        // Before, this threw at once (the hook returns the same
+        // proxy when the tunnel is already up), so a call that
+        // started on the tunnel could never reach the fresh
+        // draw the download path already gets. One fresh draw:
+        // the hook restarts the tunnel for a new egress, and a
+        // failure there is the original error (it is the
+        // actionable answer; a non-retryable one wins instead).
         const fp = await this._getTunnelProxy(true).catch(() => '');
-        if (!fp) throw e;
+        if (!fp || fp === proxy) throw e;
         try {
           return await fn(fp);
         } catch (e3) {
-          throw (!isRetryable(e3 && e3.message, youtube)) ? e3 : e;
+          throw (!isInfoRetryable(e3 && e3.message, youtube)) ? e3 : e;
+        }
+      }
+      try {
+        return await fn(tp);
+      } catch (e2) {
+        if (!isInfoRetryable(e2 && e2.message, youtube)) throw e2;
+        const fp = await this._getTunnelProxy(true).catch(() => '');
+        if (!fp || fp === tp) throw e;
+        try {
+          return await fn(fp);
+        } catch (e3) {
+          throw (!isInfoRetryable(e3 && e3.message, youtube)) ? e3 : e;
         }
       }
     }
@@ -634,7 +693,41 @@ class YtdlpService extends EventEmitter {
         return this._videoShape(o, url);
       }, 150000);
       try {
-        return await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url));
+        const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url));
+        // A video pin's page carries its cover image too (v6.1.5,
+        // round 5): offer the pin as a pick-list - the video with
+        // its qualities, and the picture - instead of silently
+        // taking the video alone. A page that yields no picture
+        // keeps the plain video shape; the image fetch never
+        // fails the video.
+        if (shape && shape.type === 'video' && pinterest.isPinterestPinUrl(url)) {
+          try {
+            const pin = await this._pinterestPin(url, proxy);
+            if (pin && pin.imageUrl) {
+              return {
+                type: 'pin',
+                id: shape.id,
+                url: shape.url,
+                title: shape.title,
+                uploader: shape.uploader,
+                thumb: shape.thumb,
+                duration: shape.duration || 0,
+                items: [
+                  {
+                    kind: 'video', title: shape.title, duration: shape.duration || 0,
+                    thumb: shape.thumb, qualities: shape.qualities || [],
+                    subtitles: shape.subtitles || [], autoSubtitles: shape.autoSubtitles || [],
+                  },
+                  {
+                    kind: 'image', title: shape.title, thumb: pin.thumb || shape.thumb,
+                    url: pin.imageUrl, ext: pin.ext,
+                  },
+                ],
+              };
+            }
+          } catch (_) { /* plain video shape below */ }
+        }
+        return shape;
       } catch (e) {
         // Pinterest image pins: yt-dlp only knows video pins, so an
         // image pin dies above with "No video formats found!". Resolve
@@ -845,16 +938,32 @@ class YtdlpService extends EventEmitter {
    *  extraction succeeds and info() returns before this fallback.
    *  A resolver miss returns null so the caller rethrows the
    *  original yt-dlp error. */
-  async _pinterestInfo(url, proxy) {
+  /**
+   * The pin page's own picture (v6.1.5, round 5): fetch the pin
+   * page and parse out its image (the pin's picture, at original
+   * size) - or null when the page cannot be fetched or carries no
+   * pin image. Shared by the image-pin resolver below and by the
+   * video-pin pick-list: a video pin's page carries its cover
+   * image too, so the user can choose the picture instead of (or
+   * next to) the video. Pure parsing lives in src/pinterest.js;
+   * this is only the fetch + shape.
+   */
+  async _pinterestPin(url, proxy) {
     if (!pinterest.isPinterestPinUrl(url)) return null;
     const page = await this._fetchPinPage(url, proxy);
     if (!page) return null;
     const pin = pinterest.parsePinterestPin(page.html, page.finalUrl || url);
     if (!pin) return null;
+    return { ...pin, pageUrl: page.finalUrl || url };
+  }
+
+  async _pinterestInfo(url, proxy) {
+    const pin = await this._pinterestPin(url, proxy);
+    if (!pin) return null;
     return {
       type: 'image',
       id: pin.id,
-      url: page.finalUrl || url,
+      url: pin.pageUrl,
       title: pin.title,
       uploader: pin.uploader,
       views: 0,
@@ -1251,7 +1360,7 @@ class YtdlpService extends EventEmitter {
       }));
     });
 
-    send({ type: 'start' });
+    send({ type: 'start', routeIsTunnel });
 
     // aria2c acceleration applies on the direct route only (aria2c has
     // no SOCKS support). If an aria2c run fails, the job retries once
@@ -1504,6 +1613,9 @@ class YtdlpService extends EventEmitter {
                 }
                 routeProxy = tp;
                 routeIsTunnel = true;
+                // The job moved routes mid-download (v6.1.5): the
+                // queue row's connection label follows the move.
+                send({ type: 'route', routeIsTunnel: true });
                 clientIdx = -1;
                 run(false, null);
               }).catch(() => {
@@ -2610,4 +2722,4 @@ class YtdlpService extends EventEmitter {
   }
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isYouTubeHost, rotationClients, estimateFormatSize };
+module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize };

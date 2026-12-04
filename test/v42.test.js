@@ -113,14 +113,18 @@ test('v42 item5: personalization shipped in v4.2, REMOVED in v4.5 at the owner o
 });
 
 /* ---------------------------------------------------------- item 6 ------ */
-test('v42 item6: no global connection UI remains; the live route shows on site pages only', () => {
+test('v42 item6: no global connection UI remains; the live route shows on site pages, and since v6.1.5 on the platform page too', () => {
   assert.doesNotMatch(indexHtml, /id="net-chip"/, 'topbar connection chip removed');
   assert.doesNotMatch(indexHtml, /id="s-tunnelmode"/, 'global tunnel setting removed');
   assert.doesNotMatch(appJs, /refreshDiagnostics|renderNetChip/, 'removed renderers stay removed');
-  // v4.10 supersedes the platform connection card entirely: the
-  // platform page carries no route state at all. The SITE pages
-  // keep their card and its plain line (renderPfConnState).
-  assert.doesNotMatch(indexHtml, /id="pf-conn-state"/, 'platform page has no connection card anymore');
+  // v4.10 superseded the platform connection CARD entirely - but
+  // v6.1.5 (round 5, the owner's order) brings the route back to
+  // the platform page as ONE quiet line (badge + sentence), not a
+  // card: he could not tell which connection a platform's
+  // downloads were using. The SITE pages keep their card and its
+  // plain line (renderPfConnState).
+  assert.match(indexHtml, /id="pf-conn-state"/, 'platform page carries the one-line connection row (v6.1.5)');
+  assert.doesNotMatch(indexHtml, /id="pf-conn-card"/, 'no platform connection card - only the line');
   assert.match(indexHtml, /id="site-conn-state"/, 'site pages keep the plain state line');
   assert.match(appJs, /function renderPfConnState\(/, 'state line derives from the live tunnel status only');
 });

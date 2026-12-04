@@ -4,6 +4,46 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.5] - 2026-12-04
+
+The six issues the owner reported in a voice note after installing
+6.1.4 and testing it himself. The app now shows which connection a
+download uses - one line on every platform page (the app's helper
+route or the user's own connection) and the route name in each queue
+row, following the job when a fallback moves it mid-download. A
+YouTube "Requested format is not available" answer is now treated
+as a throttled egress, not a dead video: the info ladder draws a
+fresh connection for it, and a call that already started on the
+tunnel draws a fresh egress instead of dying at once (the same
+fresh draw covers TikTok/Instagram connection timeouts that start
+on the tunnel). A Pinterest video pin opens as a pick-list - the
+video with its quality choice, and the pin's own picture - instead
+of silently taking the video alone. Instagram items offer every
+version the API lists, largest first, so a slide downloads at the
+size the user picks. And the platform tag of a pasted link no
+longer survives a page switch: it is hidden with the input box.
+
+### Added
+
+- **Per-platform connection line.** Every platform page carries one
+  quiet row naming the connection its downloads will use, and every
+  queue row names the connection its job runs on.
+- **Pinterest pin pick-list.** A video pin offers its video (with
+  quality choice) and its picture as separate picks.
+- **Instagram quality picker.** Each item offers every version the
+  API lists, largest first.
+
+### Fixed
+
+- **YouTube "no formats" now retries on a fresh egress.** A
+  throttled exit IP that extracts zero formats no longer ends the
+  call; the info ladder tries another connection.
+- **Tunnel-first timeouts now draw a fresh egress.** An info call
+  that started on the tunnel and timed out (TikTok, Instagram)
+  retries once on a fresh connection instead of failing at once.
+- **Platform tag no longer leaks across pages.** Switching from
+  Pinterest to YouTube clears the Pinterest tag with the input.
+
 ## [6.1.4] - 2026-12-04
 
 The four remaining items from the 6.1.3 verification round. Pinterest

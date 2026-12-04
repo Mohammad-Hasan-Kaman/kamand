@@ -565,6 +565,11 @@ async function pump() {
         j.routePolicy = R.effectivePolicy(cfg.connMode, sitePolicyFor(j.url));
         j.route = j.forceDirect ? 'direct'
           : (j.forceTunnel ? (proxy || 'direct-first') : routeArgFor(j.url));
+        // The engine reports the route it actually starts on; until
+        // then the pump's decision stands in for the row's label
+        // (v6.1.5) - a stale report from a previous attempt must not
+        // survive a re-queue.
+        j.routeUsed = undefined;
         // 'direct-first' spawns direct in the main process, so
         // it is not a tunnel use for the geo-flip's bookkeeping.
         j.usedProxy = (j.route && j.route !== 'direct' && j.route !== 'direct-first') ? j.route : '';
@@ -655,6 +660,13 @@ function terminalErrorText(j, em) {
 K.onYtEvent((e) => {
   const j = jobs.get(e.id);
   if (!j) return;
+  // The connection the job actually runs on (v6.1.5, round 5):
+  // the engine reports it at start and whenever the job moves
+  // routes mid-download; the queue row's label follows it.
+  if (e.type === 'start' || e.type === 'route') {
+    if (typeof e.routeIsTunnel === 'boolean') { j.routeUsed = e.routeIsTunnel; paintJob(j); }
+    return;
+  }
   if (e.type === 'progress') {
     // The engine already aggregates across the job's files; clamp here
     // too so a late event from a previous attempt can never move the
@@ -743,6 +755,21 @@ K.onYtEvent((e) => {
 });
 
 /* ---- queue DOM: build once per job, then targeted updates only ------ */
+/**
+ * The connection label for a queue row (v6.1.5, round 5): 'Aether'
+ * when the job rides the app's helper route, the localized
+ * 'Direct' on the user's own connection. The engine's 'start' /
+ * 'route' events are the truth (the route a fallback actually
+ * picked); before the job starts, the pump's own route decision
+ * stands in. No label while the route is undecided (a job whose
+ * route the main process has not picked yet).
+ */
+function jobRouteLabel(j) {
+  if (typeof j.routeUsed === 'boolean') return j.routeUsed ? 'Aether' : (T.routeBadgeOwn || '');
+  if (j.usedProxy) return 'Aether';
+  if (j.route === 'direct' || j.route === 'direct-first') return T.routeBadgeOwn || '';
+  return '';
+}
 function statusText(j) {
   return {
     queued: T.statusQueued, downloading: T.statusDownloading, merging: T.statusMerging,
@@ -792,6 +819,12 @@ function paintJob(j) {
   if (j.retryCount > 0 && ['queued', 'downloading', 'merging'].includes(j.status)) {
     stText += ` · ${(T.retryBadge || 'retry {n}').replace('{n}', j.retryCount)}`;
   }
+  // Which connection this download uses (v6.1.5, round 5): the
+  // queue row names it next to the status, so the user can tell
+  // at a glance whether a job rides the app's helper route or
+  // their own connection.
+  const routeLabel = jobRouteLabel(j);
+  if (routeLabel) stText += ` · ${routeLabel}`;
   st.textContent = stText;
   st.className = 'status ' + j.status;
   qs('[data-f="err"]', el).textContent = j.status === 'failed' && j.error ? j.error : '';
@@ -853,7 +886,7 @@ async function pauseJob(j) {
 }
 async function resumeJob(j) {
   j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0;
-  j.retryCount = 0; j.retryAt = 0; j.userCanceled = false;
+  j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
   paintJob(j); persistQueue(); pump();
 }
 async function cancelJob(j) {
@@ -995,6 +1028,7 @@ function mountPreview(mount, info, sourceUrl) {
   if (info.type === 'image') { mountImage(mount, info, sourceUrl); return; }
   if (info.type === 'play') { mountPlay(mount, info, sourceUrl); return; }
   if (info.type === 'ig') { mountIg(mount, info, sourceUrl); return; }
+  if (info.type === 'pin') { mountPin(mount, info, sourceUrl); return; }
   if (info.type === 'github') { mountGithub(mount, info, sourceUrl); return; }
   const platform = P.detect(sourceUrl) || 'web';
   const wrap = document.createElement('div');
@@ -1384,12 +1418,22 @@ function mountIg(mount, info, sourceUrl) {
     row.className = 'row-item check-line';
     const dims = item.width ? `${item.width}×${item.height}` : '';
     const kindLabel = item.kind === 'video' ? T.typeVideo : T.typeImage;
+    // Quality choice per item (v6.1.5, round 5): the item used to
+    // download at its largest version only - the user could pick
+    // WHICH slide, never at which size. When the API lists more
+    // than one version, the row offers them (largest first, the
+    // default); a lone version needs no picker.
+    const vers = (item.versions || []).slice();
     row.innerHTML = `
       <input type="checkbox" checked data-i="${i}">
       ${item.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(item.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
         <span class="row-title bidi">${esc(info.uploader || 'instagram')} · ${i + 1}</span>
         <span class="row-meta"><span>${esc(kindLabel || '')}</span>${dims ? `<span class="mono">${dims}</span>` : ''}</span>
+        ${vers.length > 1 ? `<span class="row-meta"><label class="opt-field"><span>${esc(T.quality)}</span>
+          <select data-role="quality">
+            ${vers.map((v, vi) => `<option value="${vi}">${esc(`${v.width}×${v.height}`)}</option>`).join('')}
+          </select></label></span>` : ''}
       </span>`;
     list.appendChild(row);
   });
@@ -1406,15 +1450,118 @@ function mountIg(mount, info, sourceUrl) {
       const item = info.items[Number(b.dataset.i)];
       if (!item) continue;
       picked++;
+      // The version the row's quality picker names (v6.1.5) - the
+      // largest by default, a smaller rendition when the user
+      // chose one. The file job downloads that exact URL, and its
+      // name's extension follows the chosen version.
+      const rowEl = b.closest('.row-item');
+      const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+      const ver = sel && item.versions ? item.versions[Number(sel.value)] : null;
+      const itemUrl = (ver && ver.url) || item.url;
+      const itemExt = igItemExt({ url: itemUrl, kind: item.kind });
       const baseName = item.profilePic
-        ? `${info.uploader || 'instagram'}_profile.${igItemExt(item)}`
-        : `${info.uploader || 'instagram'}_${info.code || info.id}_${Number(b.dataset.i) + 1}.${igItemExt(item)}`;
+        ? `${info.uploader || 'instagram'}_profile.${itemExt}`
+        : `${info.uploader || 'instagram'}_${info.code || info.id}_${Number(b.dataset.i) + 1}.${itemExt}`;
       const j = enqueue({
-        url: item.url, title: info.title || baseName, platform: 'instagram',
+        url: itemUrl, title: info.title || baseName, platform: 'instagram',
         thumb: item.thumb || info.thumb, kind: 'file', formatId: 'file',
         formatLabel: item.kind === 'video' ? (T.typeVideo || '') : (T.typeImage || ''),
         subDir: dir, fileName: baseName,
       });
+      if (j && !dupJobs.has(j)) n++;
+    }
+    if (!picked) { toast(T.nothingSelected); return; }
+    if (n) { toast(T.addedToQueue); go('queue'); }
+    else { toast(T.alreadyInQueue); go('queue'); }
+  });
+}
+
+/**
+ * Pinterest pin card (v6.1.5, round 5): every medium the pin
+ * carries as a pick-list - the video with its quality choice,
+ * and the pin's own picture - instead of silently taking the
+ * video alone. The owner reported the app "automatically
+ * downloads the first video" with no way to choose which
+ * content; the choice is the card. Video rows carry a quality
+ * select (best + the extractor's heights); the image row
+ * downloads the original-size picture through the pin
+ * resolver's direct map, exactly like an image pin.
+ */
+function mountPin(mount, info, sourceUrl) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+    <div class="pl-head card">
+      ${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}
+      <div>
+        <div class="pl-head-title bidi">${esc(info.title || 'Pinterest')}</div>
+        <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('pinterest').nameKey] || 'Pinterest')}</span>
+        <span>${(info.items || []).length} ${esc(T.items)}</span></div>
+      </div>
+    </div>
+    <div class="pl-toolbar">
+      <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
+      <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
+      <span class="grow"></span>
+      <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
+    </div>
+    <div class="list" data-role="entries"></div>`;
+  mount.appendChild(wrap);
+  const list = qs('[data-role="entries"]', wrap);
+  (info.items || []).forEach((item, i) => {
+    const row = document.createElement('label');
+    row.className = 'row-item check-line';
+    const isVideo = item.kind === 'video';
+    const kindLabel = isVideo ? T.typeVideo : T.typeImage;
+    const quals = (item.qualities || []).slice();
+    const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
+    const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
+    row.innerHTML = `
+      <input type="checkbox" checked data-i="${i}">
+      ${item.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(item.thumb)}" alt="" loading="lazy">` : ''}
+      <span class="row-main">
+        <span class="row-title bidi">${esc(item.title || info.title || 'Pinterest')}</span>
+        <span class="row-meta"><span>${esc(kindLabel || '')}</span>${item.duration ? `<span>${esc(fmtDur(item.duration))}</span>` : ''}</span>
+        ${isVideo && quals.length ? `<span class="row-meta"><label class="opt-field"><span>${esc(T.quality)}</span>
+          <select data-role="quality">
+            <option value="best">${esc(bestLabel)}</option>
+            ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc(`${q.height}p`)}</option>`).join('')}
+          </select></label></span>` : ''}
+      </span>`;
+    list.appendChild(row);
+  });
+  const boxes = () => qsAll('input[type="checkbox"]', list);
+  qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
+  qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  qs('[data-role="go"]', wrap).addEventListener('click', () => {
+    let n = 0;
+    let picked = 0;
+    for (const b of boxes()) {
+      if (!b.checked) continue;
+      const item = info.items[Number(b.dataset.i)];
+      if (!item) continue;
+      picked++;
+      let j;
+      if (item.kind === 'video') {
+        const rowEl = b.closest('.row-item');
+        const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+        const formatId = sel ? sel.value : 'best';
+        const label = sel ? sel.options[sel.selectedIndex].textContent : T.qualityBest;
+        j = enqueue({
+          url: info.url || sourceUrl, title: info.title, platform: 'pinterest',
+          thumb: item.thumb || info.thumb, kind: 'video', formatId,
+          formatLabel: label, duration: item.duration || info.duration || 0,
+          subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
+          subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
+        });
+      } else {
+        j = enqueue({
+          url: info.url || sourceUrl, title: info.title, platform: 'pinterest',
+          thumb: item.thumb || info.thumb, kind: 'image', formatId: 'pinterest-0',
+          formatLabel: T.typeImage, sourceId: info.id || '',
+          directMap: { 0: item.url },
+        });
+      }
       if (j && !dupJobs.has(j)) n++;
     }
     if (!picked) { toast(T.nothingSelected); return; }
@@ -1537,6 +1684,13 @@ function openPlatform(p) {
   paintPfHead(p);
   paintPfDirRow();
   qs('#pf-url').value = '';
+  // The platform tag names the service of the PREVIOUS page's pasted
+  // link (v6.1.5, round 5): the value was cleared here but the tag
+  // was not, so a Pinterest download's tag stayed beside the empty
+  // input box on the YouTube page. Hide it with the input.
+  const tag = qs('#pf-platform');
+  if (tag) tag.hidden = true;
+  paintPfConn();
   qs('#pf-url').focus();
 }
 qs('#pf-back').addEventListener('click', () => go('home'));
@@ -1582,11 +1736,50 @@ function renderPfAccountRows() {
  * tunnel status events, when a page opens, and after a language
  * switch. Painting hidden pages' elements too is harmless and
  * keeps them fresh. */
+/**
+ * Per-platform connection line (v6.1.5, round 5): which connection
+ * THIS platform's downloads will use. The platform's effective
+ * policy (its default under the user's connection mode) decides
+ * the first route: 'direct'/'direct-first' always start on the
+ * user's own connection; 'tunnel' is pinned to the app's helper
+ * route; 'auto' follows the live tunnel - helper route while it
+ * is up, the user's own connection while it is down. A 'tunnel'
+ * platform whose helper route is not up yet says so plainly
+ * (routeStateTunnelDown) instead of claiming a live connection.
+ * Plain language only: the badge is 'Aether' or the localized
+ * 'Direct', the sentence is one of the existing route lines.
+ */
+function pfRouteIsTunnel() {
+  if (!curPlatform) return !!net.usingTunnel;
+  const hosts = (P.getProvider(curPlatform.id) || {}).hosts || [];
+  const sample = hosts.length ? `https://www.${hosts[0]}/` : '';
+  const policy = R.effectivePolicy(cfg.connMode,
+    sample ? R.policyForUrl(sample, P.detect, (u) => SD.routeForUrl(u)) : 'auto');
+  if (policy === 'direct' || policy === 'direct-first') return false;
+  if (policy === 'tunnel') return true;
+  return !!net.usingTunnel;
+}
+function paintPfConn() {
+  const row = qs('#pf-conn-row');
+  if (!row || !curPlatform) return;
+  const via = pfRouteIsTunnel();
+  const b = qs('#pf-route-badge');
+  if (b) { b.textContent = via ? 'Aether' : (T.routeBadgeOwn || ''); b.classList.toggle('via-aether', via); }
+  const el = qs('#pf-conn-state');
+  if (el) {
+    el.textContent = via
+      ? (net.usingTunnel ? (T.routeAether || '') : (T.routeStateTunnelDown || T.routeAether || ''))
+      : (T.routeOwn || '');
+  }
+  row.hidden = false;
+}
 function renderPfConnState() {
   // Since v4.10 this paints the SITE pages' connection card -
-  // the platform pages no longer carry one - and, since v5.0,
-  // the quiet status line on Home, which is where the user
-  // actually is when a route problem matters.
+  // the platform pages carry only the one-line connection row
+  // (paintPfConn, v6.1.5) - and, since v5.0, the quiet status
+  // line on Home, which is where the user actually is when a
+  // route problem matters.
+  paintPfConn();
   const viaTunnel = !!net.usingTunnel;
   const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
   const lineText = viaTunnel ? (T.routeAether || '') : (T.routeOwn || '');
@@ -1954,6 +2147,11 @@ function openSite(name, domainOverride, displayName) {
   ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${domainOverride ? faviconImgForDomain(domainOverride) : faviconImg(name)}`;
   ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
+  // Same stale-tag rule as the platform page (v6.1.5): the site
+  // tag names the previous page's pasted link; hide it with the
+  // input so it never survives a page switch.
+  const siteTag = qs('#site-platform');
+  if (siteTag) siteTag.hidden = true;
   const domEl = qs('#site-domain');
   if (domEl) domEl.textContent = curSiteDomain;
   // Measured status line (v5.1.0): the full test's verdict for this

@@ -150,6 +150,16 @@
             <span class="platform-tag" id="pf-platform" hidden></span>
             <button class="btn btn-primary" id="pf-fetch" data-i18n="fetchBtn"></button>
           </div>
+          <!-- Per-platform connection line (v6.1.5, round 5): which
+               connection THIS platform's downloads will use - the
+               app's helper route or the user's own connection.
+               The owner asked for it per platform because the
+               Home/site line never said which route a platform
+               page was on. -->
+          <div class="pf-conn-row" id="pf-conn-row">
+            <span class="route-badge" id="pf-route-badge"></span>
+            <span class="note" id="pf-conn-state"></span>
+          </div>
           <!-- v4.10: no quality control lives on the platform page.
                Quality is chosen per content, in that content's own
                download preview - never per platform. -->

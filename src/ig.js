@@ -253,16 +253,44 @@ function bestVideo(item) {
   return best ? { url: best.url, width: best.width || 0, height: best.height || 0 } : null;
 }
 
+/**
+ * Every usable version of an item, largest first (v6.1.5, round 5):
+ * the pick-list used to offer only the largest candidate, so the
+ * user could choose WHICH slide to download but never at which
+ * size - a photo post's 1080px original or its 640px copy, a
+ * video's 1080p or 640p rendition. `url` above stays the largest
+ * (the default pick); `versions` carries the rest for the
+ * per-item quality picker. Deduped by URL, sorted by pixels.
+ */
+function versionsOf(list) {
+  const seen = new Set();
+  const out = [];
+  for (const v of (list || [])) {
+    if (!v || !v.url || seen.has(v.url)) continue;
+    seen.add(v.url);
+    out.push({ url: v.url, width: v.width || 0, height: v.height || 0 });
+  }
+  out.sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  return out;
+}
+
 function shapeItem(item) {
   if (!item) return null;
   const img = bestImage(item);
   if (item.media_type === 2) {
     const vid = bestVideo(item);
     if (!vid) return null;
-    return { kind: 'video', url: vid.url, thumb: img ? img.url : '', width: vid.width, height: vid.height };
+    return {
+      kind: 'video', url: vid.url, thumb: img ? img.url : '',
+      width: vid.width, height: vid.height,
+      versions: versionsOf(item.video_versions),
+    };
   }
   if (!img) return null;
-  return { kind: 'image', url: img.url, thumb: img.url, width: img.width, height: img.height };
+  return {
+    kind: 'image', url: img.url, thumb: img.url, width: img.width, height: img.height,
+    versions: versionsOf(item.image_versions2 && item.image_versions2.candidates),
+  };
 }
 
 /**

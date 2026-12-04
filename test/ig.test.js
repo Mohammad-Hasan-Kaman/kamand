@@ -99,7 +99,23 @@ test('parseMediaInfo: photo post -> one image item, largest candidate', () => {
   assert.deepEqual(info.items[0], {
     kind: 'image', url: 'https://cdn.example/big.jpg',
     thumb: 'https://cdn.example/big.jpg', width: 1080, height: 1080,
+    versions: [
+      { url: 'https://cdn.example/big.jpg', width: 1080, height: 1080 },
+      { url: 'https://cdn.example/small.jpg', width: 640, height: 640 },
+    ],
   });
+});
+
+test('parseMediaInfo: versions are every candidate, largest first', () => {
+  const info = IG.parseMediaInfo(CAROUSEL, 'https://www.instagram.com/p/C9car0usel/');
+  assert.deepEqual(info.items[1].versions, [
+    { url: 'https://cdn.example/s2.mp4', width: 1080, height: 1080 },
+    { url: 'https://cdn.example/s2-low.mp4', width: 640, height: 640 },
+  ]);
+  assert.equal(info.items[1].url, 'https://cdn.example/s2.mp4'); // url stays the largest
+  assert.deepEqual(info.items[0].versions, [
+    { url: 'https://cdn.example/s1.jpg', width: 1080, height: 1350 },
+  ]);
 });
 
 const CAROUSEL = {

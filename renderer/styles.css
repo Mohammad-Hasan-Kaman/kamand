@@ -381,6 +381,11 @@ textarea {
 .sites-card { width: 100%; margin-top: 12px; text-align: start; cursor: pointer; }
 .pf-title { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .pf-dir-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+/* Per-platform connection line (v6.1.5): one quiet row - the route
+ * badge and the plain-language sentence, same classes as the site
+ * card's connection display. */
+.pf-conn-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.pf-conn-row .note { margin: 0; }
 .pf-dir-row .dir-path { flex: 1 1 auto; min-width: 0; padding: 0; }
 .sites-head { display: flex; align-items: baseline; gap: 10px; }
 .sites-count { color: var(--text-faint); font-size: 12px; font-family: var(--font-mono); }
