@@ -83,6 +83,32 @@ function streamSource(url) {
   return null;
 }
 
+/**
+ * The info result when a track's title was read but YouTube has no
+ * match for it (v6.1.7, round 7, item 32 contract): the UI shows a
+ * "no match" state with the searched title and a real next step,
+ * never a dead end. The renderer keys on matchStatus === 'none'.
+ */
+function noMatchInfo(source, query, url) {
+  const q = String(query || '').trim();
+  return {
+    type: 'stream-match',
+    matchStatus: 'none',
+    streamMatch: { source: source || null, query: q },
+    title: q,
+    searchedTitle: q,
+    url: url || '',
+    uploader: '',
+    views: 0,
+    duration: 0,
+    thumb: '',
+    description: '',
+    qualities: [],
+    audio: null,
+  };
+}
+
 module.exports = {
   isSpotifyUrl, isAppleMusicUrl, isStreamMatchUrl, spotifyQuery, appleQuery, streamSource,
+  noMatchInfo,
 };

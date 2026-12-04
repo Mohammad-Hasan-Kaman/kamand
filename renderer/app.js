@@ -96,11 +96,24 @@ const cfg = {
   // cancels (queue.retryPlanFor); hard failures end at once.
   concurrencyMode: 'auto',
   concurrency: 3, rateLimitKb: 0,
+  // Download the thumbnail/cover picture file next to the media
+  // (r7c, #1/#10/#20/#31): OFF by default - a thumbnail used to be
+  // written with every video whether the user wanted it or not, so
+  // every download carried a surprise extra image. The download
+  // preview offers it per content (a checkbox when the content has
+  // a thumbnail), and Settings holds the global default. Persisted
+  // as 'downloadThumb'; the per-content choice always wins.
+  downloadThumb: false,
   // The v4.2 personalization keys (accent, density, startPage,
   // thumbSize, homeShowPlatforms, homeShowSites) were removed in
   // v4.5 at the owner's order; values already stored under them are
   // simply never read again.
 };
+
+// r7c copy (downloadThumb, thumbOptIn, scTrack, scPlaylist,
+// playlistProgress) used to live inline here in fa+en only - it
+// now lives in src/i18n.js in all 7 languages; the call sites
+// above read T.* directly.
 let RTL = true;
 const PLATFORM_COLORS = { youtube: '#e62117', pinterest: '#c8232c', instagram: '#b83a7d', tiktok: '#3aa6a0', x: '#888', play: '#00a0ff', web: '#c8871a' };
 const NAV_KEYS = { home: 'navHome', detail: 'detailTitle', platform: 'navPlatforms', site: 'supportedSites', scan: 'scanTitle', queue: 'navQueue', library: 'navLibrary', settings: 'navSettings', about: 'navAbout' };
@@ -196,6 +209,7 @@ function applyStrings() {
   renderHistory();
   paintConcurrencyHint();
   updateOverall();
+  paintSiteLoginBtn();
 }
 
 /* -------------------------------------------------------- theme ------- */
@@ -332,14 +346,18 @@ function routeArgFor(url) {
  * and never carried across downloads or platforms. A stored
  * platformQuality setting from older versions is never read. */
 function jobOptions(input) {
-  // Subtitle/thumbnail placement is not a global setting anymore
-  // (v4.4): the download preview asks per download, and only when
-  // the content actually offers subtitles; the thumbnail file is
-  // always written next to the video (Library/History visuals and
-  // players rely on it). Jobs created without a preview (queue
-  // restore, listings) use these defaults.
+  // Subtitle placement is not a global setting (v4.4): the download
+  // preview asks per download, and only when the content actually
+  // offers subtitles. The thumbnail default IS a global setting
+  // again (r7c, #1): 'downloadThumb' off means no thumbnail file
+  // unless this download's own preview asked for one - the old
+  // 'always written next to the video' rule is what surprised the
+  // user with an extra image per video. Library/History visuals do
+  // not depend on it: a video without a sidecar image gets a frame
+  // grabbed from the video itself. Jobs created without a preview
+  // (queue restore, listings) use these defaults.
   const base = {
-    subsMode: 'separate', thumbMode: 'separate',
+    subsMode: 'separate', thumbMode: cfg.downloadThumb ? 'separate' : 'disabled',
     rateLimitKb: cfg.rateLimitKb || 0,
   };
   if (!input || input.useAccount !== false) Object.assign(base, accountOpts(input && input.url) || {});
@@ -373,29 +391,56 @@ function toastEnqueued(j) {
 const PLATFORM_FOLDER_NAMES = {
   youtube: 'YouTube', instagram: 'Instagram', tiktok: 'TikTok',
   pinterest: 'Pinterest', x: 'X', play: 'Google Play',
+  soundcloud: 'SoundCloud', aparat: 'Aparat',
 };
 function jobOwnerName(input, url, platformKey) {
   if (input.ownerName) return input.ownerName;
   if (PLATFORM_FOLDER_NAMES[platformKey]) return PLATFORM_FOLDER_NAMES[platformKey];
-  const svc = SV.serviceForUrl(url);
+  // The origin/page URL names the service (r7c, #2/#25): a job whose
+  // URL is a resolved stream address lives on a CDN host, so looking
+  // the service up from it named a meaningless folder after the CDN
+  // ("playback.media-streaming.soundcloud.cloud"). The page the user
+  // pasted (input.originUrl) names the real service instead.
+  const lookupUrl = (input && input.originUrl) || url;
+  const svc = SV.serviceForUrl(lookupUrl);
   if (svc) return svc.name;
-  if (SV.isCatalogued(url)) return SV.svcHostOf(url) || '';
+  if (SV.isCatalogued(lookupUrl)) return SV.svcHostOf(lookupUrl) || '';
   return '';
 }
 
+/** A file name's stem (no extension), for a file job's own folder. */
+function fileStem(name) {
+  const n = String(name || '');
+  const dot = n.lastIndexOf('.');
+  return dot > 0 ? n.slice(0, dot) : n;
+}
 function enqueue(input) {
   const url = String(input.url || '').trim();
   if (!url) return null;
   if (urlBlocked(url)) { toast(T.blockedMsg, true); return null; }
   const formatId = input.formatId || 'best';
   const platformKey = input.platform || P.detect(url) || 'web';
+  // The SoundCloud coercion's format (r7c, #27): a track enqueued as
+  // 'video'/'best' is stored as 'audio' - the duplicate check must
+  // compare against the stored shape, or the same track queues twice.
+  const effScKind = FL.soundCloudKind(input.originUrl || url, input.infoType);
+  const effFormatId = (effScKind && (input.kind || 'video') === 'video') ? 'audio' : formatId;
   for (const j of jobs.values()) {
-    if (j.url === url && j.formatId === formatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
+    if (j.url === url && j.formatId === effFormatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
       dupJobs.add(j); // already there - the caller words the toast
       go('queue');
       return j;
     }
   }
+  // A single file's own content folder (r7c, #2): a direct file used
+  // to land bare in the platform folder (or the downloads root when
+  // the platform had none), with no folder of its own - a lone APK
+  // or PDF sat next to every other download. It now gets a folder
+  // named after the file's own title stem, unless the caller already
+  // named one (an Instagram post, a multi-part Play app).
+  const fileSubDir = (input.kind === 'file' && !input.subDir)
+    ? FL.contentFolderName(fileStem(input.title || input.fileName || 'download'), '')
+    : (input.subDir || '');
   const job = {
     id: 'j' + Date.now().toString(36) + (++jobSeq).toString(36),
     url, title: input.title || url,
@@ -418,7 +463,7 @@ function enqueue(input) {
     outDir: FL.composeJobDir(
       FL.pickDownloadDir(input.outDir, cfg.platformDirs[platformKey], downloadsDir),
       jobOwnerName(input, url, platformKey),
-      input.subDir || ''),
+      fileSubDir),
     fileName: input.fileName || '',
     // Completion evidence (v6.1.0): the source's duration for
     // media, the exact promised size for store files - the
@@ -433,6 +478,17 @@ function enqueue(input) {
     sha256: input.sha256 || '', sha1: input.sha1 || '',
     retryCount: 0, retryAt: 0, userCanceled: false,
     playlistId: input.playlistId || null,
+    // The page the user pasted, for folder naming (r7c, #2): the
+    // job URL itself can be a resolved stream address on a CDN
+    // host, which names no service at all.
+    originUrl: input.originUrl || '',
+    // SoundCloud labelling (r7c, #25): every SoundCloud item
+    // carries whether it is a track or a playlist, so the queue and
+    // the details page can say what it is instead of showing a bare
+    // pile of entries. 'kind' stays the engine's media kind
+    // ('video'/'audio'/...) and is never reused for this.
+    scKind: FL.soundCloudKind(input.originUrl || url, input.infoType),
+    playlistTitle: input.playlistTitle || '',
     status: 'queued', pct: 0, downloadedKb: 0, totalKb: 0, speedKb: 0, eta: '', error: '',
     ...jobOptions(input),
     ...(input.subsMode ? { subsMode: input.subsMode } : {}),
@@ -447,7 +503,24 @@ function enqueue(input) {
     // landed as "[aparat]".
     ...(input.directMap ? { directMap: input.directMap } : {}),
     ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+    // Round 7: the IG post page (item 3 - the engine re-downloads
+    // from it when a file lands silent) and the Play bundle parts
+    // (item 12 - base + splits + OBB as one job). enqueue() builds
+    // the job field by field, so new fields must be named here.
+    ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
+    ...(input.pkg ? { pkg: input.pkg } : {}),
+    ...(Array.isArray(input.parts) ? { parts: input.parts } : {}),
   };
+  // A SoundCloud item is audio (r7c, #27): the preview used to enqueue
+  // a track as kind 'video', so the engine merged it into an .mp4 -
+  // a fragmented file, or MP3 bytes under an .mp4 name with a broken
+  // timeline - that no player can seek. As kind 'audio' it comes
+  // down as a regular .m4a with a full index (verified: moov first,
+  // correct duration, seek works). The engine's own audio path does
+  // the conversion; the queue only has to ask for it.
+  if (job.scKind && job.kind === 'video') {
+    job.kind = 'audio'; job.formatId = 'audio'; job.formatLabel = T.audioOnly || '';
+  }
   jobs.set(job.id, job);
   renderQueueItem(job);
   reorderQueueDom();
@@ -578,13 +651,21 @@ async function pump() {
       for (const j of batch) {
         try {
           await K.download({
-            id: j.id, url: j.url, title: j.title, kind: j.kind,
+            id: j.id, url: j.url, title: j.title,
+            // SoundCloud stays audio at the choke point too (r7c, #27):
+            // a job carrying the scKind stamp but still marked 'video'
+            // (restored, or built by a path that bypassed enqueue) must
+            // not slip through to the engine as a video.
+            kind: (j.scKind && j.kind === 'video') ? 'audio' : j.kind,
             maxHeight: j.maxHeight || undefined,
             formatId: j.formatId === 'best' ? 'best' : j.formatId,
             subLang: j.subLang || undefined,
             subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
             subAutoLangs: j.subAutoLangs && j.subAutoLangs.length ? j.subAutoLangs : undefined,
-            subsMode: j.subsMode, thumbMode: j.thumbMode,
+            // A restored job predating the thumbnail setting has no
+            // thumbMode (r7c, #1): the engine's own default would write
+            // a thumbnail - the global setting decides instead.
+            subsMode: j.subsMode, thumbMode: j.thumbMode || (cfg.downloadThumb ? 'separate' : 'disabled'),
             rateLimitKb: j.rateLimitKb || 0,
             cookiesBrowser: j.cookiesBrowser || undefined,
             cookiesFile: j.cookiesFile || undefined,
@@ -625,6 +706,7 @@ function pushHistory(j) {
   history.unshift({
     title: j.title, url: j.url, platform: j.platform, thumb: j.thumb,
     status: j.status, when: Date.now(), outDir: j.fileDir || j.outDir || downloadsDir,
+    scKind: j.scKind || null,
   });
   persistHistory();
   renderHistory();
@@ -692,14 +774,14 @@ K.onYtEvent((e) => {
     return;
   }
   if (e.type === 'done') {
-    j.status = 'done'; j.pct = 100;
+    j.status = 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
     paintJob(j); pushHistory(j); toast(T.downloadDone);
     persistQueue(); pump(); updateOverall();
     return;
   }
   if (e.type === 'canceled') {
-    if (j.status !== 'paused') { j.status = 'canceled'; paintJob(j); }
+    if (j.status !== 'paused') { j.status = 'canceled'; j.eta = ''; j.speedKb = 0; paintJob(j); }
     persistQueue(); pump(); updateOverall();
     return;
   }
@@ -715,7 +797,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.routePolicy === 'direct-first' && Q.isRetryableFailure(e.message)) {
       j.routeFlipped = true;
       j.forceTunnel = true;
-      j.status = 'queued'; j.pct = 0; j.error = '';
+      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -725,7 +807,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.usedProxy && j.routePolicy !== 'tunnel' && /451|Unavailable For Legal|not available in your (country|region)|geo/i.test(String(e.message || ''))) {
       j.routeFlipped = true;
       j.forceDirect = true;
-      j.status = 'queued'; j.pct = 0; j.error = '';
+      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -741,13 +823,13 @@ K.onYtEvent((e) => {
     const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message));
     if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
       j.retryCount = plan.attempt;
-      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = '';
+      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
       j.retryAt = Date.now() + plan.delayMs;
       paintJob(j); persistQueue(); updateOverall();
       setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, plan.delayMs + 250);
       return;
     }
-    j.status = 'failed';
+    j.status = 'failed'; j.eta = ''; j.speedKb = 0;
     j.error = terminalErrorText(j, String(e.message || ''));
     paintJob(j); pushHistory(j); toast(T.downloadFailed, true);
     persistQueue(); pump(); updateOverall();
@@ -778,6 +860,22 @@ function statusText(j) {
 }
 function jobEl(j) { return qs(`[data-job-id="${j.id}"]`); }
 
+/**
+ * A thumbnail that never loads must not sit as a black box
+ * (round 7, item 38): in the dark theme the pending thumb's
+ * placeholder is near-black, and an X thumbnail that hangs
+ * (pbs.twimg.com unreachable while the route is down) fires
+ * neither load nor error, so the row kept a black rectangle
+ * where the picture should be. If the image is still pending
+ * after 15 s, drop it - the row keeps its text, like a failed
+ * thumb. Local thumbnails load in milliseconds; 15 s is ample.
+ */
+function armThumbTimeout(img) {
+  if (!img) return;
+  setTimeout(() => {
+    if (img.isConnected && img.classList.contains('thumb-pending')) img.remove();
+  }, 15000);
+}
 function renderQueueItem(j) {
   const list = qs('#queue-list');
   const el = document.createElement('div');
@@ -790,6 +888,7 @@ function renderQueueItem(j) {
       <div class="row-meta">
         <span class="status" data-f="status"></span>
         <span class="kind-badge">${esc(T[P.getProvider(j.platform).nameKey] || j.platform)}</span>
+        ${j.scKind ? `<span>${esc(j.scKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
         <span class="mono" data-f="pct"></span>
         <span data-f="sizes"></span>
         <span data-f="speed"></span>
@@ -800,6 +899,7 @@ function renderQueueItem(j) {
     </div>
     <div class="row-actions" data-f="actions"></div>`;
   list.appendChild(el);
+  armThumbTimeout(qs('img.row-thumb', el));
   paintJob(j);
 }
 
@@ -851,11 +951,17 @@ function paintJob(j) {
 function paintJobProgress(j) {
   const el = jobEl(j);
   if (!el) return;
+  // Round 7, item 19: speed and remaining time belong to a RUNNING
+  // job only. A finished job used to keep showing its last
+  // "time left: 00:07" because nothing ever cleared j.eta - the
+  // painter now hides both unless the job is downloading/merging,
+  // and the terminal branches below clear the stored values too.
+  const running = j.status === 'downloading' || j.status === 'merging';
   qs('[data-f="fill"]', el).style.width = (j.pct || 0) + '%';
-  qs('[data-f="pct"]', el).textContent = j.status === 'downloading' || j.status === 'merging' ? Math.floor(j.pct || 0) + '%' : '';
+  qs('[data-f="pct"]', el).textContent = running ? Math.floor(j.pct || 0) + '%' : '';
   qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : '';
-  qs('[data-f="speed"]', el).textContent = j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
-  qs('[data-f="eta"]', el).textContent = j.eta ? `${T.eta}: ${j.eta}` : '';
+  qs('[data-f="speed"]', el).textContent = running && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
+  qs('[data-f="eta"]', el).textContent = running && j.eta ? `${T.eta}: ${j.eta}` : '';
 }
 
 /**
@@ -885,7 +991,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0;
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0;
   j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
   paintJob(j); persistQueue(); pump();
 }
@@ -903,6 +1009,49 @@ function removeJob(j) {
   updateQueueChrome(); persistQueue(); updateOverall();
 }
 
+/* Playlist group headers (r7c, #26): the queue shows each playlist
+ * once, above its first item, with its live progress ("2 of 5
+ * downloaded") - a playlist's items are separate jobs, so without
+ * the header they read as unrelated downloads. Headers are
+ * re-seated after every reorder, next to their group's first job.
+ */
+const plHeads = new Map(); // playlistId -> header element
+function playlistHeadEl(pid, title) {
+  let el = plHeads.get(pid);
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'row-item pl-group-head';
+    plHeads.set(pid, el);
+  }
+  el.innerHTML = `<div class="row-main"><div class="row-title bidi">${esc(title || '')}</div><div class="row-meta" data-f="plprog"></div></div>`;
+  return el;
+}
+function paintPlaylistHeads() {
+  const list = qs('#queue-list');
+  if (!list) return;
+  const byPl = new Map();
+  for (const j of jobs.values()) {
+    if (!j.playlistId) continue;
+    if (!byPl.has(j.playlistId)) byPl.set(j.playlistId, []);
+    byPl.get(j.playlistId).push(j);
+  }
+  for (const [pid, items] of byPl) {
+    const title = (items[0] && items[0].playlistTitle) || '';
+    const head = playlistHeadEl(pid, title);
+    const p = Q.playlistProgress(jobs.values(), pid);
+    const meta = qs('[data-f="plprog"]', head);
+    if (meta) meta.textContent = (T.playlistProgress || '').replace('{done}', p.done).replace('{total}', p.total) + (p.pct ? ` · ${p.pct}%` : '');
+    const firstEl = jobEl(items[0]);
+    if (firstEl && head.nextSibling !== firstEl) list.insertBefore(head, firstEl);
+  }
+  // Drop headers whose playlist left the queue entirely.
+  for (const [pid, el] of [...plHeads]) {
+    if (!byPl.has(pid)) {
+      if (el.parentNode) el.parentNode.removeChild(el);
+      plHeads.delete(pid);
+    }
+  }
+}
 function renderQueue() {
   const list = qs('#queue-list');
   list.innerHTML = '';
@@ -921,6 +1070,7 @@ function updateQueueChrome() {
   updateOverall();
 }
 function updateOverall() {
+  paintPlaylistHeads();
   const act = [...jobs.values()].filter((j) => ['downloading', 'merging', 'queued', 'done'].includes(j.status));
   const wrap = qs('#queue-overall');
   if (!act.length) { wrap.hidden = true; return; }
@@ -965,6 +1115,7 @@ function historyRow(h) {
       <div class="row-meta">
         <span class="status ${h.status === 'done' ? 'done' : 'failed'}">${h.status === 'done' ? (T.statusDone || '') : (T.statusFailed || '')}</span>
         <span class="kind-badge">${esc(T[P.getProvider(h.platform || 'web').nameKey] || '')}</span>
+        ${h.scKind ? `<span>${esc(h.scKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
         <span>${esc(new Date(h.when).toLocaleString(LANG === 'fa' ? 'fa-IR' : LANG))}</span>
       </div>
     </div>
@@ -997,6 +1148,7 @@ function historyRow(h) {
       img.src = u;
     }).catch(() => { /* keep the remote thumb */ });
   }
+  armThumbTimeout(qs('img.row-thumb', el));
   return el;
 }
 function renderHistory() {
@@ -1024,6 +1176,23 @@ qs('#history-clear').addEventListener('click', () => {
 function mountPreview(mount, info, sourceUrl) {
   mount.innerHTML = '';
   if (!info) return; // the caller surfaces the failure; never deref null
+  // Round 7, item 32: a stream-match with no YouTube hit is a real
+  // state with a next step, not a dead end - the card names the
+  // searched track and says what to do, and offers no download
+  // button for a match that does not exist.
+  if (info.matchStatus === 'none') {
+    mount.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'preview card';
+    wrap.innerHTML = `
+    <div class="preview-main">
+      <h3 class="preview-title bidi">${esc(info.searchedTitle || info.title || '')}</h3>
+      <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider(P.detect(sourceUrl) || 'web').nameKey] || '')}</span></div>
+      <p class="page-sub">${esc(T.streamMatchNone || '')}</p>
+    </div>`;
+    mount.appendChild(wrap);
+    return;
+  }
   if (info.type === 'playlist') { mountPlaylist(mount, info, sourceUrl); return; }
   if (info.type === 'image') { mountImage(mount, info, sourceUrl); return; }
   if (info.type === 'play') { mountPlay(mount, info, sourceUrl); return; }
@@ -1053,26 +1222,39 @@ function mountPreview(mount, info, sourceUrl) {
       .join('');
     return `<optgroup label="${esc(label)}">${opts}</optgroup>`;
   };
+  // One subtitle choice (round 7, item 9): the language IS the
+  // choice - picking one downloads it as a separate file, picking
+  // none turns subtitles off. The old second select ("subtitle
+  // mode": separate/disabled) said the same thing twice, and the
+  // owner asked what the difference was. A language offered
+  // manually is not offered again as auto.
+  const manualLangs = new Set((info.subtitles || []).map((s) => s.lang));
   const subOpts = '<option value="">' + esc(T.subtitleNone) + '</option>'
     + subGroup(info.subtitles, T.subtitles)
-    + subGroup(info.autoSubtitles, T.subAuto);
+    + subGroup((info.autoSubtitles || []).filter((s) => !manualLangs.has(s.lang)), T.subAuto);
   // A quality choice exists only when the extractor offers real
   // heights (v4.9, owner's call): audio-only tracks and fixed
   // streams have nothing to pick, and a lone "best quality" under
   // a Quality heading is meaningless there. The download still
   // defaults to best when the picker is not shown.
+  // SoundCloud labelling (round 7, items 25/29): a track or a
+  // playlist says so on the card, not just in the queue.
+  const scKind = FL.soundCloudKind(sourceUrl || '', info.type);
+  const scLabel = scKind === 'playlist' ? (T.scPlaylist || '') : (scKind === 'track' ? (T.scTrack || '') : '');
   const quals = (info.qualities || []).slice();
   const hasQualityChoice = quals.some((q) => (q.height || 0) > 0);
   wrap.innerHTML = `
-    <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
+    <div class="preview-media">${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
       <h3 class="preview-title bidi">${esc(info.title)}</h3>
       <div class="preview-meta">
         <span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
+        ${scLabel ? `<span>${esc(scLabel)}</span>` : ''}
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
-        ${info.duration ? `<span>${esc(T.duration)}: ${fmtDur(info.duration)}</span>` : ''}
+        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
         ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
       </div>
+      ${info.audio ? `<div class="preview-meta"><span>${esc(T.audioOnly)}: ${esc(info.audio.ext || '')}${info.audio.size ? ' \u00b7 ' + esc(fmtBytes(info.audio.size / 1024)) : ''}</span></div>` : ''}
       ${platform === 'web' ? `<div class="status-line warn-line">${esc(T.genericWarn)}</div>` : ''}
       ${info.streamMatch ? `<div class="status-line warn-line">${esc(T.streamMatchNote)}</div>` : ''}
       ${hasQualityChoice ? `<div class="opt-label">${esc(T.quality)}</div>
@@ -1082,18 +1264,14 @@ function mountPreview(mount, info, sourceUrl) {
       <div class="opt-row" data-role="optrow" hidden>
         ${(info.subtitles && info.subtitles.length) || (info.autoSubtitles && info.autoSubtitles.length) ? `
         <label class="opt-field"><span>${esc(T.subtitles)}</span>
-          <select data-role="sublang">${subOpts}</select></label>
-        <label class="opt-field"><span>${esc(T.subsMode)}</span>
-          <select data-role="subsmode">
-            <option value="separate">${esc(T.modeSeparate)}</option>
-            <option value="disabled">${esc(T.modeDisabled)}</option>
-          </select></label>` : ''}
+          <select data-role="sublang">${subOpts}</select></label>` : ''}
         ${accountOpts(sourceUrl) ? `<label class="opt-field"><span>${esc(T.sessUse)}</span>
           <select data-role="sessuse">
             <option value="on">${esc(T.sessInherit)}</option>
             <option value="off">${esc(T.sessOff)}</option>
           </select></label>` : ''}
       </div>` : ''}
+      ${info.thumb ? `<label class="check-line"><input type="checkbox" data-role="thumb" ${cfg.downloadThumb ? 'checked' : ''}> <span>${esc(T.thumbOptIn || '')}</span></label>` : ''}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
@@ -1101,6 +1279,7 @@ function mountPreview(mount, info, sourceUrl) {
       </div>
     </div>`;
   mount.appendChild(wrap);
+  armThumbTimeout(qs('.preview-media img', wrap));
 
   // Secondary options (subtitles, session use) start collapsed
   // behind one toggle (v4.8 declutter); the selects keep their
@@ -1140,13 +1319,15 @@ function mountPreview(mount, info, sourceUrl) {
   };
   if (qList) {
     mkQ('best', bestLabel, 0, false, 0);
-    for (const q of quals) mkQ(q.formatId, q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : ''), q.size, q.sizeEstimated, q.height);
+    // A combined format with no height (TikTok's 'download'
+    // fallback) is the best available, not "0p".
+    for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height);
     qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
   }
 
   const subSel = qs('[data-role="sublang"]', wrap);
-  const subsModeSel = qs('[data-role="subsmode"]', wrap);
   const sessSel = qs('[data-role="sessuse"]', wrap);
+  const thumbBox = qs('[data-role="thumb"]', wrap);
   const base = () => ({
     url: info.url || sourceUrl, title: info.title, platform,
     // The source's duration rides the job (v6.1.0): the
@@ -1159,8 +1340,16 @@ function mountPreview(mount, info, sourceUrl) {
     ...(info.directMap ? { directMap: info.directMap } : {}),
     subLangs: (info.subtitles || []).map((s) => s.lang),
     subAutoLangs: (info.autoSubtitles || []).map((s) => s.lang),
-    subsMode: subsModeSel ? subsModeSel.value : 'separate',
-    thumbMode: 'separate',
+    // The mode follows the one subtitle choice: a language means
+    // a separate subtitle file, none means subtitles off.
+    subsMode: subSel && subSel.value ? 'separate' : 'disabled',
+    // The thumbnail is this download's own choice (r7c, #1): the
+    // checkbox above, starting from the global setting - the old
+    // code hardcoded 'separate', so every video carried a surprise
+    // extra image. Without a thumbnail on the content there is no
+    // box and the global setting decides.
+    thumbMode: thumbBox ? (thumbBox.checked ? 'separate' : 'disabled') : (cfg.downloadThumb ? 'separate' : 'disabled'),
+    originUrl: sourceUrl,
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
   });
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
@@ -1223,7 +1412,7 @@ function mountImage(mount, info, sourceUrl) {
   wrap.className = 'preview card';
   const dims = info.image && info.image.width ? `${info.image.width}×${info.image.height}` : '';
   wrap.innerHTML = `
-    <div class="preview-media">${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}</div>
+    <div class="preview-media">${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
       <h3 class="preview-title bidi">${esc(info.title)}</h3>
       <div class="preview-meta">
@@ -1237,6 +1426,7 @@ function mountImage(mount, info, sourceUrl) {
       </div>
     </div>`;
   mount.appendChild(wrap);
+  armThumbTimeout(qs('.preview-media img', wrap));
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
     toastEnqueued(enqueue({
       url: info.url || sourceUrl, title: info.title, platform, thumb: info.thumb,
@@ -1250,15 +1440,17 @@ function mountImage(mount, info, sourceUrl) {
 
 function mountPlaylist(mount, info, sourceUrl) {
   const platform = P.detect(sourceUrl) || 'web';
+  const plScKind = FL.soundCloudKind(sourceUrl || '');
   const pid = 'pl' + Date.now().toString(36);
   const wrap = document.createElement('div');
   const firstThumb = (info.entries && info.entries[0] && info.entries[0].thumb) || '';
   wrap.innerHTML = `
     <div class="pl-head card">
-      ${firstThumb ? `<img src="${esc(firstThumb)}" alt="">` : ''}
+      ${firstThumb ? `<img class="thumb-img thumb-pending" src="${esc(firstThumb)}" alt="">` : ''}
       <div>
         <div class="pl-head-title bidi">${esc(info.title || T.playlistBadge)}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
+        ${plScKind ? `<span>${esc(plScKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
         <span>${(info.entries || []).length} ${esc(T.items)}</span></div>
       </div>
     </div>
@@ -1272,31 +1464,50 @@ function mountPlaylist(mount, info, sourceUrl) {
         <option value="480">480p</option>
         <option value="360">360p</option>
       </select>
+      <label class="check-line"><input type="checkbox" data-role="thumb" ${cfg.downloadThumb ? 'checked' : ''}> <span>${esc(T.thumbOptIn || '')}</span></label>
       <span class="grow"></span>
       <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
+  armThumbTimeout(qs('.pl-head img', wrap));
   // The playlist quality is chosen here, for this playlist only
   // (v4.10) - it starts from best and is not remembered.
   const list = qs('[data-role="entries"]', wrap);
   for (const e of info.entries || []) {
     const row = document.createElement('label');
     row.className = 'row-item check-line';
+    // A flat-playlist entry can arrive with no title and no duration
+    // at all (r7c, #25/#26 - a SoundCloud set's entries are bare
+    // URLs): the row still has to say what the item is, so the title
+    // falls back to the URL's own slug and the kind badge says
+    // track/playlist instead of leaving a blank row in a pile.
+    const eTitle = e.title || FL.titleFromSlug(e.url) || '';
+    const eKind = FL.soundCloudKind(sourceUrl, 'track');
+    const eKindLabel = eKind === 'playlist' ? T.scPlaylist || '' : (eKind === 'track' ? T.scTrack || '' : '');
     row.innerHTML = `
-      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(e.title)}" data-thumb="${esc(e.thumb || '')}">
+      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(eTitle)}" data-thumb="${esc(e.thumb || '')}" data-duration="${e.duration || 0}">
       ${e.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
-        <span class="row-title bidi">${esc(e.title)}</span>
-        <span class="row-meta">${e.uploader ? `<span>${esc(e.uploader)}</span>` : ''}${e.duration ? `<span>${fmtDur(e.duration)}</span>` : ''}</span>
+        <span class="row-title bidi">${esc(eTitle)}</span>
+        <span class="row-meta">${eKindLabel ? `<span>${esc(eKindLabel)}</span>` : ''}${e.uploader ? `<span>${esc(e.uploader)}</span>` : ''}${e.duration ? `<span>${fmtDur(e.duration)}</span>` : ''}</span>
       </span>`;
     list.appendChild(row);
+    armThumbTimeout(qs('img.row-thumb', row));
   }
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
+    // The playlist's own folder (r7c, #26): every picked item lands
+    // in its own content folder under the playlist's folder, under
+    // the platform folder - items used to scatter straight under
+    // the platform folder with no trace of the playlist they came
+    // from. The thumbnail choice is the playlist's own (r7c, #1).
+    const plDir = FL.playlistFolderName(info.title, info.id || '');
+    const thumbBox = qs('[data-role="thumb"]', wrap);
+    const plThumb = thumbBox ? (thumbBox.checked ? 'separate' : 'disabled') : (cfg.downloadThumb ? 'separate' : 'disabled');
     let n = 0;
     let picked = 0;
     for (const b of boxes()) {
@@ -1305,6 +1516,9 @@ function mountPlaylist(mount, info, sourceUrl) {
       const j = enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
         platform, kind: 'video', formatId: 'best', playlistId: pid,
+        playlistTitle: info.title || '', originUrl: sourceUrl, infoType: 'track',
+        duration: parseFloat(b.dataset.duration) || 0,
+        subDir: plDir, thumbMode: plThumb,
         maxHeight: mh, formatLabel: mh ? `${mh}p` : T.qualityBest,
       });
       if (j && !dupJobs.has(j)) n++;
@@ -1356,26 +1570,26 @@ function mountPlay(mount, info, sourceUrl) {
     const folder = multi
       ? (FL.sanitizeFileName(`${info.title || info.pkg} [${info.pkg}]`) || info.pkg)
       : '';
-    let n = 0;
-    for (const f of files) {
-      const j = enqueue({
-        url: f.url, title: info.title || info.pkg, platform: 'play',
-        kind: 'file', formatId: 'file',
-        formatLabel: f.kind === 'obb' ? 'OBB' : 'APK',
-        fileName: f.name, thumb: info.icon || '',
-        ...(folder ? { subDir: folder } : {}),
-        headers: f.headers || null,
-        sha256: f.sha256 || '', sha1: f.sha1 || '',
-        // Play declares each file's exact size (v6.1.0): the
-        // engine's landing check holds the file to it, so a
-        // short part can no longer complete an app package.
-        expectedSize: f.size || 0,
-      });
-      if (j && !dupJobs.has(j)) n++;
-    }
     // No files behind the button is an answer too (v5.0.4).
     if (!files.length) { toast(T.nothingSelected); return; }
-    if (n) { toast(T.addedToQueue); go('queue'); }
+    // Round 7, item 12: one app, one queue row. The base APK, its
+    // splits and any OBB ride one 'play-bundle' job that downloads
+    // them in order into one folder (src/yt.js downloadPlayBundle);
+    // the old per-file loop started them all at once. Each part
+    // keeps its size promise (v6.1.0) - the engine's landing check
+    // still holds every part to it.
+    const j = enqueue({
+      url: sourceUrl, title: info.title || info.pkg, platform: 'play',
+      kind: 'play-bundle', formatId: 'bundle', formatLabel: T.playBundle || '',
+      thumb: info.icon || '',
+      ...(folder ? { subDir: folder } : {}),
+      pkg: info.pkg,
+      parts: files.map((f) => ({
+        url: f.url, name: f.name, size: f.size || 0,
+        headers: f.headers || null, sha256: f.sha256 || '', sha1: f.sha1 || '',
+      })),
+    });
+    if (j && !dupJobs.has(j)) { toast(T.addedToQueue); go('queue'); }
     else { toast(T.alreadyInQueue); go('queue'); }
   });
 }
@@ -1397,10 +1611,11 @@ function mountIg(mount, info, sourceUrl) {
   const wrap = document.createElement('div');
   wrap.innerHTML = `
     <div class="pl-head card">
-      ${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}
+      ${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}
       <div>
         <div class="pl-head-title bidi">${esc(info.title || info.uploader || 'Instagram')}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
+        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
       </div>
     </div>
@@ -1412,6 +1627,7 @@ function mountIg(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
+  armThumbTimeout(qs('.pl-head img', wrap));
   const list = qs('[data-role="entries"]', wrap);
   (info.items || []).forEach((item, i) => {
     const row = document.createElement('label');
@@ -1436,6 +1652,7 @@ function mountIg(mount, info, sourceUrl) {
           </select></label></span>` : ''}
       </span>`;
     list.appendChild(row);
+    armThumbTimeout(qs('img.row-thumb', row));
   });
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
@@ -1467,6 +1684,10 @@ function mountIg(mount, info, sourceUrl) {
         thumb: item.thumb || info.thumb, kind: 'file', formatId: 'file',
         formatLabel: item.kind === 'video' ? (T.typeVideo || '') : (T.typeImage || ''),
         subDir: dir, fileName: baseName,
+        // Round 7, item 3: the post page, so the engine can
+        // re-download the video with audio when the chosen file
+        // turns out silent (src/yt.js _repairSilentFile).
+        sourceUrl: sourceUrl || info.url || '',
       });
       if (j && !dupJobs.has(j)) n++;
     }
@@ -1492,11 +1713,15 @@ function mountPin(mount, info, sourceUrl) {
   const wrap = document.createElement('div');
   wrap.innerHTML = `
     <div class="pl-head card">
-      ${info.thumb ? `<img src="${esc(info.thumb)}" alt="">` : ''}
+      ${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}
       <div>
         <div class="pl-head-title bidi">${esc(info.title || 'Pinterest')}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('pinterest').nameKey] || 'Pinterest')}</span>
+        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
+        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
+        ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
+        ${info.description ? `<p class="page-sub bidi">${esc(info.description.slice(0, 280))}</p>` : ''}
       </div>
     </div>
     <div class="pl-toolbar">
@@ -1507,6 +1732,7 @@ function mountPin(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
+  armThumbTimeout(qs('.pl-head img', wrap));
   const list = qs('[data-role="entries"]', wrap);
   (info.items || []).forEach((item, i) => {
     const row = document.createElement('label');
@@ -1525,10 +1751,11 @@ function mountPin(mount, info, sourceUrl) {
         ${isVideo && quals.length ? `<span class="row-meta"><label class="opt-field"><span>${esc(T.quality)}</span>
           <select data-role="quality">
             <option value="best">${esc(bestLabel)}</option>
-            ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc(`${q.height}p`)}</option>`).join('')}
+            ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc((q.height || 0) > 0 ? q.height + 'p' : (T.qualityBest || '')) + (q.size ? ' \u00b7 ' + esc(fmtBytes(q.size / 1024)) : '')}</option>`).join('')}
           </select></label></span>` : ''}
       </span>`;
     list.appendChild(row);
+    armThumbTimeout(qs('img.row-thumb', row));
   });
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
@@ -1600,6 +1827,7 @@ function mountGithub(mount, info, sourceUrl) {
       </span>
       <button class="btn btn-small btn-primary" data-role="dl">${esc(T.download)}</button>`;
     list.appendChild(row);
+    armThumbTimeout(qs('img.row-thumb', row));
     qs('[data-role="dl"]', row).addEventListener('click', () => {
       toastEnqueued(enqueue({
         url: asset.url, title: asset.name, platform: 'web',
@@ -2118,6 +2346,8 @@ document.addEventListener('error', (e) => {
 let curSite = null;
 let curSiteDomain = '';
 let curSiteDisplay = '';
+let curSiteMajor = ''; // platform id when this site page is one of the
+// five login-capable platforms (item 22); '' on every other site.
 /** A service's name in the current UI language (v4.9): provider
  * services always had a nameKey; the shared-page services got
  * theirs in v4.9 - the Home grid used to mix Persian provider
@@ -2144,8 +2374,12 @@ function openSite(name, domainOverride, displayName) {
   qs('#site-name').textContent = displayName || name;
   const ico = qs('#site-ico');
   ico.classList.remove('fav-shown');
+  // Round 7, item 35: the icon sits on a plain white chip like the
+  // home page - the hashed hsl background landed pink/violet for
+  // most services (YouTube 291, GitHub 283, Telegram 265...).
+  ico.classList.add('logo-chip');
+  ico.style.background = '';
   ico.innerHTML = `<span class="site-letters">${esc(siteLetters(name))}</span>${domainOverride ? faviconImgForDomain(domainOverride) : faviconImg(name)}`;
-  ico.style.background = `hsl(${siteHue(name)} 42% 30%)`;
   qs('#site-url').value = '';
   // Same stale-tag rule as the platform page (v6.1.5): the site
   // tag names the previous page's pasted link; hide it with the
@@ -2173,6 +2407,11 @@ function openSite(name, domainOverride, displayName) {
   // The five main platforms also have a rich dedicated section (search,
   // listings, capability chips) - link it from their site page.
   const majorOf = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x' }[name];
+  // Round 7, item 22: the button below the connection card is the
+  // account login on the five login-capable platforms, and nothing
+  // at all on any other site (see paintSiteLoginBtn).
+  curSiteMajor = majorOf || '';
+  paintSiteLoginBtn();
   if (majorOf) {
     const b = document.createElement('button');
     b.className = 'btn';
@@ -2202,9 +2441,36 @@ function openSite(name, domainOverride, displayName) {
   qs('#site-url').focus();
 }
 qs('#site-back').addEventListener('click', () => go('home'));
-qs('#site-open-btn').addEventListener('click', () => {
-  if (!curSite) return;
-  K.openExternal(`https://${curSiteDomain || siteDomain(curSite)}/`).catch(() => {});
+/**
+ * The site page's action button (round 7, item 22): on a
+ * login-capable platform it signs in through the existing in-app
+ * login flow (Instagram's own window, the other platforms' web
+ * login) - downloading with an account is the advantage there.
+ * On every other site there is no account advantage, so the
+ * button is hidden: the old "open site" just opened the site in
+ * a browser and the owner called it useless. The label comes
+ * from data-i18n="siteLoginBtn" (applyStrings), and a signed-in
+ * state shows siteLoggedIn and disables the button.
+ */
+async function paintSiteLoginBtn() {
+  const btn = qs('#site-open-btn');
+  if (!btn) return;
+  if (!curSiteMajor) { btn.hidden = true; return; }
+  btn.hidden = false;
+  btn.disabled = false;
+  let loggedIn = false;
+  try {
+    if (curSiteMajor === 'instagram' && K.igSessionGet) loggedIn = !!((await K.igSessionGet()) || {}).loggedIn;
+    else if (K.wlSessionGet) loggedIn = !!((await K.wlSessionGet(curSiteMajor)) || {}).loggedIn;
+  } catch (_) { /* unknown: offer the login */ }
+  btn.textContent = loggedIn ? (T.siteLoggedIn || '') : (T.siteLoginBtn || '');
+  btn.disabled = loggedIn;
+}
+qs('#site-open-btn').addEventListener('click', async () => {
+  if (!curSiteMajor) return;
+  if (curSiteMajor === 'instagram') { if (K.igLogin) await K.igLogin().catch(() => {}); }
+  else if (K.wlLogin) await K.wlLogin(curSiteMajor).catch(() => {});
+  paintSiteLoginBtn();
 });
 qs('#site-fetch').addEventListener('click', () => startFetch(qs('#site-url').value, 'detail', 'site'));
 qs('#site-url').addEventListener('kt-fetch', () => startFetch(qs('#site-url').value, 'detail', 'site'));
@@ -2411,8 +2677,15 @@ function friendlyError(raw, url) {
   if (/play-not-supported/.test(m)) return T.playNotSupported || m;
   if (/play-service-down/.test(m)) return T.playServiceDown || m;
   if (/github-not-found/.test(m)) return T.ghNotFound || m;
+  if (/no-media-found/.test(m)) return T.noMediaFound || m;
+  if (/github-rate-limited/.test(m)) return T.githubRateLimited || m;
+  if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
+  // Reddit needs a signed-in account and the app has no Reddit
+  // login path to offer (round 7, item 34): say so plainly
+  // instead of the generic "sign in" hint.
+  if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies/i.test(m)) return T.redditLoginNeeded || m;
   if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
   // A raw internal error (a TypeError from our own code, say) is
   // never the user's answer: collapse it to the plain message
@@ -2843,6 +3116,7 @@ function mountScanResults(mount, r, pageUrl) {
         <span class="row-meta"><span class="kind-badge">${esc(kindLabel(it.kind))}</span><span class="mono">${esc(it.ext || '')}</span></span>
       </span>`;
     list.appendChild(row);
+    armThumbTimeout(qs('img.row-thumb', row));
   });
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
@@ -3037,6 +3311,39 @@ qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
 }));
 
 /* ------------------------------------------------------ settings ------ */
+/* The global thumbnail default (r7c, #1): a row injected into the
+ * General settings card - the card's own markup lives in
+ * index.html, which this round does not touch, so the row is built
+ * here and seated after the simultaneous-downloads row. A real
+ * switch (the .switch style), labelled in the current language.
+ * The per-content checkbox in every download preview starts from
+ * this setting and always wins over it. */
+let thumbSettingPaint = null;
+function mountThumbSettingRow() {
+  const conc = qs('#s-conc');
+  const concRow = conc ? conc.closest('.set-row') : null;
+  if (!concRow || qs('#s-thumb')) return;
+  const row = document.createElement('div');
+  row.className = 'set-row';
+  row.innerHTML = `
+    <div class="set-text"><label for="s-thumb" data-r7c="thumbLabel"></label><p class="note" data-r7c="thumbHint"></p></div>
+    <div class="set-control"><input type="checkbox" class="switch" id="s-thumb"></div>`;
+  concRow.after(row);
+  const box = qs('#s-thumb', row);
+  const paint = () => {
+    const l = qs('[data-r7c="thumbLabel"]', row);
+    const h = qs('[data-r7c="thumbHint"]', row);
+    if (l) l.textContent = T.downloadThumb || '';
+    if (h) h.textContent = T.downloadThumbHint || '';
+    if (box) box.checked = !!cfg.downloadThumb;
+  };
+  paint();
+  thumbSettingPaint = paint;
+  box.addEventListener('change', async () => {
+    cfg.downloadThumb = !!box.checked;
+    await K.settingSet('downloadThumb', cfg.downloadThumb);
+  });
+}
 async function loadSettingsIntoForm() {
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
@@ -3132,7 +3439,7 @@ qs('#lang-select').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); renderConnCards(); }
 });
-K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); });
+K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); if (thumbSettingPaint) thumbSettingPaint(); });
 
 
 /* ---------------------------------------------------------- versions -- */
@@ -3172,14 +3479,22 @@ async function loadVersions() {
   if (savedConc === 'auto' || /^[1-6]$/.test(String(savedConc || ''))) cfg.concurrencyMode = String(savedConc);
   const concSel = qs('#s-conc'); if (concSel) concSel.value = cfg.concurrencyMode;
   applyConcurrencyMode();
+  // The global thumbnail default (r7c, #1): off unless the user
+  // turned it on - a stored 'downloadThumb' from an older build
+  // never existed, so nothing here can surprise.
+  const savedThumb = await K.settingGet('downloadThumb').catch(() => null);
+  if (savedThumb === true || savedThumb === false) cfg.downloadThumb = savedThumb;
+  mountThumbSettingRow();
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
   if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
   scanLoginCreds = await refreshScanCredHosts();
-  // v4.4: stored platformRoutes and the global subsMode / thumbMode /
+  // v4.4: stored platformRoutes and the global subsMode /
   // defaultSubLang settings are no longer read. Routing is the app's
-  // own decision (src/routes.js defaults) and subtitle/thumbnail
-  // choices live in the download preview only. Stored values are
-  // left in place, unused.
+  // own decision (src/routes.js defaults) and subtitle choices live
+  // in the download preview only. The thumbnail DOES have a global
+  // default again (r7c, #1: 'downloadThumb', off unless turned on) -
+  // it is only the starting point for the per-content checkbox.
+  // Stored values are left in place, unused.
   // v4.1 migration: the global account triple (accountMode /
   // accountBrowser / cookiesFile) and the v3.0 cookiesBrowser key are
   // no longer read - account access is per platform only, and a

@@ -78,6 +78,51 @@ function parseRelease(json, pageUrl, parsed) {
   };
 }
 
-const githubApi = { parseReleaseUrl, isReleaseUrl, apiUrlFor, parseRelease };
+/**
+ * curl argv for one API call (v6.1.7, round 7): -i so the status
+ * survives in the output, no redirect following (the API does not
+ * redirect), 30 s cap. The proxy is one route's --proxy value
+ * ('' = direct). The caller spawns curl per route and takes the
+ * first 200.
+ */
+function curlArgsFor(apiUrl, proxy) {
+  const args = ['-sS', '-i', '--max-time', '30'];
+  if (proxy) args.push('--proxy', String(proxy));
+  args.push('-H', 'Accept: application/vnd.github+json',
+    '-H', 'User-Agent: Kemand');
+  args.push(String(apiUrl));
+  return args;
+}
+
+/**
+ * Parse a `curl -i` stdout into { status, body, json } (v6.1.7,
+ * round 7). Interim 1xx blocks and an HTTP proxy's CONNECT block
+ * ("HTTP/1.1 200 Connection established") precede the real answer
+ * and are skipped; the last header block is the response. Empty
+ * or unparseable output (a curl-level failure) yields status 0.
+ */
+function parseCurlOutput(raw) {
+  const out = { status: 0, body: '', json: null };
+  let rest = String(raw || '');
+  while (rest.startsWith('HTTP/')) {
+    const end = /\r\n\r\n|\n\n/.exec(rest);
+    if (!end) break;
+    const head = rest.slice(0, end.index);
+    const m = /^HTTP\/\S+\s+(\d{3})/.exec(head);
+    if (m) out.status = Number(m[1]);
+    rest = rest.slice(end.index + end[0].length);
+    // A body that itself starts with HTTP/ is still the body: only
+    // continue while what follows is a header block (a status line
+    // followed by a blank line within a short window).
+    if (!/^HTTP\/\S+\s+\d{3}[^\r\n]*\r?\n/.test(rest)) break;
+  }
+  out.body = rest;
+  if (out.status === 200 && out.body) {
+    try { out.json = JSON.parse(out.body); } catch (_) { out.json = null; }
+  }
+  return out;
+}
+
+const githubApi = { parseReleaseUrl, isReleaseUrl, apiUrlFor, parseRelease, curlArgsFor, parseCurlOutput };
 if (typeof module !== 'undefined' && module.exports) module.exports = githubApi;
 if (typeof window !== 'undefined') window.KamanGithub = githubApi;

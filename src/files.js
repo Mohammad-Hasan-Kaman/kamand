@@ -160,6 +160,99 @@ function composeJobDir(base, ownerName, subDir) {
   return dir;
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir };
+/**
+ * The folder one content's files live in (r7c, #2): "<title> [<id>]",
+ * the title the user reads (not an ID hash), made Windows-legal.
+ * The title part is capped so the whole folder stays short enough
+ * for the nesting under it (platform folder + file name) to fit
+ * Windows' 260-character path limit: 120 characters total.
+ * An empty title falls back to the bare "[<id>]" so the folder is
+ * never anonymous; with neither, 'download'.
+ */
+function contentFolderName(title, id) {
+  const t = sanitizeFileName(String(title || '').trim());
+  const tag = sanitizeFileName(String(id || '').trim());
+  const base = t ? (tag ? `${t} [${tag}]` : t) : (tag ? `[${tag}]` : 'download');
+  if (base.length <= 120) return base;
+  // Keep the "[id]" tail: cut the title, not the identifier.
+  const tail = tag ? ` [${tag}]` : '';
+  const keep = Math.max(1, 120 - tail.length);
+  return t.slice(0, keep).replace(/[. ]+$/, '') + tail;
+}
+
+/** The playlist's own folder (r7c, #26): same "<title> [<id>]" shape. */
+function playlistFolderName(title, id) {
+  return contentFolderName(title, id);
+}
+
+/**
+ * A readable title from a bare URL slug (r7c, #25/#26): flat-playlist
+ * entries (SoundCloud sets) arrive with no title at all - only the
+ * track URL, whose last segment is the slug
+ * ("lionhearted-feat-urban-cone"). Dashes/underscores become spaces;
+ * a segment that is only digits stays empty so the caller can fall
+ * back to something else instead of showing a number as a title.
+ */
+function titleFromSlug(url) {
+  let seg = '';
+  try {
+    const parts = new URL(String(url || '')).pathname.split('/').filter(Boolean);
+    seg = decodeURIComponent(parts[parts.length - 1] || '');
+  } catch (_) { return ''; }
+  seg = seg.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!seg || /^[\d]+$/.test(seg.replace(/\s/g, ''))) return '';
+  return seg;
+}
+
+/** True for a bare stream URL (an HLS/DASH playlist) rather than a page. */
+function isStreamUrl(url) {
+  let p = '';
+  try { p = new URL(String(url || '')).pathname.toLowerCase(); } catch (_) { return false; }
+  return p.endsWith('.m3u8') || p.endsWith('.mpd');
+}
+
+/**
+ * Which SoundCloud thing a URL + info shape is (r7c, #25): 'track' or
+ * 'playlist', null when it is not SoundCloud at all. The origin/page
+ * URL decides, not the job URL - a resolved stream URL lives on a CDN
+ * host and says nothing about the service. A set (…/sets/…) or an
+ * info shape of type 'playlist' is a playlist; any other SoundCloud
+ * page is a track. An explicit infoType of 'track' wins over the
+ * set URL - that is how a set's own items are labelled.
+ */
+function soundCloudKind(originUrl, infoType) {
+  let host = '';
+  let path = '';
+  try {
+    const u = new URL(String(originUrl || ''));
+    host = u.hostname.replace(/^www\./, '').toLowerCase();
+    path = u.pathname.toLowerCase();
+  } catch (_) { return null; }
+  if (host !== 'soundcloud.com') return null;
+  // An explicit item kind wins over the URL: a playlist's own items
+  // are tracks even when their origin URL is the set's URL, and a
+  // shape that says 'playlist' is a playlist even off a track URL.
+  if (infoType === 'track') return 'track';
+  if (infoType === 'playlist' || /\/sets\//.test(path)) return 'playlist';
+  return 'track';
+}
+
+/**
+ * The unique folder in a listing whose name ends with the same
+ * bracketed id as the wanted folder (r7c, #4): a download whose
+ * title was garbled at download time (a Persian title through the
+ * console codepage) still carries its "[<id>]" tail, so the folder
+ * on disk today is findable by that tail. Returns the matching NAME
+ * or null (none, or more than one - never guess between two).
+ */
+function matchFolderById(names, wantedName) {
+  const m = /\[([^\[\]]+)\]\s*$/.exec(String(wantedName || ''));
+  if (!m) return null;
+  const tail = `[${m[1]}]`.toLowerCase();
+  const hits = (names || []).filter((n) => String(n).toLowerCase().endsWith(tail));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

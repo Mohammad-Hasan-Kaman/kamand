@@ -127,7 +127,16 @@ function isTransportError(msg) {
     || /temporary failure in name resolution/i.test(m)
     || /name or service not known/i.test(m)
     || /network is unreachable/i.test(m)
-    || /no route to host/i.test(m);
+    || /no route to host/i.test(m)
+    // A dead route (v6.1.7, round 7): the SOCKS listener is gone,
+    // so urllib refuses the connection and curl cannot connect
+    // over the proxy at all. Neither wording matched the old
+    // patterns, so the download ladder treated a down tunnel as
+    // terminal and never tried the system proxy - batch 6 failed
+    // 8/8 downloads in ~4 s while the system proxy was alive.
+    || /failed to establish a new connection/i.test(m)
+    || /actively refused/i.test(m)
+    || /could not connect to server/i.test(m);
 }
 
 /**
@@ -251,6 +260,19 @@ function detectJsRuntime() {
  * bitrate x duration product - flagged `estimated` so the UI can
  * prefix '~'. Zero when nothing can be said.
  */
+/**
+ * Display height for a height-less video format id (v6.1.7, round 7):
+ * Facebook's sd/hd formats carry no height metadata - sd is the
+ * ~360p rendition, hd the ~720p one. Anything else stays 0 (the
+ * download still uses the format id, the height is display-only).
+ */
+function guessedHeightFor(formatId) {
+  const id = String(formatId || '').toLowerCase();
+  if (id === 'sd') return 360;
+  if (id === 'hd') return 720;
+  return 0;
+}
+
 function estimateFormatSize(f, durationSec) {
   if (!f) return { size: 0, estimated: false };
   if (f.filesize) return { size: f.filesize, estimated: false };
@@ -393,6 +415,11 @@ class YtdlpService extends EventEmitter {
         const out = String(stdout || '').trim();
         // yt-dlp prints a literal `null` on some failures
         if (err || !out || out === 'null' || out.toLowerCase().startsWith('error:')) {
+          // A literal `null` answer means the extractor found no
+          // media at all (a text-only Telegram post, a removed
+          // item) - not a connection failure. Say so plainly
+          // instead of the generic fetch error (v6.1.7, round 7).
+          if (!err && out === 'null') return reject(new Error('no-media-found'));
           const msg = (out && out.startsWith('ERROR:') ? out : stderr || err?.message || 'yt-dlp failed').slice(0, 300);
           return reject(new Error(msg));
         }
@@ -693,6 +720,11 @@ class YtdlpService extends EventEmitter {
   /* ------------------------------------------------------ video info ---- */
 
   async info(url, proxy, opts) {
+    // A streamscharts.com clip link is really a Twitch clip (see
+    // streamschartsClipUrl): resolve it before any extraction, so
+    // the info - and the download that follows it - runs on the
+    // real clip instead of the Cloudflare-walled aggregator.
+    url = streamschartsClipUrl(url) || url;
     // Aparat: the stock extractor is broken against Aparat's current
     // pages (verified 2026-11-09) - resolve through Aparat's own JSON
     // API instead. A resolver failure falls through to the stock path,
@@ -743,6 +775,9 @@ class YtdlpService extends EventEmitter {
                 uploader: shape.uploader,
                 thumb: shape.thumb,
                 duration: shape.duration || 0,
+                views: shape.views || 0,
+                description: shape.description || '',
+                uploadDate: shape.uploadDate || '',
                 items: [
                   {
                     kind: 'video', title: shape.title, duration: shape.duration || 0,
@@ -856,7 +891,32 @@ class YtdlpService extends EventEmitter {
 
   _videoShape(o, url) {
     const allFormats = o.formats || [];
-    const formats = allFormats.filter((f) => f.vcodec && f.vcodec !== 'none' && f.height);
+    // A video format is one with a video codec, a picture height,
+    // or no codec info at all in a video container. The last leg
+    // matters: Facebook's sd/hd formats declare neither vcodec
+    // nor height, and Twitch clips declare a height but no vcodec
+    // - the old filter (vcodec AND height) dropped both, so their
+    // info came back with zero qualities (v6.1.7, round 7).
+    // Audio-only formats (acodec, no vcodec, no height) stay out.
+    const isVideoFormat = (f) => {
+      if (!f) return false;
+      // An image file is never a video stream, whatever dimensions
+      // it carries (round 7 merge fix: a Pinterest image pin's jpg
+      // format reports width/height, and the height leg below
+      // admitted it as video - the media kind, not the height,
+      // decides).
+      if (/^(jpe?g|png|webp|gif|avif)$/i.test(f.ext || '')) return false;
+      if (f.vcodec && f.vcodec !== 'none') return true;
+      if (f.acodec && f.acodec !== 'none') return false;
+      // An explicit vcodec:'none' is an audio-only format even
+      // when it carries no acodec field (a Pinterest audio
+      // rendition) - never a video row. This check must run BEFORE
+      // the height leg: image/audio formats can carry a height.
+      if (f.vcodec === 'none') return false;
+      if (f.height) return true;
+      return /^(mp4|webm|mkv|mov|m4v)$/i.test(f.ext || '');
+    };
+    const formats = allFormats.filter(isVideoFormat);
 
     // Image-only media (e.g. a Pinterest image pin): no video streams,
     // but a downloadable image format exists.
@@ -889,24 +949,29 @@ class YtdlpService extends EventEmitter {
       }
     }
 
-    // best variant per height: prefer muxed (has audio), then highest bitrate
+    // best variant per height: prefer muxed (has audio), then highest bitrate.
+    // Height-less formats (Facebook sd/hd) group under their own
+    // format id instead of collapsing into one height-0 row.
     const byHeight = {};
     for (const f of formats) {
-      const h = f.height;
+      const key = f.height || ('id:' + (f.format_id || ''));
       const muxed = f.acodec && f.acodec !== 'none';
       const score = (muxed ? 1e6 : 0) + (f.tbr || f.fps || 0);
-      const cur = byHeight[h];
-      if (!cur || score > cur._s) { f._s = score; byHeight[h] = f; }
+      const cur = byHeight[key];
+      if (!cur || score > cur._s) { f._s = score; byHeight[key] = f; }
     }
-    const heights = Object.keys(byHeight).map(Number).sort((a, b) => b - a);
-    const qualities = heights.slice(0, 8).map((h) => {
-      const f = byHeight[h];
+    const rows = Object.values(byHeight)
+      // Sort by the height the user sees (raw, else the guessed
+      // height for a height-less format id) - sorting on the raw
+      // value alone left Facebook's sd ahead of hd (both raw 0).
+      .sort((a, b) => ((b.height || guessedHeightFor(b.format_id) || 0) - (a.height || guessedHeightFor(a.format_id) || 0)));
+    const qualities = rows.slice(0, 8).map((f) => {
       // A size for every row: real filesize, yt-dlp's approximation,
       // or a bitrate x duration estimate shown with a '~' prefix.
       const sz = estimateFormatSize(f, o.duration);
       return {
         formatId: f.format_id,
-        height: h,
+        height: f.height || guessedHeightFor(f.format_id) || 0,
         fps: f.fps || 30,
         ext: f.video_ext || 'mp4',
         size: sz.size,
@@ -1118,6 +1183,10 @@ class YtdlpService extends EventEmitter {
   _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
+    // A bare stream URL (r7c, #2/#27): yt-dlp names the extraction
+    // "playlist", so the outtmpl's own title folder would add a
+    // "playlist [playlist]" folder inside the job's content folder.
+    const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
     const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     const args = [
@@ -1150,7 +1219,9 @@ class YtdlpService extends EventEmitter {
       // titles in any realistic download folder while staying well
       // under Windows' 260-char MAX_PATH.
       '--trim-filenames', '200',
-      '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
+      '-o', isStreamUrl
+        ? path.join(outDir, '%(title)s [%(id)s].%(ext)s')
+        : path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
       ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--limit-rate', `${job.rateLimitKb}K`] : []),
@@ -1179,7 +1250,7 @@ class YtdlpService extends EventEmitter {
       args.push('--extractor-args', `youtube:player_client=${client}`);
     }
 
-    if (dlUrl) {
+    if (dlUrl || isStreamUrl) {
       // The generic extractor names a direct file from its CDN URL
       // (hash + signed-token junk). Pin title/id to the resolved
       // page's own values so the per-video folder and file carry the
@@ -1188,7 +1259,8 @@ class YtdlpService extends EventEmitter {
       // The resolved page's own id (Pinterest pin id; Aparat hash
       // below). Without it a Pinterest image landed as "[aparat]".
       const vid = (job.sourceId && String(job.sourceId))
-        || aparat.aparatHash(job.url) || 'aparat';
+        || aparat.aparatHash(job.url)
+        || (isStreamUrl ? 'stream' : 'aparat');
       args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
         '--replace-in-metadata', 'id', '^.*$', String(vid));
     }
@@ -1247,7 +1319,88 @@ class YtdlpService extends EventEmitter {
     };
   }
 
+  /**
+   * One queue item for a multi-part file set (v6.1.7, round 7,
+   * item 12: a Google Play app is a base APK plus splits, and the
+   * old per-file enqueue downloaded them as unrelated parallel
+   * jobs). Parts download SEQUENTIALLY into one folder under this
+   * job's id, with aggregate progress; a part failure ends the
+   * bundle with an error (already-landed parts stay on disk).
+   * Each part is a plain-file job (see _downloadFile), so
+   * verification, resume and cancel work exactly as for a lone
+   * file. Job shape: { id, kind: 'play-bundle', title, pkg,
+   * outDir, subDir?, parts: [{ url, name, size?, sha256?, sha1?,
+   * headers? }] }.
+   */
+  async downloadPlayBundle(job, proxy) {
+    const parts = Array.isArray(job && job.parts) ? job.parts : [];
+    const id = (job && job.id) || ('j' + Date.now() + Math.random().toString(36).slice(2, 6));
+    if (this._jobs.has(id)) return id;
+    const outDir = (job && job.outDir) || process.env.USERPROFILE;
+    const folder = job && job.subDir ? path.join(outDir, String(job.subDir)) : outDir;
+    if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
+    const ctl = this._newCtl(id);
+    const send = (e) => this.emit('event', { id, ...e, url: (job && job.url) || (job && job.pkg) || '', title: job && job.title });
+    let current = null;
+    this._jobs.set(id, { kill: () => { if (current) this._killChild(current); } });
+    const finish = (e) => { this._jobs.delete(id); this._ctls.delete(id); send(e); };
+    send({ type: 'start' });
+    const total = parts.reduce((a, p) => a + (Number(p && p.size) || 0), 0);
+    let doneBase = 0;
+    for (let i = 0; i < parts.length; i++) {
+      if (ctl.canceled) { this._jobs.delete(id); this._ctls.delete(id); return id; }
+      const part = parts[i] || {};
+      const partJob = {
+        id: id + '-p' + i,
+        url: part.url, title: job.title, platform: 'play',
+        kind: 'file', formatId: 'file',
+        fileName: part.name, outDir: folder,
+        headers: part.headers || null,
+        sha256: part.sha256 || '', sha1: part.sha1 || '',
+        expectedSize: part.size || 0,
+      };
+      const result = await new Promise((resolve) => {
+        const onEv = (e) => {
+          if (!e || e.id !== partJob.id) return;
+          if (e.type === 'progress') {
+            const down = doneBase + (Number(e.downloaded) || 0) * 1024;
+            send({
+              type: 'progress',
+              pct: total > 0 ? Math.min(99, Math.round((down / total) * 100)) : 0,
+              downloaded: Math.round(down / 1024),
+              total: Math.round(total / 1024),
+              speed: e.speed || 0, eta: e.eta || '',
+            });
+          } else if (e.type === 'done') { this.off('event', onEv); resolve({ ok: true }); }
+          else if (e.type === 'error') { this.off('event', onEv); resolve({ ok: false, message: e.message || 'part download failed' }); }
+        };
+        this.on('event', onEv);
+        this._downloadFile(partJob, proxy);
+        current = this._jobs.get(partJob.id) || null;
+      });
+      current = null;
+      if (!result.ok) {
+        // A cancel already emitted 'canceled' for this id (see
+        // cancel()) - stay silent instead of adding an error.
+        if (ctl.canceled) { this._jobs.delete(id); this._ctls.delete(id); return id; }
+        finish({ type: 'error', message: result.message }); return id;
+      }
+      doneBase += Number(part.size) || 0;
+    }
+    finish({ type: 'done', title: job.title, dir: folder });
+    return id;
+  }
+
   async download(job, proxy) {
+    // A Play bundle rides its own sequential downloader (see
+    // downloadPlayBundle) instead of the single-media run below.
+    if (job && job.kind === 'play-bundle') return this.downloadPlayBundle(job, proxy);
+    // Same aggregator resolution as info(): a paste-and-go or
+    // queue-restored job can carry the raw aggregator URL.
+    if (job && job.url) {
+      const resolved = streamschartsClipUrl(job.url);
+      if (resolved) job.url = resolved;
+    }
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
@@ -2022,6 +2175,21 @@ class YtdlpService extends EventEmitter {
         }
       }
     }
+    // Leftover HLS fragments (v6.1.7, round 7): a clean merge
+    // deletes its fragment parts, so .part-FragN.part files next
+    // to the landed file mean the stream was not consumed whole -
+    // the ffmpeg-HLS retry stalls after ~2 s on a slow proxy and
+    // exits clean, and a job with no known duration would otherwise
+    // accept that stub as complete. Fail so the fragment recovery
+    // below gets its turn; a failed recovery still errors honestly.
+    if ((job.kind === 'video' || job.kind === 'audio') && file) {
+      try {
+        const siblings = fs.readdirSync(path.dirname(file));
+        if (siblings.some((n) => /\.part-Frag\d+\.part$/i.test(n))) {
+          return failIncomplete('incomplete download: HLS fragments remain unmerged');
+        }
+      } catch (_) { /* unreadable folder - the probe above already spoke */ }
+    }
     return { ok: true, file, size };
   }
 
@@ -2105,9 +2273,10 @@ class YtdlpService extends EventEmitter {
       let videoKey = '';
       let audioKey = '';
       let fragments = 0;
+      let fragBytes = 0;
       for (const [key, list] of groups) {
         const combined = path.join(dir, `.r4-combined-${process.pid}-${temps.length}.tmp`);
-        this._concatFragments(list.map((f) => path.join(dir, f.name)), combined);
+        fragBytes += this._concatFragments(list.map((f) => path.join(dir, f.name)), combined);
         temps.push(combined);
         fragments += list.length;
         const probe = await this._probeMedia(combined);
@@ -2137,10 +2306,18 @@ class YtdlpService extends EventEmitter {
       }
       const probe = await this._probeMedia(merged);
       const wantDur = Number(job.duration) || 0;
+      let mergedSize = 0;
+      try { mergedSize = fs.statSync(merged).size; } catch (_) { mergedSize = 0; }
+      // The rebuild must carry the fragments' bytes (v6.1.7,
+      // round 7): the duration guard alone is skipped when the
+      // job's duration is unknown, and a stream-copy merge of a
+      // 2 s stub from 11 MB of fragments must not pass as the
+      // complete file. A real merge carries ~all of the bytes.
       const good = probe && probe.streams > 0 && probe.duration > 0
         && (!isVideoJob || probe.hasVideo)
         && (!audioCombined || probe.hasAudio)
-        && (wantDur <= 0 || probe.duration >= wantDur * 0.85);
+        && (wantDur <= 0 || probe.duration >= wantDur * 0.85)
+        && (fragBytes <= 0 || mergedSize >= fragBytes * 0.5);
       if (!good) { temps.forEach(rmQuiet); return { ok: false }; }
       // Land it over the failed file (copy, not rename: the
       // destination exists and a Windows rename refuses to
@@ -2238,6 +2415,79 @@ class YtdlpService extends EventEmitter {
       return { ok: false, message: 'integrity check failed (digest mismatch)' };
     }
     return { ok: true };
+  }
+
+  /**
+   * Post-verify step for a landed direct file (v6.1.7, round 7,
+   * item 3): a video file with no audio stream is a silent
+   * download - the Instagram file path's failure mode (the CDN URL
+   * is downloaded as-is, no merge, no audio check). When the job
+   * carries its page URL (job.sourceUrl - the renderer attaches
+   * the post URL to IG file jobs), re-download the page through
+   * yt-dlp (bestvideo + bestaudio) and swap the repaired file in.
+   * Without a page URL the silent file still lands, but a warning
+   * event says so instead of silent success. Only video files are
+   * probed; images, audio and documents skip the probe entirely,
+   * and a missing/unreadable ffprobe leaves the file as-is.
+   */
+  async _finishFileDownload(dest, job, proxy, send, outDir) {
+    const done = () => send({ type: 'done', title: job.title, dir: outDir });
+    if (!/\.(mp4|webm|mkv|mov|m4v)$/i.test(dest)) { done(); return; }
+    let probe = null;
+    try { probe = await this._probeMedia(dest); } catch (_) { probe = null; }
+    if (!probe || !probe.hasVideo || probe.hasAudio) { done(); return; }
+    const page = (job && typeof job.sourceUrl === 'string') ? job.sourceUrl : '';
+    if (page) {
+      send({ type: 'log', message: 'downloaded video has no sound; re-downloading with audio' });
+      let repaired = false;
+      try { repaired = await this._repairSilentFile(dest, page, proxy, job); } catch (_) { repaired = false; }
+      if (repaired) { done(); return; }
+    }
+    send({ type: 'warning', message: 'ig-audio-missing' });
+    done();
+  }
+
+  /**
+   * Re-download a silent video from its page URL with yt-dlp
+   * (bestvideo + bestaudio) and swap the audible file in place
+   * of the silent one. Returns true when the replacement landed
+   * and probes with an audio stream; false otherwise (the
+   * original file is untouched).
+   */
+  async _repairSilentFile(dest, pageUrl, proxy, job) {
+    const repairOut = dest + '.repair';
+    // Clear a stale repair file first: yt-dlp skips a download
+    // whose destination already exists, so a leftover from an
+    // earlier attempt would silently 'succeed' with old bytes.
+    // The template pins %(ext)s - without it yt-dlp wrote the
+    // file to the template path literally (no .mp4), and the
+    // probe below looked in the wrong place (v6.1.7, round 7).
+    try { fs.rmSync(repairOut, { force: true }); } catch (_) { /* ignore */ }
+    try { fs.rmSync(repairOut + '.mp4', { force: true }); } catch (_) { /* ignore */ }
+    const args = [
+      '--no-warnings', '--no-playlist',
+      '--socket-timeout', '20', '--retries', '2',
+      '-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best',
+      '-o', repairOut + '.%(ext)s',
+      ...(proxy ? ['--proxy', String(proxy)] : []),
+      ...(job && job.cookiesFile ? ['--cookies', String(job.cookiesFile)] : []),
+      ...(job && job.cookiesBrowser ? ['--cookies-from-browser', String(job.cookiesBrowser)] : []),
+      String(pageUrl),
+    ];
+    try { await this._exec(args, 300000); } catch (_) { return false; }
+    // The template pins %(ext)s, so the landed file is
+    // repairOut + '.mp4'; fall back to the bare template path
+    // for a yt-dlp that wrote it literally.
+    let landed = repairOut + '.mp4';
+    if (!fs.existsSync(landed) && fs.existsSync(repairOut)) landed = repairOut;
+    let probe = null;
+    try { probe = await this._probeMedia(landed); } catch (_) { probe = null; }
+    if (!probe || !probe.hasAudio) {
+      try { fs.rmSync(landed, { force: true }); } catch (_) { /* ignore */ }
+      return false;
+    }
+    try { fs.renameSync(landed, dest); } catch (_) { return false; }
+    return true;
   }
 
   /**
@@ -2372,7 +2622,7 @@ class YtdlpService extends EventEmitter {
           if (renameErr) {
             send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
           } else {
-            send({ type: 'done', title: job.title, dir: outDir });
+            await this._finishFileDownload(dest, job, proxy, send, outDir);
           }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
@@ -2474,7 +2724,7 @@ class YtdlpService extends EventEmitter {
           if (renameErr) {
             send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
           } else {
-            send({ type: 'done', title: job.title, dir: outDir });
+            await this._finishFileDownload(dest, job, proxy, send, outDir);
           }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
@@ -2557,7 +2807,7 @@ class YtdlpService extends EventEmitter {
           if (renameErr) {
             send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
           } else {
-            send({ type: 'done', title: job.title, dir: outDir });
+            await this._finishFileDownload(landed, job, proxy, send, outDir);
           }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
@@ -2667,7 +2917,7 @@ class YtdlpService extends EventEmitter {
               settled = true;
               this._jobs.delete(id);
               if (ctl.canceled) return;
-              send({ type: 'done', title: job.title, dir: outDir });
+              await this._finishFileDownload(dest, job, proxy, send, outDir);
             });
           });
           ws.on('error', (e) => fail(String(e && e.message || e), true));
@@ -2796,4 +3046,21 @@ class YtdlpService extends EventEmitter {
   }
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize };
+/**
+ * A streamscharts.com clip-aggregator link names a real Twitch clip
+ * in its ?clip= parameter (v6.1.7, round 7, item 24): the aggregator
+ * itself answers the generic extractor with a Cloudflare 403, while
+ * clips.twitch.tv/<slug> extracts fine. Returns the real clip URL,
+ * or null when the link carries no usable clip slug.
+ */
+function streamschartsClipUrl(url) {
+  let u = null;
+  try { u = new URL(String(url || '')); } catch (_) { return null; }
+  if (!/(^|\.)streamscharts\.com$/i.test(u.hostname)) return null;
+  if (!/\/clips/i.test(u.pathname)) return null;
+  const slug = u.searchParams.get('clip');
+  if (!slug || !/^[\w-]+$/.test(slug)) return null;
+  return 'https://clips.twitch.tv/' + slug;
+}
+
+module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor };

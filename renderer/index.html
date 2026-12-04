@@ -136,15 +136,6 @@
             <button class="btn" id="pf-back"><span data-i18n="back"></span></button>
           </div>
           <div id="pf-head"></div>
-          <div id="pf-search-section" hidden>
-            <h3 class="section-h" data-i18n="searchTitle"></h3>
-            <div class="search-row">
-              <input type="text" id="search-input" class="url-input" spellcheck="false" />
-              <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
-            </div>
-            <p class="page-sub" id="search-status" hidden></p>
-            <div class="cards" id="search-results"></div>
-          </div>
           <div class="paste-box">
             <input type="text" id="pf-url" class="url-input" spellcheck="false" dir="ltr" />
             <span class="platform-tag" id="pf-platform" hidden></span>
@@ -209,6 +200,16 @@
               <p class="note" data-i18n="webLoginNote"></p>
             </div>
           </div>
+          <div id="pf-search-section" hidden>
+            <h3 class="section-h" data-i18n="searchTitle"></h3>
+            <div class="search-row">
+              <input type="text" id="search-input" class="url-input" spellcheck="false" />
+              <button class="btn btn-primary" id="search-btn" data-i18n="searchBtn"></button>
+            </div>
+            <p class="page-sub" id="search-status" hidden></p>
+            <div class="cards" id="search-results"></div>
+          </div>
+
           <!-- v6.1.0: the status line, kind line and in-page
                listing that lived here are gone with the second
                fetch path - results of a pasted link now open in
@@ -239,7 +240,7 @@
             </div>
             <p class="note" id="site-conn-state"></p>
             <div class="conn-actions">
-              <button class="btn" id="site-open-btn" data-i18n="openSite"></button>
+              <button class="btn" id="site-open-btn" data-i18n="siteLoginBtn"></button>
               <span class="dir-path" id="site-domain"></span>
             </div>
             <p class="note" id="site-status" hidden></p>

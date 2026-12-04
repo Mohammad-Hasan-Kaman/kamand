@@ -94,6 +94,127 @@ const PROVIDERS = [
       qualities: false, audioExtract: false, collections: false,
     },
   },
+  {
+    // GitHub (v6.1.7, round 7): release links get the GitHub name
+    // instead of "other sites". No native media - the flow is the
+    // release-asset resolver in src/github.js.
+    id: 'github',
+    nameKey: 'svcGithub',
+    hosts: ['github.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: false,
+      qualities: false, audioExtract: false, collections: false,
+    },
+  },
+  {
+    // Spotify (v6.1.7, round 7): DRM-locked, no direct download -
+    // the flow is the matched-on-YouTube path in src/streammatch.js.
+    // Capabilities describe the matched result, not native extraction.
+    id: 'spotify',
+    nameKey: 'svcSpotify',
+    hosts: ['open.spotify.com', 'spotify.com', 'play.spotify.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+    },
+  },
+  {
+    // Apple Music (v6.1.7, round 7): same matched-on-YouTube flow
+    // as Spotify.
+    id: 'applemusic',
+    nameKey: 'svcAppleMusic',
+    hosts: ['music.apple.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+    },
+  },
+  {
+    // LinkedIn (v6.1.7, round 7): lnkd.in short links resolve to
+    // linkedin.com posts; video posts extract via the stock
+    // extractor (verified 2026-12-04: generic extractor, 1 format,
+    // 32 s on the owner's link, tunnel and system proxy both).
+    id: 'linkedin',
+    nameKey: 'svcLinkedin',
+    hosts: ['linkedin.com', 'lnkd.in'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: false, collections: false,
+    },
+  },
+  {
+    // Facebook (v6.1.7, round 7).
+    id: 'facebook',
+    nameKey: 'svcFacebook',
+    hosts: ['facebook.com', 'fb.com', 'fb.watch'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: false, audioExtract: false, collections: false,
+    },
+  },
+  {
+    // Twitch (v6.1.7, round 7): twitch.tv clips and streams; the
+    // streamscharts.com aggregator is NOT twitch.tv and stays 'web'
+    // (its clip slug resolves to a real twitch.tv clip link).
+    id: 'twitch',
+    nameKey: 'svcTwitch',
+    hosts: ['twitch.tv'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+    },
+  },
+  {
+    // SoundCloud (v6.1.7, round 7).
+    id: 'soundcloud',
+    nameKey: 'svcSoundcloud',
+    hosts: ['soundcloud.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+    },
+  },
+  {
+    // Aparat (v6.1.7, round 7): the Iranian video service; its
+    // route policy stays 'direct-first' in src/routes.js.
+    id: 'aparat',
+    nameKey: 'svcAparat',
+    hosts: ['aparat.com'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+    },
+  },
+  {
+    // Telegram (v6.1.7, round 7): public post/channel media.
+    id: 'telegram',
+    nameKey: 'svcTelegram',
+    hosts: ['t.me', 'telegram.me'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: false, collections: false,
+    },
+  },
+  {
+    // Reddit (v6.1.7, round 7).
+    id: 'reddit',
+    nameKey: 'svcReddit',
+    hosts: ['reddit.com', 'redd.it'],
+    features: [],
+    capabilities: {
+      search: false, playlists: false, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: false, collections: false,
+    },
+  },
 ];
 
 const FALLBACK = {

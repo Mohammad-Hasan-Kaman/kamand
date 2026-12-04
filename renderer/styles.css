@@ -318,7 +318,7 @@ textarea {
    inset box underneath is the placeholder), faded in only once the
    capture-phase load listener adds .thumb-ok; a failed thumb is
    removed by the error listener instead of showing a broken glyph. */
-.row-thumb.thumb-pending { opacity: 0; }
+.row-thumb.thumb-pending, .preview-media img.thumb-pending, .pl-head img.thumb-pending { opacity: 0; }
 .row-thumb.thumb-ok { opacity: 1; }
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

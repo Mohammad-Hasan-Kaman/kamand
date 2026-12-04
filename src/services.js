@@ -53,7 +53,7 @@ const SERVICES = [
   { id: 'github', name: 'GitHub', nameKey: 'svcGithub', domain: 'github.com', hosts: ['github.com'] },
   { id: 'spotify', name: 'Spotify', nameKey: 'svcSpotify', domain: 'spotify.com', hosts: ['open.spotify.com', 'spotify.com', 'play.spotify.com'] },
   { id: 'applemusic', name: 'Apple Music', nameKey: 'svcAppleMusic', domain: 'music.apple.com', hosts: ['music.apple.com'] },
-  { id: 'linkedin', name: 'LinkedIn', nameKey: 'svcLinkedin', domain: 'linkedin.com', hosts: ['linkedin.com'] },
+  { id: 'linkedin', name: 'LinkedIn', nameKey: 'svcLinkedin', domain: 'linkedin.com', hosts: ['linkedin.com', 'lnkd.in'] },
   { id: 'facebook', name: 'Facebook', nameKey: 'svcFacebook', domain: 'facebook.com', hosts: ['facebook.com', 'fb.watch'] },
   { id: 'twitch', name: 'Twitch', nameKey: 'svcTwitch', domain: 'twitch.tv', hosts: ['twitch.tv'] },
   { id: 'soundcloud', name: 'SoundCloud', nameKey: 'svcSoundcloud', domain: 'soundcloud.com', hosts: ['soundcloud.com'] },

@@ -62,9 +62,11 @@ test('detect: non-URLs and non-http(s) input return null', () => {
 
 /* --------------------------------------------------------- providers -- */
 
-test('registry: exactly the six platforms plus the web fallback', () => {
+test('registry: exactly the sixteen platforms plus the web fallback', () => {
   assert.deepEqual(P.PROVIDERS.map((p) => p.id),
-    ['youtube', 'pinterest', 'instagram', 'tiktok', 'x', 'play']);
+    ['youtube', 'pinterest', 'instagram', 'tiktok', 'x', 'play',
+     'github', 'spotify', 'applemusic', 'linkedin', 'facebook',
+     'twitch', 'soundcloud', 'aparat', 'telegram', 'reddit']);
   assert.equal(P.FALLBACK.id, 'web');
   assert.equal(P.getProvider('nope').id, 'web');
   assert.equal(P.getProvider('youtube').id, 'youtube');

@@ -71,9 +71,16 @@ test('v44 settings: global subtitle/thumbnail settings are gone', () => {
   assert.doesNotMatch(appJs, /cfg\.subsMode|cfg\.thumbMode|cfg\.defaultSubLang/);
 });
 
-test('v44 preview: subtitle choice only when subtitles exist; no thumbnail choice', () => {
+test('v44 preview: subtitle choice only when subtitles exist; thumbnail is opt-in, off by default (round 7, item 1)', () => {
+  // Round 7, item 1 (owner's order): thumbnails are opt-in with
+  // default OFF - the old always-write thumbMode: 'separate' is
+  // gone. The per-content checkbox (data-role="thumb") decides,
+  // falling back to the cfg.downloadThumb default (false).
   assert.doesNotMatch(appJs, /data-role="thumbmode"/);
-  assert.match(appJs, /thumbMode: 'separate'/, 'jobs always write the thumbnail file');
+  assert.match(appJs, /downloadThumb: false/, 'thumbnail opt-in defaults to off');
+  assert.match(appJs, /data-role="thumb"/, 'the preview offers a per-content thumbnail checkbox');
+  assert.match(appJs, /thumbBox \? \(thumbBox\.checked \? 'separate' : 'disabled'\)/, 'the checkbox decides the thumbnail for this download');
+  assert.match(appJs, /thumbMode: cfg\.downloadThumb \? 'separate' : 'disabled'/, 'jobs write the thumbnail only when opted in');
   assert.match(appJs, /info\.subtitles && info\.subtitles\.length/, 'subtitle block gated on real subtitles');
 });
 

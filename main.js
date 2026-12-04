@@ -17,6 +17,7 @@ const aparat = require('./src/aparat');
 const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
+const files = require('./src/files');
 const streammatch = require('./src/streammatch');
 const gplay = require('./src/gplay');
 const playclient = require('./src/gplayapi');
@@ -547,16 +548,36 @@ function systemProxyAlive(proxy, url) {
   if (hit && Date.now() - hit.at < 300000) return Promise.resolve(hit.alive);
   return new Promise((resolve) => {
     execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
-      ['--proxy', proxy, '--max-time', '8', '-s', '-o', process.platform === 'win32' ? 'nul' : '/dev/null', '-w', '%{http_code}', url],
+      ['--proxy', proxy, '--max-time', '15', '-s', '-o', process.platform === 'win32' ? 'nul' : '/dev/null', '-w', '%{http_code}', url],
       { windowsHide: true, timeout: 12000 },
       (err, stdout) => {
         if (err && err.code === 'ENOENT') { resolve(false); return; }
         const code = parseInt(String(stdout || '').trim(), 10);
         const alive = Number.isFinite(code) && code >= 200 && code < 500;
-        systemProxyAliveCache.set(key, { at: Date.now(), alive });
+        // Round 7, item 7: a failed probe must not be cached - the
+        // TikTok probe took 8,042 ms once, just over the old 8 s
+        // cap, and the failure was then cached dead for 5 minutes
+        // while the proxy itself was alive. Only a live answer is
+        // worth remembering.
+        if (alive) systemProxyAliveCache.set(key, { at: Date.now(), alive });
         resolve(alive);
       });
   });
+}
+
+/**
+ * The live system (OS/VPN) proxy for one URL, or '' (round 7,
+ * items 7/15): systemProxyFor resolves it, systemProxyAlive
+ * proves it answers - the same pair the engine's getSystemProxy
+ * hook uses. 'tunnel' mode never uses it: that mode means the
+ * app's own separate connection only.
+ */
+async function liveSystemProxy(url) {
+  if (state.get('tunnelMode', 'auto') === 'tunnel') return '';
+  const proxy = await systemProxyFor(url).catch(() => '');
+  if (!proxy) return '';
+  const alive = await systemProxyAlive(proxy, url).catch(() => false);
+  return alive ? proxy : '';
 }
 
 // yt-dlp operations
@@ -706,7 +727,10 @@ async function streamMatchInfo(url, proxy, opts) {
     ? withRouteFallback(fn, null, directFirstAttempts())
     : (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn)));
   const hit = await call((p) => yt.searchFirst(`${query} audio`, p, opts || null));
-  if (!hit) return null;
+  // Round 7, item 32: no YouTube match is a real state with a
+  // next step, not a dead end - the info result carries
+  // matchStatus 'none' plus the searched title.
+  if (!hit) return streammatch.noMatchInfo(source, query, url);
   const info = await call((p) => yt.info(hit.url, p, opts || null));
   info.streamMatch = { source, query };
   return info;
@@ -1190,9 +1214,28 @@ function igCurlGet(url, session) {
     const args = ig.curlArgsFor(url, { proxy, session });
     execFile(process.platform === 'win32' ? 'curl.exe' : 'curl', args,
       { windowsHide: true, timeout: 40000, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout) => {
+      async (err, stdout) => {
         if (err && err.code === 'ENOENT') return reject(err);
-        resolve(ig.parseCurlOutput(String(stdout || '')));
+        const first = ig.parseCurlOutput(String(stdout || ''));
+        // Round 7: the tunnel egress is the one Instagram
+        // rate-limits anonymously (login redirect / status 0) -
+        // retry once through the user's own system proxy before
+        // giving up, exactly like the engine ladder does.
+        const verdict = ig.igResponseVerdict(first.status, first.location, url);
+        if ((verdict !== 'ok') && state.get('tunnelMode', 'auto') !== 'tunnel') {
+          const sp = await liveSystemProxy(url).catch(() => '');
+          if (sp && sp !== proxy) {
+            const args2 = ig.curlArgsFor(url, { proxy: sp, session });
+            execFile(process.platform === 'win32' ? 'curl.exe' : 'curl', args2,
+              { windowsHide: true, timeout: 40000, maxBuffer: 16 * 1024 * 1024 },
+              (err2, stdout2) => {
+                if (err2 && err2.code === 'ENOENT') return reject(err2);
+                resolve(ig.parseCurlOutput(String(stdout2 || '')));
+              });
+            return;
+          }
+        }
+        resolve(first);
       });
   });
 }
@@ -1266,13 +1309,38 @@ async function igInfo(url, opts) {
 async function githubInfo(url) {
   const parsed = github.parseReleaseUrl(url);
   if (!parsed) return null;
-  const res = await sessionFetch(github.apiUrlFor(parsed), {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Kemand' },
-  });
+  // Round 7, item 15: the tunnel egress is rate-limited by GitHub
+  // (403 "API rate limit exceeded") while direct and the system
+  // proxy answer 200, so one tunnel-following fetch is the wrong
+  // shape. Try curl per route (tunnel -> direct -> system proxy),
+  // take the first 200, and tell a rate limit apart from a
+  // genuinely missing release. Uses github.curlArgsFor /
+  // github.parseCurlOutput (src/github.js).
+  const apiUrl = github.apiUrlFor(parsed);
+  const tryProxies = [];
+  const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
+  if (t) tryProxies.push(t);
+  tryProxies.push('');
+  const sp = await liveSystemProxy(apiUrl).catch(() => '');
+  if (sp && !tryProxies.includes(sp)) tryProxies.push(sp);
+  let sawRateLimit = false;
+  for (const proxy of tryProxies) {
+    const got = await new Promise((resolve) => {
+      execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
+        github.curlArgsFor(apiUrl, proxy),
+        { windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err && err.code === 'ENOENT') { resolve({ status: 0, body: '', json: null }); return; }
+          resolve(github.parseCurlOutput(String(stdout || '')));
+        });
+    });
+    if (got.status === 200 && got.json) return github.parseRelease(got.json, url, parsed);
+    if (got.status === 403 && /API rate limit exceeded/i.test(got.body || '')) sawRateLimit = true;
+  }
   // A private repo answers 404 to anonymous calls, exactly like a
   // missing release - the UI states that plainly (ghNotFound).
-  if (!res.ok) throw new Error('github-not-found');
-  return github.parseRelease(await res.json(), url, parsed);
+  if (sawRateLimit) throw new Error('github-rate-limited');
+  throw new Error('github-not-found');
 }
 
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
@@ -2588,6 +2656,24 @@ function insideDownloads(p) {
 }
 const EXECUTABLE_EXTS = new Set(['.exe', '.bat', '.cmd', '.lnk', '.msi', '.com', '.scr',
   '.ps1', '.vbs', '.js', '.jse', '.wsf', '.wsh', '.msc', '.reg', '.hta', '.cpl']);
+/**
+ * A content folder whose stored path no longer exists under that
+ * name (r7c, #4): a Persian title garbled at download time leaves
+ * a history/queue record pointing at a folder that was later
+ * written under its real title - the "[<id>]" tail survives, so
+ * the folder on disk today is findable by it. Returns the repaired
+ * absolute path, or '' when there is no unique match.
+ */
+function findFolderByBracketId(p) {
+  try {
+    const parent = path.dirname(p);
+    if (!insideDownloads(parent) || !fs.existsSync(parent)) return '';
+    const names = fs.readdirSync(parent, { withFileTypes: true })
+      .filter((e) => e.isDirectory()).map((e) => e.name);
+    const hit = files.matchFolderById(names, path.basename(p));
+    return hit ? path.join(parent, hit) : '';
+  } catch (_) { return ''; }
+}
 ipcMain.handle('paths:open', async (_e, p) => {
   if (!p || typeof p !== 'string') return false;
   // Confined to the downloads tree, and never an executable
@@ -2597,6 +2683,11 @@ ipcMain.handle('paths:open', async (_e, p) => {
   if (EXECUTABLE_EXTS.has(path.extname(p).toLowerCase())) return false;
   try {
     if (insideDownloads(p) && fs.existsSync(p)) { shell.openPath(p); return true; }
+    // A stored content-folder path that no longer exists under that
+    // name (r7c, #4): open the same "[<id>]" folder under its real
+    // title instead of falling back to the whole platform folder.
+    const repaired = findFolderByBracketId(p);
+    if (repaired) { shell.openPath(repaired); return true; }
     const dir = path.dirname(p);
     if (insideDownloads(dir) && fs.existsSync(dir)) { shell.openPath(dir); return true; }
   } catch (_) { /* ignore */ }
@@ -2618,7 +2709,15 @@ ipcMain.handle('app:versions', async () => {
   };
 });
 
-// Media library: real files inside the downloads folder (one level deep).
+// Media library: real files inside the downloads folder, down to the
+// content folder (r7c, #37): root/Platform/Content/file is two levels
+// down and root/Platform/Playlist/Item/file is three - the old walk
+// stopped after one level, so every download in the per-platform /
+// per-content folders was invisible and the section reported no
+// files at all. Legacy flat files (root, or directly in a platform
+// folder) are still found on the way down. Capped at 5000 entries
+// so an unrelated huge tree under the downloads folder cannot hang
+// the section.
 const MEDIA_EXTS = {
   video: ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v'],
   audio: ['.mp3', '.m4a', '.opus', '.ogg', '.wav', '.flac'],
@@ -2642,7 +2741,7 @@ ipcMain.handle('library:list', async () => {
     const names = entries.map((e) => e.name);
     for (const e of entries) {
       const full = path.join(d, e.name);
-      if (e.isDirectory()) { if (depth < 1) walk(full, depth + 1); continue; }
+      if (e.isDirectory()) { if (depth < 3 && out.length < 5000) walk(full, depth + 1); continue; }
       if (e.name.endsWith('.part') || e.name.endsWith('.ytdl')) continue;
       const kind = mediaKind(path.extname(e.name).toLowerCase());
       if (!kind) continue;

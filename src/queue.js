@@ -194,6 +194,24 @@ function autoConcurrencyForSpeed(soloKbPerSec) {
   return Math.min(6, Math.max(1, n));
 }
 
-const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor, autoConcurrencyForSpeed };
+/**
+ * Progress of one playlist inside the queue (r7c, #26): every
+ * playlist item is its own job carrying the same playlistId, so
+ * the playlist's state is the sum of its jobs. Returns
+ * { total, done, failed, active, pct } (pct 0..100, 0 when empty).
+ */
+function playlistProgress(jobs, playlistId) {
+  const list = [...(jobs || [])].filter((j) => j && j.playlistId === playlistId);
+  const total = list.length;
+  let done = 0; let failed = 0; let active = 0; let pctSum = 0;
+  for (const j of list) {
+    if (j.status === 'done') { done++; pctSum += 100; }
+    else if (j.status === 'failed' || j.status === 'canceled') { failed++; pctSum += 0; }
+    else { active++; pctSum += j.pct || 0; }
+  }
+  return { total, done, failed, active, pct: total ? Math.round(pctSum / total) : 0 };
+}
+
+const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor, autoConcurrencyForSpeed, playlistProgress };
 if (typeof module !== 'undefined' && module.exports) module.exports = queueApi;
 if (typeof window !== 'undefined') window.KamanQueue = queueApi;

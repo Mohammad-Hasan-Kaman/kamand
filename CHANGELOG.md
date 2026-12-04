@@ -4,6 +4,67 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.7] - 2026-12-04
+
+Round 7: the owner tested 6.1.6 end to end and reported ~35 issues the
+engine-only verification of rounds 4-6 had missed. This release fixes
+the whole list and re-verifies through the real app UI (headless
+Electron on the owner PC, CDP-driven).
+
+### Added
+
+- Thumbnails are now optional everywhere (per content + a global
+  setting, default off) instead of silently downloading with every
+  video; audio covers/banners follow the same rule.
+- Downloads land in `Platform/Content [id]/` folders (playlist items
+  in `Platform/Playlist [id]/Item [id]/`); "open folder" opens the
+  exact content folder.
+- Per-item selection and per-item progress for playlists; SoundCloud
+  items are labelled track/playlist with title and duration.
+- A per-platform connection line and per-queue-row route label show
+  which connection a download uses (v6.1.5).
+
+### Fixed
+
+- Instagram videos that landed silent are re-downloaded with audio;
+  Instagram and Pinterest info pages now show details and downloadable
+  items like YouTube.
+- TikTok info in the app UI: the system-proxy probe (8 s cap, 5-minute
+  caching of failures) skipped the one working route; the probe is now
+  15 s and failures are not cached.
+- A dead tunnel no longer kills downloads: refused connections are
+  recognised as transport errors and the ladder moves on.
+- Pinterest downloads no longer accept a 2-second stub for a 15-second
+  video: verification fails on leftover HLS fragments and recovery
+  requires the rebuild to carry most of the fragments bytes.
+- Detection: GitHub, Spotify, Apple Music, LinkedIn (incl. lnkd.in),
+  Facebook, Twitch, SoundCloud, Aparat, Telegram and Reddit are now
+  recognised by name instead of "other sites"; GitHub info retries
+  per route (tunnel rate-limit no longer ends it); streamscharts clip
+  links resolve to the real Twitch clip; LinkedIn posts download.
+- Google Play downloads as ONE bundle job (base + splits + OBB, in
+  order) instead of two files at once.
+- Subtitle and subtitle-mode are one option; the download timer clears
+  on completion; X queue thumbnails no longer render as black boxes;
+  the details-page icon background is white like Home.
+- "Open site" is replaced by account sign-in where that helps
+  (YouTube, Instagram, TikTok, X, Pinterest) and removed elsewhere.
+- Spotify/Apple Music: when no YouTube match exists the app says so
+  plainly with a next step instead of a dead end.
+- SoundCloud downloads are seekable (audio path, faststart moov); the
+  Downloads section now finds files in Platform/Content folders.
+- YouTube search results no longer render between the search box and
+  the link box.
+
+### Known limitations
+
+- Google Play end to end is still blocked upstream (the dispenser
+  refuses on every route); the bundle logic is verified with stand-in
+  files only.
+- Reddit needs a signed-in account and the app has no Reddit sign-in
+  yet; Vimeo needs sign-in too; Aparat channel URLs are unsupported
+  (only /v/ video links); Instagram anonymous api/v1 answers 401.
+
 ## [6.1.6] - 2026-12-04
 
 TikTok would not download from the owner's PC at all: the direct

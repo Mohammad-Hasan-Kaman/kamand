@@ -102,12 +102,17 @@ test('capture listeners reveal loaded row thumbs and remove failed ones', () => 
 });
 
 test('row-thumb CSS hides pending thumbs and fades in loaded ones', () => {
-  const pending = css.match(/\.row-thumb\.thumb-pending\s*\{[^}]*\}/);
+  // Round 7, item 38 (#39): the pending rule is one combined
+  // selector now - .row-thumb.thumb-pending shares its rule with
+  // the preview/playlist thumbs (.thumb-img) - and a thumb still
+  // pending after 15 s is dropped by armThumbTimeout in app.js.
+  const pending = css.match(/\.row-thumb\.thumb-pending[^{]*\{[^}]*opacity:\s*0[^}]*\}/);
   assert.ok(pending, '.row-thumb.thumb-pending rule missing');
-  assert.match(pending[0], /opacity:\s*0/, 'pending row thumb must start at opacity 0');
   const ok = css.match(/\.row-thumb\.thumb-ok\s*\{[^}]*\}/);
   assert.ok(ok, '.row-thumb.thumb-ok rule missing');
   assert.match(ok[0], /opacity:\s*1/, 'loaded row thumb must end at opacity 1');
+  assert.match(appJs, /function armThumbTimeout\(img\)/, 'the 15 s pending-thumb timeout must exist');
+  assert.match(appJs, /armThumbTimeout\(qs\('img\.row-thumb'/, 'row thumbs must arm the timeout');
 });
 
 test('v4.1: a loaded favicon hides the tile letters (no double image)', () => {

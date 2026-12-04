@@ -201,11 +201,14 @@ test('v42 item9+directive: the primary instagram message has no jargon and names
 });
 
 /* --------------------------------------------------------- item 10 ------ */
-test('v42 item10: no explore block inside platform pages; search sits at the top', () => {
+test('v42 item10: no explore block inside platform pages; search sits below the paste box (round 7, item 5)', () => {
   assert.doesNotMatch(indexHtml, /id="explore-wrap"/, 'explore block removed from the platform page');
   assert.doesNotMatch(appJs, /renderExploreGrid/, 'explore renderer removed');
+  // Round 7, item 5 (owner's layout complaint): the YouTube
+  // search section moved BELOW the paste box - results used to
+  // render between the search box and the link box.
   const searchIdx = indexHtml.indexOf('id="pf-search-section"');
   const pasteIdx = indexHtml.indexOf('id="pf-url"');
-  assert.ok(searchIdx > -1 && pasteIdx > -1 && searchIdx < pasteIdx, 'youtube search section precedes the paste box');
+  assert.ok(searchIdx > -1 && pasteIdx > -1 && pasteIdx < searchIdx, 'paste box precedes the youtube search section');
   assert.match(appJs, /platformLogoImg\(p\.id\)/, 'platform header uses the bundled logo chip');
 });

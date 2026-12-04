@@ -119,7 +119,12 @@ function policyOf(platformRoutes, platformId) {
 function policyForUrl(url, detect, routeOf) {
   const id = routeIdForUrl(url, detect);
   if (id === 'aparat') return 'direct-first';
-  if (id !== 'web') return ROUTE_DEFAULTS[id] || 'auto';
+  // A platform with its own default keeps it (its own account and
+  // bot-wall machinery own the route). A service id WITHOUT a
+  // platform default (GitHub, Facebook, ...) falls through to the
+  // measured table below like 'web' does - returning 'auto' here
+  // would throw away its measured 'direct' policy (v6.1.7, round 7).
+  if (id !== 'web' && Object.prototype.hasOwnProperty.call(ROUTE_DEFAULTS, id)) return ROUTE_DEFAULTS[id];
   if (isIranianHost(url)) return 'direct-first';
   let measured = null;
   try { measured = typeof routeOf === 'function' ? routeOf(url) : null; } catch (_) { measured = null; }

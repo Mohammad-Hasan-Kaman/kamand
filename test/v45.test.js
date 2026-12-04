@@ -138,7 +138,15 @@ test('v45 pages: roomy connection card on SITE pages, live route stated; platfor
   assert.match(appJs, /viaTunnel \? 'Aether' : \(T\.routeBadgeOwn/, 'badge names Aether when the tunnel is up');
   assert.match(appJs, /T\.routeAether/, 'full Aether sentence exists');
   assert.match(appJs, /T\.routeOwn/, 'full own-connection sentence exists');
-  assert.match(appJs, /siteDomain\(curSite\)/, 'open-site uses the canonical domain');
+  // Round 7, item 22 (owner's order): the site page's button is
+  // the account login on the five login-capable platforms
+  // (instagram, youtube, tiktok, x, pinterest) and hidden on
+  // every other site - the old "open site in a browser" is gone.
+  assert.match(appJs, /youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x'/,
+    'the five login-capable platforms are named');
+  assert.match(appJs, /if \(!curSiteMajor\) \{ btn\.hidden = true/, 'the button is hidden on any other site');
+  assert.match(appJs, /K\.wlLogin\(curSiteMajor\)/, 'the button signs in through the web login flow');
+  assert.match(appJs, /K\.igLogin\(\)/, 'Instagram signs in through its own login flow');
   assert.match(preloadJs, /openExternal: \(url\) => ipcRenderer\.invoke\('shell:openExternal', url\)/);
 });
 

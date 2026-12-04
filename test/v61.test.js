@@ -504,7 +504,16 @@ test('P3 folders: the queue, the platform page and Play sizes are wired', () => 
   assert.match(app, /FL\.pickDownloadDir\(input\.outDir/, 'enqueue resolves through the shared rule');
   assert.match(app, /platformDirs/, 'the per-platform map lives in the renderer state');
   assert.match(app, /settingSet\('platformDirs'/, 'and persists through the settings store');
-  assert.match(app, /expectedSize: f\.size/, 'Play files carry their promised size into the job');
+  // Round 7, item 12: one app, one queue row - the base APK, its
+  // splits and any OBB ride one 'play-bundle' job whose parts[]
+  // each carry their size promise, instead of one job per file.
+  assert.match(app, /kind: 'play-bundle'/, 'Play files ride one bundle job');
+  assert.match(app, /parts: files\.map\(\(f\) => \(\{\s*url: f\.url, name: f\.name, size: f\.size \|\| 0,/,
+    'each bundle part carries its promised size');
+  assert.match(app, /\.\.\.\(Array\.isArray\(input\.parts\) \? \{ parts: input\.parts \} : \{\}\)/,
+    'enqueue carries the parts through to the job');
+  assert.match(read('src/yt.js'), /expectedSize: part\.size \|\| 0/,
+    'the engine holds every part to its own size on landing');
   assert.match(app, /duration: info\.duration/, 'media jobs carry the source duration into the job');
   const html = read('renderer/index.html');
   assert.match(html, /id="pf-dir-row"/, 'the platform page carries the folder row');
@@ -547,15 +556,18 @@ test('P5 platform page: one way to do each thing', () => {
   const app = read('renderer/app.js');
   assert.doesNotMatch(app, /loadListing\s*\(/, 'the dead second fetch path is removed');
   assert.doesNotMatch(app, /#pf-search'\]/, 'no wiring reaches for the removed buttons');
-  // what remains, in order: header, search (YouTube), paste box,
-  // folder row, login row
+  // what remains, in order: header, paste box, folder row,
+  // login row, search (YouTube) - round 7, item 5 moved the
+  // search below the paste box (results used to render between
+  // the search box and the link box), and item 22 put the login
+  // row between the folder row and the search.
   const head = html.indexOf('id="pf-head"');
-  const search = html.indexOf('id="pf-search-section"');
   const paste = html.indexOf('id="pf-url"');
   const dir = html.indexOf('id="pf-dir-row"');
   const login = html.indexOf('id="pf-login-row"');
-  assert.ok(head > -1 && search > head && paste > search && dir > paste && login > dir,
-    'the platform page reads top to bottom: name, search, paste, folder, sign-in');
+  const search = html.indexOf('id="pf-search-section"');
+  assert.ok(head > -1 && paste > head && dir > paste && login > dir && search > login,
+    'the platform page reads top to bottom: name, paste, folder, sign-in, search');
 });
 
 /* ============ P6: program installers and archives (owner) ==========
