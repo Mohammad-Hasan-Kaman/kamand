@@ -502,6 +502,10 @@ function enqueue(input) {
     // engine's output filename - without it a Pinterest image
     // landed as "[aparat]".
     ...(input.directMap ? { directMap: input.directMap } : {}),
+    // A resolved DASH manifest (Reddit): the direct URL is a
+    // ladder, not one file - the engine must pick video+audio
+    // from it instead of '-f best' (src/yt.js).
+    ...(input.directManifest ? { directManifest: true } : {}),
     ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     // Round 7: the IG post page (item 3 - the engine re-downloads
     // from it when a file lands silent) and the Play bundle parts
@@ -755,7 +759,11 @@ K.onYtEvent((e) => {
     // bar backwards. Explicit resets (resume, route flip) set pct = 0
     // in their own branches, not through progress events.
     j.pct = Math.max(j.pct || 0, e.pct || 0);
-    j.downloadedKb = Math.max(j.downloadedKb || 0, e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
+    // Take the event's downloaded as-is, clamped to the event total
+    // (round 8, item 5): the old Math.max kept the ballooned HLS peak
+    // on screen even after the engine's total converged. The bar
+    // itself (pct) still never goes backwards - see the line above.
+    j.downloadedKb = e.total > 0 ? Math.min(e.downloaded || 0, e.total) : (e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
     j.speedKb = e.speed || 0; j.eta = e.eta || '';
     paintJobProgress(j);
     updateOverall();
@@ -1338,6 +1346,7 @@ function mountPreview(mount, info, sourceUrl) {
     duration: info.duration || 0,
     thumb: info.thumb, subLang: subSel ? subSel.value || '' : '',
     ...(info.directMap ? { directMap: info.directMap } : {}),
+    ...(info.directManifest ? { directManifest: true } : {}),
     subLangs: (info.subtitles || []).map((s) => s.lang),
     subAutoLangs: (info.autoSubtitles || []).map((s) => s.lang),
     // The mode follows the one subtitle choice: a language means
@@ -2406,7 +2415,12 @@ function openSite(name, domainOverride, displayName) {
   extra.innerHTML = '';
   // The five main platforms also have a rich dedicated section (search,
   // listings, capability chips) - link it from their site page.
-  const majorOf = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x' }[name];
+  // Round 8: Reddit and Vimeo join them - their site pages carry
+  // the login button (paintSiteLoginBtn) and this link to their
+  // platform page, so the in-app sign-in is reachable from a
+  // pasted link. The lookup is lowercase: openSite receives
+  // 'Reddit' for the service and 'vimeo.com' for the host.
+  const majorOf = { youtube: 'youtube', pinterest: 'pinterest', instagram: 'instagram', tiktok: 'tiktok', twitter: 'x', reddit: 'reddit', vimeo: 'vimeo', 'vimeo.com': 'vimeo' }[String(name || '').trim().toLowerCase()];
   // Round 7, item 22: the button below the connection card is the
   // account login on the five login-capable platforms, and nothing
   // at all on any other site (see paintSiteLoginBtn).
@@ -2531,6 +2545,10 @@ function enqueueFailedRow(url, message) {
   jobs.set(id, j);
   renderQueueItem(j);
   pushHistory(j);
+  persistQueue(); // failed rows are persisted too: their record (and
+  // the retry button on their row) must survive a restart, the
+  // same as any other queue row (persistQueue's filter keeps
+  // 'failed'). Before this, a failed row only lived in memory.
 }
 
 /**
@@ -2560,6 +2578,7 @@ async function enqueueBatch(urls) {
           url, title: info.title, platform, thumb: info.thumb, kind: 'video',
           formatId: 'best', formatLabel: T.qualityBest,
           ...(info.directMap ? { directMap: info.directMap } : {}),
+          ...(info.directManifest ? { directManifest: true } : {}),
         });
         added++;
       } else if (info && info.type === 'image') {
@@ -2682,10 +2701,15 @@ function friendlyError(raw, url) {
   if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
-  // Reddit needs a signed-in account and the app has no Reddit
-  // login path to offer (round 7, item 34): say so plainly
-  // instead of the generic "sign in" hint.
+  // Reddit needs a signed-in account - the in-app login on the
+  // Reddit page is the path (round 8), so say that instead of
+  // the generic "sign in" hint.
   if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies/i.test(m)) return T.redditLoginNeeded || m;
+  // Vimeo needs a signed-in account for every video now (round 8):
+  // yt-dlp's "The web client only works when logged-in" maps to
+  // the Vimeo login hint, same as Reddit's above.
+  if (/vimeo\.com/i.test(String(url || '')) && /only works when logged-in|login required|sign in|cookies/i.test(m)) return T.vimeoLoginNeeded || m;
+  if (/aparat-channel-not-found/.test(m)) return T.aparatChannelNotFound || m;
   if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
   // A raw internal error (a TypeError from our own code, say) is
   // never the user's answer: collapse it to the plain message
@@ -2790,7 +2814,11 @@ async function startFetch(raw, dest, from) {
         // would hit the same wall and only double the wait, and the
         // user deserves the bot-check hint friendlyError maps this
         // error to, not a bare failure after minutes of spinner.
-        if (e && /ig-account-needed|github-not-found|play-paid|play-not-found|play-not-supported|play-service-down|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        // A GitHub rate limit is terminal the same way (r8b): the
+        // main process already tells it apart from a missing
+        // release, and swallowing it here showed the generic
+        // fetch-failed text instead of the rate-limit message.
+        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };

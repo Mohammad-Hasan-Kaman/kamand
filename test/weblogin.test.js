@@ -22,8 +22,8 @@ function cookie(over) {
   };
 }
 
-test('specs: the four yt-dlp platforms, unique partitions, https login pages', () => {
-  assert.deepEqual(W.PLATFORM_IDS, ['youtube', 'tiktok', 'x', 'pinterest']);
+test('specs: the six yt-dlp platforms, unique partitions, https login pages', () => {
+  assert.deepEqual(W.PLATFORM_IDS, ['youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']);
   const parts = new Set();
   for (const id of W.PLATFORM_IDS) {
     const s = W.specFor(id);
@@ -113,4 +113,27 @@ test('sessionFileText: null without a session, a full file with one', () => {
   assert.equal(W.sessionFileText([cookie({ name: 'csrftoken', domain: '.pinterest.com' })], pin, NOW), null);
   const text = W.sessionFileText([cookie({ name: '_pinterest_sess', value: 's', domain: '.pinterest.com' })], pin, NOW);
   assert.match(text, /_pinterest_sess\ts/);
+});
+
+test('round 8: Reddit session is reddit_session on reddit.com', () => {
+  const rd = W.specFor('reddit');
+  assert.equal(rd.loginUrl, 'https://www.reddit.com/login/');
+  assert.equal(W.partitionFor('reddit'), 'persist:kaman-reddit');
+  assert.equal(W.hasSession([cookie({ name: 'reddit_session', value: 'abc', domain: '.reddit.com' })], rd, NOW), true);
+  assert.equal(W.hasSession([cookie({ name: 'reddit_session', value: 'abc', domain: '.www.reddit.com' })], rd, NOW), true);
+  // Any other Reddit cookie is not a session.
+  assert.equal(W.hasSession([cookie({ name: 'token', value: 'abc', domain: '.reddit.com' })], rd, NOW), false);
+  assert.equal(W.hasSession([cookie({ name: 'reddit_session', value: 'abc', domain: '.notreddit.com' })], rd, NOW), false);
+  const text = W.sessionFileText([cookie({ name: 'reddit_session', value: 's', domain: '.reddit.com' })], rd, NOW);
+  assert.match(text, /reddit_session\ts/);
+});
+
+test('round 8: Vimeo session is the vimeo cookie on vimeo.com', () => {
+  const vm = W.specFor('vimeo');
+  assert.equal(vm.loginUrl, 'https://vimeo.com/log_in');
+  assert.equal(W.partitionFor('vimeo'), 'persist:kaman-vimeo');
+  assert.equal(W.hasSession([cookie({ name: 'vimeo', value: 'abc', domain: '.vimeo.com' })], vm, NOW), true);
+  assert.equal(W.hasSession([cookie({ name: 'vimeo', value: 'abc', domain: '.player.vimeo.com' })], vm, NOW), true);
+  assert.equal(W.hasSession([cookie({ name: 'vimeo_gdpr', value: 'abc', domain: '.vimeo.com' })], vm, NOW), false);
+  assert.equal(W.hasSession([cookie({ name: 'vimeo', value: 'abc', domain: '.notvimeo.com' })], vm, NOW), false);
 });

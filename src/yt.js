@@ -13,6 +13,7 @@ const https = require('https');
 const http = require('http');
 const aparat = require('./aparat');
 const pinterest = require('./pinterest');
+const reddit = require('./reddit');
 const { isBlocked } = require('./providers');
 const files = require('./files');
 
@@ -136,7 +137,23 @@ function isTransportError(msg) {
     // 8/8 downloads in ~4 s while the system proxy was alive.
     || /failed to establish a new connection/i.test(m)
     || /actively refused/i.test(m)
-    || /could not connect to server/i.test(m);
+    || /could not connect to server/i.test(m)
+    // A TLS failure is a route property, not a video property
+    // (round 8, bug sweep): a middlebox doing TLS interception
+    // (corporate MITM proxy, some ISPs/VPNs) makes the direct
+    // attempt die with CERTIFICATE_VERIFY_FAILED / WRONG_VERSION_
+    // NUMBER while the tunnel egress or the system proxy serves
+    // the same URL fine - verified on the VM 2026-12-04, where
+    // every urllib-based extractor failed direct with a self-
+    // signed-certificate error and the same URLs extracted
+    // cleanly through the proxy. Before, the ladder treated the
+    // SSL error as terminal and never tried another route, so
+    // the user only ever saw yt-dlp's raw SSL message.
+    || /certificate verify failed/i.test(m)
+    || /self-signed certificate/i.test(m)
+    || /WRONG_VERSION_NUMBER/i.test(m)
+    || /SSL routines/i.test(m)
+    || /SSL connect error/i.test(m);
 }
 
 /**
@@ -735,6 +752,33 @@ class YtdlpService extends EventEmitter {
         if (resolved) return resolved;
       } catch (_) { /* fall through to the stock extractor */ }
     }
+    // Aparat channel page (round 8): aparat.com/<username> lists
+    // the channel's videos as a pick-list (the playlist shape the
+    // renderer already mounts). A channel that does not exist
+    // throws aparat-channel-not-found - a terminal answer the
+    // renderer maps to its own message, never the stock
+    // extractor's generic failure. Any other failure (network)
+    // falls through to the stock path, as the video branch does.
+    if (aparat.isAparatChannelUrl(url)) {
+      try {
+        const resolved = await this._aparatChannelInfo(url);
+        if (resolved) return resolved;
+      } catch (e) {
+        if (e && e.message === 'aparat-channel-not-found') throw e;
+        /* fall through to the stock extractor */
+      }
+    }
+    // A bare Reddit media link (round 8): v.redd.it/<id> resolves
+    // through its DASH manifest, which serves anonymously - the
+    // post page itself is login-walled, so this is the only
+    // anonymous Reddit path. A manifest miss falls through to
+    // the stock extractor, which reports the login error.
+    if (reddit.isRedditMediaUrl(url)) {
+      try {
+        const resolved = await this._redditMpdInfo(url, proxy);
+        if (resolved) return resolved;
+      } catch (_) { /* fall through to the stock extractor */ }
+    }
     // Short-lived cache + in-flight dedupe: the preview, the quality
     // picker and the detail view all ask for the same URL within seconds
     // of each other, and a full extraction is the slowest call in the app.
@@ -827,6 +871,12 @@ class YtdlpService extends EventEmitter {
   }
 
   async playlist(url, proxy, opts) {
+    // Aparat channel pages resolve through Aparat's own API, not
+    // yt-dlp (round 8) - the same pick-list shape info() returns.
+    if (aparat.isAparatChannelUrl(url)) {
+      const resolved = await this._aparatChannelInfo(url);
+      if (resolved) return resolved;
+    }
     return this._withTunnelFallback(async (routeProxy) => {
       const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
       const stdout = await this._exec(args, 120000);
@@ -1029,6 +1079,134 @@ class YtdlpService extends EventEmitter {
     return aparat.parseAparatInfo(json, url);
   }
 
+  /**
+   * Resolve an Aparat channel page into the playlist shape the
+   * renderer mounts as a pick-list (round 8): the profile for the
+   * channel's name, then the newest videos, five pages of ten.
+   * Throws Error('aparat-channel-not-found') when the profile
+   * endpoint answers 404 (unknown username); any other failure
+   * returns null so the caller falls through to the stock path.
+   */
+  async _aparatChannelInfo(url) {
+    const user = aparat.aparatChannelUser(url);
+    if (!user) return null;
+    let profile = null;
+    try {
+      profile = await this._fetchJson(
+        `https://www.aparat.com/api/v0/users/username/${encodeURIComponent(user)}`, 20000);
+    } catch (e) {
+      if (e && /HTTP 404/.test(String(e.message || ''))) throw new Error('aparat-channel-not-found');
+      return null;
+    }
+    const prof = aparat.parseAparatChannelProfile(profile);
+    if (!prof) return null;
+    const entries = [];
+    for (let page = 1; page <= 5 && entries.length < 50; page++) {
+      let json = null;
+      try {
+        json = await this._fetchJson(
+          `https://www.aparat.com/api/fa/v1/user/video/last_videos_more/username/${encodeURIComponent(user)}/page/${page}/perpage/10`, 20000);
+      } catch (e) {
+        if (e && /HTTP 404/.test(String(e.message || ''))) throw new Error('aparat-channel-not-found');
+        break;
+      }
+      const videos = aparat.parseAparatChannelVideos(json);
+      if (!videos.length) break;
+      for (const v of videos) {
+        if (entries.some((e) => e.id === v.uid)) continue;
+        entries.push({
+          idx: entries.length,
+          id: v.uid,
+          url: v.url,
+          title: v.title,
+          uploader: v.uploader || prof.name,
+          duration: v.duration,
+          thumb: v.thumb,
+          views: v.views,
+        });
+      }
+      if (videos.length < 10) break;
+    }
+    if (!entries.length) return null;
+    return {
+      type: 'playlist',
+      id: user,
+      title: prof.name,
+      url,
+      uploader: prof.name,
+      entries,
+    };
+  }
+
+  /**
+   * Resolve a bare v.redd.it media link through its DASH manifest
+   * (round 8): the manifest is the only anonymous Reddit read.
+   * The download runs yt-dlp on the manifest URL (directManifest),
+   * so the info carries the manifest as the direct URL for every
+   * height it lists. Returns null when the manifest cannot be
+   * fetched or parsed - the caller then falls through to the
+   * stock extractor and its login error.
+   */
+  async _redditMpdInfo(url, proxy) {
+    const id = reddit.redditVideoId(url);
+    if (!id) return null;
+    const mpdUrl = reddit.redditMpdUrl(id);
+    const xml = await this._fetchText(mpdUrl, proxy);
+    const parsed = xml ? reddit.parseRedditMpd(xml) : null;
+    if (!parsed) return null;
+    const qualities = parsed.heights.map((h) => ({
+      formatId: `reddit-mpd-${h}`,
+      height: h,
+      fps: 30,
+      ext: 'mp4',
+      size: 0,
+      hdr: false,
+    }));
+    const directMap = {};
+    for (const h of parsed.heights) directMap[h] = mpdUrl;
+    return {
+      type: 'video',
+      id,
+      url,
+      title: `Reddit video ${id}`,
+      uploader: '',
+      views: 0,
+      duration: parsed.duration,
+      thumb: '',
+      uploadDate: '',
+      description: '',
+      subtitles: [],
+      autoSubtitles: [],
+      qualities,
+      audio: null,
+      resolvedFrom: 'reddit-mpd',
+      directMap,
+      directManifest: true,
+      bestHeight: parsed.heights[0],
+    };
+  }
+
+  /**
+   * Plain-text GET with system curl (the same transport _fetchPinPage
+   * uses: curl speaks the SOCKS tunnel natively, node https does
+   * not). Returns the body text, or null on any failure. Used for
+   * small manifests, never for media.
+   */
+  _fetchText(url, proxy) {
+    const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sS', '-L', '--max-time', '20',
+      '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
+    if (proxy) args.push('-x', String(proxy));
+    args.push(String(url));
+    return new Promise((resolve) => {
+      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) { resolve(null); return; }
+          resolve(String(stdout));
+        });
+    });
+  }
+
   /** Resolve a Pinterest image pin via the pin page itself (see
    *  src/pinterest.js). Video pins never get here - their yt-dlp
    *  extraction succeeds and info() returns before this fallback.
@@ -1145,18 +1323,26 @@ class YtdlpService extends EventEmitter {
   /* ------------------------------------------------------------ download */
 
   /**
-   * The direct file URL for a resolved download (Aparat): the info
-   * step resolved the page into a { height: direct mp4 URL } map, and
-   * the job's formatId picks the height ('aparat-720'); 'best' takes
-   * the highest. Returns null for ordinary jobs.
+   * The direct file URL for a resolved download (Aparat, Reddit
+   * manifest): the info step resolved the page into a { height:
+   * direct URL } map, and the job's formatId picks the height
+   * ('aparat-720', 'reddit-mpd-720'); 'best' takes the highest.
+   * Returns null for ordinary jobs.
    */
   _directUrlFor(job) {
     const map = job && job.directMap;
     if (!map || typeof map !== 'object') return null;
     const heights = Object.keys(map).map(Number).filter((n) => Number.isFinite(n)).sort((a, b) => b - a);
     if (!heights.length) return null;
-    const m = /^aparat-(\d+)$/.exec(String(job.formatId || ''));
+    const m = /^(?:aparat|reddit-mpd)-(\d+)$/.exec(String(job.formatId || ''));
     if (m && map[m[1]]) return map[m[1]];
+    // A quality cap (the playlist pick-list's selector) takes the
+    // highest height at or under it; without one, the highest.
+    const cap = parseInt(job.maxHeight, 10) || 0;
+    if (cap) {
+      const under = heights.filter((h) => h <= cap);
+      if (under.length) return map[under[0]];
+    }
     return map[heights[0]];
   }
 
@@ -1260,6 +1446,7 @@ class YtdlpService extends EventEmitter {
       // below). Without it a Pinterest image landed as "[aparat]".
       const vid = (job.sourceId && String(job.sourceId))
         || aparat.aparatHash(job.url)
+        || reddit.redditVideoId(job.url)
         || (isStreamUrl ? 'stream' : 'aparat');
       args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
         '--replace-in-metadata', 'id', '^.*$', String(vid));
@@ -1269,9 +1456,20 @@ class YtdlpService extends EventEmitter {
       // Resolved direct file (Aparat): the URL IS the file; no format
       // selection applies. Audio jobs still extract the audio track.
       if (isAudio) {
-        args.push('-f', 'best',
+        args.push('-f', job.directManifest ? 'bestaudio/best' : 'best',
           '--extract-audio', '--audio-format', 'm4a',
           '--audio-quality', '0', '-x');
+      } else if (job.directManifest) {
+        // A DASH manifest (Reddit): the URL is a ladder, not one
+        // file - '-f best' would take the best video-only format
+        // and drop the audio. Pick video+audio, capped at the
+        // height the job names (quality pick or playlist cap).
+        const pick = /^(?:reddit-mpd)-(\d+)$/.exec(String(job.formatId || ''));
+        const cap = (pick && parseInt(pick[1], 10))
+          || parseInt(job.maxHeight, 10) || 0;
+        args.push('-f', cap
+          ? `bestvideo[height<=${cap}]+bestaudio/best`
+          : 'bestvideo+bestaudio/best');
       } else {
         args.push('-f', 'best');
       }
@@ -1623,7 +1821,13 @@ class YtdlpService extends EventEmitter {
         lastProgress = Date.now();
         let tot = 0;
         let down = 0;
-        for (const p of parts) { tot += p.totalKb || 0; down += p.downKb || 0; }
+        // Display total = the LATEST estimate per part (finalKb), not
+        // the biggest one ever seen (totalKb): HLS/DASH totals balloon
+        // mid-download (12 -> 47 MiB before settling at 6.18 for a
+        // 5.64 MiB file), and summing the maxima showed e.g. ~38 MB
+        // for a ~5.5 MB SoundCloud track (round 8, item 5). Each
+        // part's downloaded is clamped to its own display total.
+        for (const p of parts) { const t = p.finalKb || p.totalKb || 0; tot += t; down += Math.min(p.downKb || 0, t); }
         if (!tot) return;
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
         const bucket = Math.floor(shownPct * 10);
@@ -1668,7 +1872,10 @@ class YtdlpService extends EventEmitter {
             // balloon mid-download, so the completion size check must
             // use the last estimate, not the biggest one.
             p.finalKb = aria.totalKb;
-            p.downKb = Math.max(p.downKb, Math.min(aria.downKb, p.totalKb || aria.downKb));
+            // Downloaded is the aria2c figure, clamped to the LATEST
+            // total (round 8, item 5): the old Math.max against the
+            // max total kept the inflated peak on screen.
+            p.downKb = Math.min(aria.downKb, p.finalKb || aria.totalKb);
             pushProgress(aria.speedKb, aria.eta);
             continue;
           }
@@ -1680,7 +1887,10 @@ class YtdlpService extends EventEmitter {
             const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
             if (totalKb > p.totalKb) p.totalKb = totalKb;
             p.finalKb = totalKb; // latest estimate (see the aria branch)
-            p.downKb = Math.max(p.downKb, (p.totalKb || totalKb) * (parseFloat(m[1]) / 100));
+            // Downloaded from the LATEST total, not the max (round 8,
+            // item 5): the old (p.totalKb * pct) kept the ballooned
+            // peak - e.g. 50% of a 47 MiB phantom total for a 6 MiB file.
+            p.downKb = (p.finalKb || totalKb) * (parseFloat(m[1]) / 100);
             pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
             lastProgress = Date.now();

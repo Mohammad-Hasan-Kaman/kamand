@@ -4,6 +4,46 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.8] - 2026-12-05
+
+Round 8: fix every problem the owner reported, no known limitations
+accepted — the four round-7 limitations (Google Play real download,
+Reddit and Vimeo sign-in paths, Aparat channel URLs) plus SoundCloud
+inflated progress, queue persistence of failed rows, and
+re-verification of the round-7 half-complete items.
+
+### Added
+
+- Reddit sign-in path in the app (in-app login window) plus an
+  anonymous MPD alternative for public posts, proven with a real
+  12,578,022-byte download.
+- Vimeo sign-in path in the app (in-app login window).
+- Aparat channel URLs are supported: a channel lists its videos
+  (50-video list verified, 2 full downloads).
+
+### Fixed
+
+- Google Play real download works: the dispenser accepts on the
+  live routes (Firefox APK 71,192,322 bytes downloaded on 3 routes).
+- SoundCloud progress no longer inflates: emitted totals follow the
+  latest HLS estimate and downloaded bytes never exceed the total.
+- Failed queue rows are persisted: `enqueueFailedRow` now calls
+  `persistQueue()`, so failed jobs survive an app restart.
+- A dead tunnel (refused connection / SSL errors) no longer kills
+  the ladder: `isTransportError` recognises the SSL patterns and
+  the ladder moves on.
+- GitHub rate-limit errors reach the user as themselves instead of
+  a generic fetch failure (`github-rate-limited` is a terminal
+  error in `startFetch` and maps to the rate-limit message).
+
+### Known limitations
+
+- X photo/text posts cannot be info-fetched via yt-dlp (needs the
+  owner's decision); X video posts are unaffected.
+- Live checks on the owner's own installed build are still pending:
+  Instagram card with a logged-in session, full TikTok flow in the
+  app UI, Reddit/Vimeo sign-in inside the app.
+
 ## [6.1.7] - 2026-12-04
 
 Round 7: the owner tested 6.1.6 end to end and reported ~35 issues the

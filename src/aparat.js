@@ -36,6 +36,99 @@ function isAparatUrl(url) {
 }
 
 /**
+ * Channel pages (round 8): aparat.com/<username> is a channel, not
+ * a video - its videos list through Aparat's own JSON API, the same
+ * family the video resolver uses. The old /etc/api/videoByUser
+ * endpoint answers 503 now; the web app's current endpoints answer
+ * (verified 2026-12-04, VM and the owner's PC):
+ *
+ *   GET https://www.aparat.com/api/v0/users/username/<user>
+ *       -> the profile (name, video_cnt, followers)
+ *   GET https://www.aparat.com/api/fa/v1/user/video/last_videos_more/username/<user>/page/<n>/perpage/10
+ *       -> one page of the channel's videos, newest first
+ *
+ * A single path segment that is not a site page (home, search, ...)
+ * is a username. Unknown usernames answer 404 with
+ * {"errors":[{"status":404,"detail":"page not found"}]} on both
+ * endpoints, which the info step reports as aparat-channel-not-found.
+ */
+const APARAT_RESERVED = new Set([
+  'v', 'home', 'search', 'categories', 'live', 'login', 'register',
+  'upload', 'trending', 'watch', 'embed', 'api', 'etc', 'page',
+  'tag', 'video', 'channel', 'channels', 'playlist', 'music',
+  'kids', 'news', 'faq', 'about', 'contact', 'terms', 'privacy',
+  'dmca', 'advertise', 'creators', 'blog', 'help', 'sitemap',
+]);
+
+/** The channel username of an aparat.com/<username> URL, or null. */
+function aparatChannelUser(url) {
+  if (!/(^|\.)aparat\.com$/.test(hostOf(url))) return null;
+  try {
+    const seg = new URL(String(url)).pathname.split('/').filter(Boolean);
+    if (seg.length !== 1) return null;
+    const name = seg[0];
+    if (APARAT_RESERVED.has(name.toLowerCase())) return null;
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.\-]*$/.test(name)) return null;
+    return name;
+  } catch (_) { /* not a URL */ }
+  return null;
+}
+
+function isAparatChannelUrl(url) {
+  return !!aparatChannelUser(url);
+}
+
+/**
+ * Shape a channel-videos page (/api/fa/v1/.../last_videos_more)
+ * into [{ uid, title, duration, views, thumb, uploader, url }].
+ * The page's data row lists its videos in order through
+ * relationships.video; the included Video items carry the fields.
+ * Falls back to included order when the row is absent.
+ */
+function parseAparatChannelVideos(json) {
+  const included = Array.isArray(json && json.included) ? json.included : [];
+  const byId = new Map();
+  for (const it of included) {
+    if (!it || it.type !== 'Video' || !it.attributes || !it.attributes.uid) continue;
+    const a = it.attributes;
+    byId.set(String(it.id), {
+      uid: String(a.uid),
+      title: String(a.title || ''),
+      duration: Number(a.duration) || 0,
+      views: Number(a.visit_cnt_int) || 0,
+      thumb: String(a.big_poster || a.small_poster || ''),
+      uploader: String(a.username || a.sender_name || ''),
+      url: `https://www.aparat.com/v/${a.uid}`,
+    });
+  }
+  if (!byId.size) return [];
+  const rows = Array.isArray(json && json.data) ? json.data : [];
+  const order = [];
+  for (const row of rows) {
+    const rel = (row && row.relationships && row.relationships.video && row.relationships.video.data) || [];
+    for (const ref of rel) {
+      if (ref && byId.has(String(ref.id))) order.push(byId.get(String(ref.id)));
+    }
+  }
+  if (order.length) return order;
+  return [...byId.values()];
+}
+
+/** Shape a channel profile (/api/v0/users/username/<user>). */
+function parseAparatChannelProfile(json) {
+  const d = (json && json.data) || null;
+  if (!d || !d.username) return null;
+  return {
+    username: String(d.username),
+    name: String(d.name || d.username),
+    videoCount: Number(d.video_cnt) || 0,
+    followers: Number(d.follower_cnt_num) || 0,
+    description: String(d.description || ''),
+    thumb: String(d.pic_m || d.pic_s || ''),
+  };
+}
+
+/**
  * Shape an /etc/api/video response into the info object the renderer
  * already understands (same shape as YtdlpService._videoShape), with
  * two additions:
@@ -97,4 +190,4 @@ function parseAparatInfo(json, pageUrl) {
   };
 }
 
-module.exports = { aparatHash, isAparatUrl, parseAparatInfo };
+module.exports = { aparatHash, isAparatUrl, parseAparatInfo, aparatChannelUser, isAparatChannelUrl, parseAparatChannelVideos, parseAparatChannelProfile };

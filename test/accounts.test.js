@@ -27,12 +27,12 @@ test('weblogin generalizes: the yt-dlp platforms resolve to their platform id', 
   // every platform that restricts anonymous downloads offers it,
   // and the main process turns the id into that platform's
   // derived cookies file.
-  for (const id of ['youtube', 'tiktok', 'x', 'pinterest']) {
+  for (const id of ['youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']) {
     const map = { [id]: { mode: 'weblogin', browser: 'chrome', cookiesFile: '' } };
     assert.deepEqual(A.resolveForPlatform(map, id), { webLogin: id }, id);
     assert.equal(A.modeOf(map, id), 'weblogin', id);
   }
-  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest']);
+  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']);
 });
 
 test('a stored weblogin on a platform without an in-app login resolves to nothing', () => {
@@ -87,7 +87,7 @@ test("resolveForUrl: directory ('web') sites get NO account options", () => {
   // Even a (hypothetical) 'web' entry must not apply: only real
   // platform pages carry account access.
   const map = { web: { mode: 'browser', browser: 'chrome', cookiesFile: '' } };
-  assert.equal(A.resolveForUrl(map, 'https://vimeo.com/123', detect), null);
+  assert.equal(A.resolveForUrl(map, 'https://www.dailymotion.com/video/x123', detect), null);
   assert.equal(A.resolveForUrl(map, 'not a url', detect), null);
   assert.equal(A.resolveForUrl(map, '', detect), null);
 });

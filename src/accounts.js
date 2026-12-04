@@ -15,9 +15,10 @@
  * It resolves per platform:
  *   - Instagram -> { igWebLogin: true }: the main process serves
  *     the session it stored from that window to the api/v1 calls.
- *   - YouTube / TikTok / X / Pinterest -> { webLogin: <id> }: the
- *     main process turns that platform's login-window session into
- *     a cookies file and feeds it through the file plumbing below.
+ *   - YouTube / TikTok / X / Pinterest / Reddit / Vimeo ->
+ *     { webLogin: <id> }: the main process turns that platform's
+ *     login-window session into a cookies file and feeds it
+ *     through the file plumbing below.
  *
  * The default for every platform is 'off'. Directory ('web') sites
  * and non-platform URLs get NO account options at all. Resolution
@@ -39,9 +40,9 @@ const MODES = ['off', 'browser', 'file', 'weblogin'];
 /**
  * Platforms whose page offers the in-app login: every platform
  * that restricts downloads in free/anonymous mode. Instagram is
- * served by src/ig.js; the other four by src/weblogin.js.
+ * served by src/ig.js; the other six by src/weblogin.js.
  */
-const WEBLOGIN_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'x', 'pinterest'];
+const WEBLOGIN_PLATFORMS = ['instagram', 'youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo'];
 
 /**
  * Resolve the account opts for one platform id.

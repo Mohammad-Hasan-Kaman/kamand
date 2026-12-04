@@ -44,7 +44,7 @@ test('routeIdForUrl: aparat, platforms, web fallback', () => {
   assert.equal(R.routeIdForUrl('https://aparat.com/v/abc123', detect), 'aparat');
   assert.equal(R.routeIdForUrl('https://www.youtube.com/watch?v=1', detect), 'youtube');
   assert.equal(R.routeIdForUrl('https://www.tiktok.com/@x/video/1', detect), 'tiktok');
-  assert.equal(R.routeIdForUrl('https://vimeo.com/123', detect), 'web');
+  assert.equal(R.routeIdForUrl('https://vimeo.com/123', detect), 'vimeo');
   assert.equal(R.routeIdForUrl('not a url', detect), 'web');
   assert.equal(R.routeIdForUrl('', detect), 'web');
 });

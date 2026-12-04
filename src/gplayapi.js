@@ -61,6 +61,7 @@ function createPlayClient(deps) {
   const profiles = deps.profiles || PROFILES;
 
   async function fetchSession() {
+    let lastRefusal = 0;
     for (const dispenser of dispensers) {
       for (const profile of profiles) {
         let res;
@@ -83,13 +84,22 @@ function createPlayClient(deps) {
           continue; // an unusable body: another profile may be accepted
         }
         if ([401, 403, 404, 503].includes(res.status)) {
-          // The dispenser answered and refused; no other profile
-          // changes who the pool is (the reference client's rule).
-          throw new PlayError('play-service-down', `dispenser refused (HTTP ${res.status})`);
+          // The dispenser answered and refused this device profile.
+          // Round 8 proved the refusal is per-egress, not
+          // per-profile (all four profiles got the same 403 on the
+          // VPN egress while the first profile minted a session
+          // direct and through the tunnel), so no other profile
+          // changes the answer - but another DISPENSER may still
+          // serve it, so fall through to the next one instead of
+          // throwing here. The last refusal status is kept for
+          // the error when no dispenser serves the session.
+          lastRefusal = res.status;
+          break; // next dispenser, not next profile
         }
         // Any other status: fall through to the next profile.
       }
     }
+    if (lastRefusal) throw new PlayError('play-service-down', `dispenser refused (HTTP ${lastRefusal})`);
     throw new PlayError('play-service-down', 'no dispenser issued a session');
   }
 

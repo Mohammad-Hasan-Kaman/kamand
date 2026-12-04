@@ -234,6 +234,40 @@ test('download args: aparat audio job extracts audio from the direct file', () =
   assert.equal(args[args.length - 1], 'https://cdn.example/v-720.mp4');
 });
 
+test('download args: Reddit manifest picks video+audio, capped at the chosen height (round 8)', () => {
+  const mpd = 'https://v.redd.it/61j51qvwkgwc1/DASHPlaylist.mpd';
+  const job = {
+    ...JOB, url: 'https://v.redd.it/61j51qvwkgwc1', title: 'Reddit video 61j51qvwkgwc1',
+    formatId: 'reddit-mpd-478', directMap: { 1276: mpd, 478: mpd, 390: mpd }, directManifest: true,
+  };
+  assert.equal(plain._directUrlFor(job), mpd);
+  const args = plain._downloadArgs(job, '', false, mpd);
+  assert.ok(args.includes('bestvideo[height<=478]+bestaudio/best'));
+  assert.ok(!args.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
+  // 'best' takes the manifest as-is with the uncapped selector.
+  const best = plain._downloadArgs({ ...job, formatId: 'best' }, '', false, mpd);
+  assert.ok(best.includes('bestvideo+bestaudio/best'));
+  // A playlist cap (maxHeight) applies to the manifest too.
+  const capped = plain._downloadArgs({ ...job, formatId: 'best', maxHeight: 480 }, '', false, mpd);
+  assert.ok(capped.includes('bestvideo[height<=480]+bestaudio/best'));
+  // The title/id pinning uses the Reddit video id, never '[aparat]'.
+  const i = args.indexOf('--replace-in-metadata');
+  assert.deepEqual(args.slice(i, i + 8), [
+    '--replace-in-metadata', 'title', '^.*$', 'Reddit video 61j51qvwkgwc1',
+    '--replace-in-metadata', 'id', '^.*$', '61j51qvwkgwc1',
+  ]);
+});
+
+test('download args: a playlist quality cap applies to direct-URL jobs (round 8)', () => {
+  const job = {
+    ...JOB, formatId: 'best', maxHeight: 360,
+    directMap: { 720: 'https://cdn.example/v-720.mp4', 360: 'https://cdn.example/v-360.mp4', 144: 'https://cdn.example/v-144.mp4' },
+  };
+  assert.equal(plain._directUrlFor(job), 'https://cdn.example/v-360.mp4');
+  assert.equal(plain._directUrlFor({ ...job, maxHeight: 100 }), 'https://cdn.example/v-720.mp4');
+  assert.equal(plain._directUrlFor({ ...job, maxHeight: 0 }), 'https://cdn.example/v-720.mp4');
+});
+
 test('the fromScan flag survives every hand-off to the engine (v4.9)', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
   assert.match(app, /fromScan: true/, 'the scan card flags its picks');

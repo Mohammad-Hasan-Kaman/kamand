@@ -840,27 +840,71 @@ async function playInfo(url, proxy) {
     if (res.ok) meta = gplay.parseStoreMeta(await res.text());
   } catch (_) { /* the icon is decoration; the protocol carries the card */ }
   const locales = gplay.deliveryLocales(state.get('language', 'fa'));
+  // The route ladder (v6.1.4 per-route retry, extended v6.1.8,
+  // round 8): a dispenser refusal is per-egress, not per-app -
+  // round 7 saw direct 403 while the tunnel minted a session,
+  // round 8 saw the VPN egress 403 while direct and two fresh
+  // tunnel draws all minted one - so a refusal on one route must
+  // not end the call, and the ladder must not stop at the routes
+  // the snapshot happened to offer. Per-APP verdicts
+  // (play-not-found, play-paid, play-not-supported) are the same
+  // on every route, so they still throw at once. A run out of
+  // routes reports play-service-down (the protocol's own
+  // contract: transport failures finally report as service-down).
+  const mode = state.get('tunnelMode', 'auto');
+  const pinned = !!(proxy && proxy !== 'direct-first');
   const attempts = proxy === 'direct-first' ? directFirstAttempts()
     : (proxy ? [withProxy(proxy)] : routeOrder());
+  const tried = new Set(attempts);
   let resolved = null;
-  for (const p of attempts) {
+  const tryResolve = async (p) => {
     try {
       resolved = await playClientFor(p).resolve(pkg, locales);
-      break;
+      return true;
     } catch (e) {
       // v6.1.4: a per-ROUTE refusal tries the next route, not just a
-      // transport failure. The dispenser is Cloudflare-403'd on the
-      // direct route today (2026-12-04) while the tunnel route
-      // resolves fine - but the old code threw play-service-down
-      // after the first route and never tried the tunnel. Per-APP
-      // verdicts (play-not-found, play-paid, play-not-supported)
-      // are the same on every route, so they still throw at once.
-      // A run out of routes reports play-service-down (the
-      // protocol's own contract: transport failures finally
-      // report as service-down).
-      if (e && (e.code === 'play-transport' || e.code === 'play-service-down')) continue;
+      // transport failure.
+      if (e && (e.code === 'play-transport' || e.code === 'play-service-down')) return false;
       throw new Error((e && e.code) || 'play-service-down');
     }
+  };
+  for (const p of attempts) {
+    if (await tryResolve(p)) break;
+  }
+  // The user's own OS proxy (their VPN), when the call was not
+  // pinned to a route - the step the engine ladder has had since
+  // v6.1.6 and this path never did. liveSystemProxy already
+  // returns '' in 'tunnel' mode and when nothing answers, so the
+  // mode rule lives there, not here.
+  if (!resolved && !pinned) {
+    const sp = await liveSystemProxy(gplay.DISPENSER_URLS[0]).catch(() => '');
+    if (sp && !tried.has(sp)) {
+      tried.add(sp);
+      await tryResolve(sp);
+    }
+  }
+  // One fresh tunnel draw: a new egress from the pool. This is the
+  // step the round-7 failure needed - the tunnel down at call
+  // time left only the direct route, which the dispenser was
+  // refusing that morning, and the call died although a fresh
+  // draw minted a session minutes later. The rebuild is the
+  // guarded one the watchdog uses, so overlapping callers share
+  // it instead of restarting twice; the wait is capped at 5
+  // minutes like the engine's fresh-draw hook, and a rebuild
+  // still running when the cap hits simply means this step has
+  // no proxy to try. 'direct' mode never starts the tunnel -
+  // that mode means the user's own connection only. A fresh
+  // proxy is tried even when its port matches an old one: the
+  // rebuild guarantees a new process behind it.
+  if (!resolved && !pinned && mode !== 'direct' && tunnel && typeof tunnel.rebuild === 'function') {
+    try {
+      await Promise.race([
+        tunnel.rebuild().catch(() => {}),
+        new Promise((r) => setTimeout(r, 300000)),
+      ]);
+    } catch (_) { /* the step below reads the live state */ }
+    const fresh = (tunnel.usingTunnel && tunnel.port) ? tunnel.proxyUrl() : '';
+    if (fresh) await tryResolve(fresh);
   }
   if (!resolved) throw new Error('play-service-down');
   const { details, delivery } = resolved;

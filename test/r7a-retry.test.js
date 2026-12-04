@@ -23,3 +23,18 @@ test('isTransportError: the old wordings still match, terminal errors still do n
   assert.equal(isInfoRetryable('ERROR: [youtube] dQw4w9WgXcQ: Private video', false), false);
   assert.equal(isInfoRetryable('Video unavailable', false), false);
 });
+
+/**
+ * Round 8, bug sweep: a TLS failure is a route problem, not a
+ * video problem. The direct attempt dies with an SSL error where
+ * a middlebox intercepts TLS, while another egress serves the
+ * same URL - so the ladders must rotate instead of failing at
+ * once with yt-dlp's raw SSL message.
+ */
+test('isTransportError: TLS interception errors are retryable', () => {
+  assert.equal(isTransportError("ERROR: [youtube] dQw4w9WgXcQ: Unable to download API page: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain (_ssl.c:1085)"), true);
+  assert.equal(isTransportError("ERROR: [soundcloud] deadmau5/strobe-club-edit: Unable to download JSON metadata: [SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1085)"), true);
+  assert.equal(isTransportError('ERROR: [TikTok] 1: Unable to download webpage: Failed to perform, curl: (35) error:0A00010B:SSL routines::wrong version number'), true);
+  assert.equal(isTransportError('ERROR: [facebook] 1: Unable to download webpage: SSL certificate problem: self-signed certificate'), true);
+  assert.equal(isInfoRetryable('[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain', false), true);
+});

@@ -205,14 +205,38 @@ const PROVIDERS = [
     },
   },
   {
-    // Reddit (v6.1.7, round 7).
+    // Reddit (v6.1.7, round 7). Round 8: every reddit.com post
+    // link needs a signed-in account (yt-dlp: "Account
+    // authentication is required") - the in-app login in
+    // src/weblogin.js is the path, and the flag below says so.
+    // A bare v.redd.it media link is the exception: its files
+    // serve anonymously (src/reddit.js).
     id: 'reddit',
     nameKey: 'svcReddit',
     hosts: ['reddit.com', 'redd.it'],
-    features: [],
+    features: ['featLogin'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
       qualities: true, audioExtract: false, collections: false,
+      loginMayBeRequired: true,
+    },
+  },
+  {
+    // Vimeo (round 8): yt-dlp 2026.11.23 refuses every video
+    // anonymously - "The web client only works when logged-in" -
+    // so Vimeo is a login platform like Instagram, with its
+    // in-app login in src/weblogin.js. Vimeo was pruned from the
+    // Home grid in v4.7 (owner's order) and stays pruned: the
+    // entry gives pasted links their platform page and login row,
+    // not a tile.
+    id: 'vimeo',
+    nameKey: 'svcVimeo',
+    hosts: ['vimeo.com'],
+    features: ['featLogin'],
+    capabilities: {
+      search: false, playlists: true, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, collections: false,
+      loginMayBeRequired: true,
     },
   },
 ];

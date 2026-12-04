@@ -8,7 +8,7 @@
  * capability is NOT Instagram-only - it applies to EVERY platform
  * that restricts downloads in free/anonymous mode. This module is
  * the pure half for the yt-dlp platforms (YouTube, TikTok, X,
- * Pinterest):
+ * Pinterest, Reddit, Vimeo):
  *
  *   - one spec per platform: its real login page, the cookie
  *     domains that belong to it, the cookie name(s) whose presence
@@ -80,6 +80,40 @@ const PLATFORMS = {
     hostPattern: /(^|\.)pinterest\.(?:[a-z]{2,}|co\.[a-z]{2,}|com\.[a-z]{2,})$/,
     sessionCookies: ['_pinterest_sess'],
     challengePattern: /(challenge|verification|blocked)/i,
+    userAgent: CHROME_UA,
+  },
+  reddit: {
+    // Round 8: Reddit's post pages answer anonymous requests
+    // with a 403 Blocked page (verified 2026-12-04, VM and the
+    // owner's PC) and yt-dlp reports "Account authentication is
+    // required" for every post URL - there is no anonymous path
+    // for a reddit.com link. The session cookie yt-dlp needs is
+    // reddit_session; with it the extractor reads the post JSON
+    // again. A bare v.redd.it media link is the exception - its
+    // files serve anonymously (src/reddit.js) - so the login is
+    // only needed for reddit.com post links.
+    title: 'Reddit',
+    loginUrl: 'https://www.reddit.com/login/',
+    domains: ['reddit.com'],
+    sessionCookies: ['reddit_session'],
+    challengePattern: /(challenge|two_factor|2fa|verification)/i,
+    userAgent: CHROME_UA,
+  },
+  vimeo: {
+    // Round 8: Vimeo's web client only works when logged in -
+    // yt-dlp 2026.11.23 refuses EVERY public video anonymously
+    // with "The web client only works when logged-in" (verified
+    // 2026-12-04 on the owner's PC, bundled binary, five video
+    // ids). The session cookie is 'vimeo'; with it the extractor
+    // reads public, unlisted and on-demand videos again. The
+    // player-config endpoint is NOT a fallback: it 403s about
+    // half the public videos and is unreachable from the PC
+    // direct, so it cannot carry the anonymous case either.
+    title: 'Vimeo',
+    loginUrl: 'https://vimeo.com/log_in',
+    domains: ['vimeo.com'],
+    sessionCookies: ['vimeo'],
+    challengePattern: /(challenge|two_factor|verification|verify)/i,
     userAgent: CHROME_UA,
   },
 };

@@ -67,3 +67,75 @@ test('parseAparatInfo: no ladder -> single file_link fallback; empty -> null', (
   assert.equal(aparat.parseAparatInfo({}, 'https://www.aparat.com/v/abc'), null);
   assert.equal(aparat.parseAparatInfo(null, 'https://www.aparat.com/v/abc'), null);
 });
+
+test('aparatChannelUser: channel URLs yield the username, videos and site pages do not', () => {
+  assert.equal(aparat.aparatChannelUser('https://www.aparat.com/hosseinnumbera'), 'hosseinnumbera');
+  assert.equal(aparat.aparatChannelUser('https://aparat.com/irancell/'), 'irancell');
+  assert.equal(aparat.aparatChannelUser('https://www.aparat.com/v/j96oqjv'), null);
+  assert.equal(aparat.aparatChannelUser('https://www.aparat.com/home'), null);
+  assert.equal(aparat.aparatChannelUser('https://www.aparat.com/search'), null);
+  assert.equal(aparat.aparatChannelUser('https://www.aparat.com/hosseinnumbera/video/1'), null);
+  assert.equal(aparat.aparatChannelUser('https://www.youtube.com/@someone'), null);
+  assert.equal(aparat.isAparatChannelUrl('https://www.aparat.com/hosseinnumbera'), true);
+  assert.equal(aparat.isAparatChannelUrl('https://www.aparat.com/v/j96oqjv'), false);
+});
+
+/**
+ * Channel fixtures: trimmed from the real API answers captured
+ * 2026-12-04 for aparat.com/hosseinnumbera (page 1 of
+ * /api/fa/v1/user/video/last_videos_more, profile from
+ * /api/v0/users/username/hosseinnumbera).
+ */
+const CHANNEL_PAGE = {
+  data: [{
+    type: 'Row',
+    id: 1,
+    attributes: { title: { text: 'آخرین ویدیوها' }, total: 10 },
+    relationships: { video: { data: [
+      { type: 'Video', id: '14294447' },
+      { type: 'Video', id: '14294434' },
+    ] } },
+  }],
+  included: [
+    { type: 'channel', id: '4821895', attributes: { username: 'hosseinnumbera' } },
+    { type: 'Video', id: '14294434', attributes: {
+      uid: 'm23106w', title: 'ویدیو خیلی جالب و دیدنی', duration: '354',
+      visit_cnt_int: 562, username: 'hosseinnumbera', sender_name: 'HO3EiN',
+      big_poster: 'https://static.cdn.asset.aparat.com/avt/14294434-8357-l.jpg',
+    } },
+    { type: 'Video', id: '14294447', attributes: {
+      uid: 'jzut3', title: 'بهترین ویدیو های جالب و دیدنی', duration: '711',
+      visit_cnt_int: 17357, username: 'hosseinnumbera', sender_name: 'HO3EiN',
+      big_poster: 'https://static.cdn.asset.aparat.com/avt/14294447-8651-l.jpg',
+    } },
+  ],
+};
+
+test('parseAparatChannelVideos: row order wins, channel item ignored, /v/ links built', () => {
+  const videos = aparat.parseAparatChannelVideos(CHANNEL_PAGE);
+  assert.equal(videos.length, 2);
+  // Row order (14294447 first), not included order.
+  assert.equal(videos[0].uid, 'jzut3');
+  assert.equal(videos[0].title, 'بهترین ویدیو های جالب و دیدنی');
+  assert.equal(videos[0].duration, 711);
+  assert.equal(videos[0].views, 17357);
+  assert.equal(videos[0].url, 'https://www.aparat.com/v/jzut3');
+  assert.equal(videos[1].uid, 'm23106w');
+  assert.equal(videos[1].duration, 354);
+  assert.deepEqual(aparat.parseAparatChannelVideos({ data: [], included: [] }), []);
+  assert.deepEqual(aparat.parseAparatChannelVideos({}), []);
+  assert.deepEqual(aparat.parseAparatChannelVideos(null), []);
+});
+
+test('parseAparatChannelProfile: username, name, counts', () => {
+  const prof = aparat.parseAparatChannelProfile({ data: {
+    username: 'hosseinnumbera', name: 'HO3EiN', video_cnt: '663',
+    follower_cnt_num: 986, description: 'درباره کانال', pic_m: 'https://example/m.jpg',
+  } });
+  assert.equal(prof.username, 'hosseinnumbera');
+  assert.equal(prof.name, 'HO3EiN');
+  assert.equal(prof.videoCount, 663);
+  assert.equal(prof.followers, 986);
+  assert.equal(aparat.parseAparatChannelProfile({ errors: [{ status: 404 }] }), null);
+  assert.equal(aparat.parseAparatChannelProfile({}), null);
+});

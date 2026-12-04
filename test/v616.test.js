@@ -73,6 +73,22 @@ test('_withTunnelFallback: direct and tunnel time out, the system proxy answers'
   assert.deepEqual(seen, ['', TUNNEL_PROXY, SYSTEM_PROXY]);
 });
 
+test('_withTunnelFallback: direct and tunnel fail with an SSL error, the system proxy answers (round 8, bug sweep)', async () => {
+  const svc = svcWithHooks({
+    tunnel: async (fresh) => (fresh ? FRESH_PROXY : TUNNEL_PROXY),
+    system: async () => SYSTEM_PROXY,
+  });
+  const SSL_ERR = "ERROR: [soundcloud] deadmau5/strobe-club-edit: Unable to download JSON metadata: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain (_ssl.c:1085)";
+  const seen = [];
+  const out = await svc._withTunnelFallback(async (p) => {
+    seen.push(p);
+    if (p !== SYSTEM_PROXY) throw new Error(SSL_ERR);
+    return `ok:${p}`;
+  }, '', false, 'https://soundcloud.com/deadmau5/strobe-club-edit');
+  assert.equal(out, `ok:${SYSTEM_PROXY}`);
+  assert.deepEqual(seen, ['', TUNNEL_PROXY, SYSTEM_PROXY]);
+});
+
 test('_withTunnelFallback: the system step is skipped when no URL is passed', async () => {
   let systemCalls = 0;
   const svc = svcWithHooks({

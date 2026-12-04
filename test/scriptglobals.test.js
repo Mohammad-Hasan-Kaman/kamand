@@ -50,6 +50,6 @@ test('shared src scripts load together in one global scope (browser model)', () 
     assert.ok(sandbox[name] && typeof sandbox[name] === 'object', `${name} missing after script load`);
   }
   assert.equal(typeof sandbox.KamanProviders.getProvider, 'function');
-  assert.equal(sandbox.KamanProviders.getProvider('vimeo').id, 'web');
+  assert.equal(sandbox.KamanProviders.getProvider('vimeo').id, 'vimeo');
   assert.equal(sandbox.KamanSiteData.domainFor('ARDMediathek'), 'ardmediathek.de');
 });

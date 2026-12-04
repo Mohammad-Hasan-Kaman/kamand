@@ -97,6 +97,31 @@ test('ensureSession: rotates profiles on a soft refusal, stops dead on a hard on
   assert.equal(hard.calls.length, 1); // no rotation after a hard refusal
 });
 
+test('ensureSession: a refusing dispenser falls through to the next one', async () => {
+  const { http, calls } = scripted((req) => (req.url.includes('first.example')
+    ? { status: 403, body: Buffer.from('no') }
+    : { status: 200, body: Buffer.from(SESSION_JSON) }));
+  const client = createPlayClient({
+    http, profiles: [{ a: 1 }, { b: 2 }],
+    dispensers: ['https://first.example/api/auth', 'https://second.example/api/auth'],
+  });
+  const s = await client.ensureSession(false);
+  assert.equal(s.authToken, 'tok-1');
+  assert.equal(calls.length, 2); // profile 0 on the first, profile 0 on the second
+  assert.equal(calls[0].url, 'https://first.example/api/auth');
+  assert.equal(calls[1].url, 'https://second.example/api/auth');
+
+  const hard = scripted(() => ({ status: 403, body: Buffer.from('no') }));
+  const client2 = createPlayClient({
+    http: hard.http, profiles: [{ a: 1 }, { b: 2 }],
+    dispensers: ['https://first.example/api/auth', 'https://second.example/api/auth'],
+  });
+  await assert.rejects(() => client2.ensureSession(false),
+    (e) => e instanceof PlayError && e.code === 'play-service-down'
+      && /dispenser refused \(HTTP 403\)/.test(e.message));
+  assert.equal(hard.calls.length, 2); // one attempt per dispenser, no profile rotation
+});
+
 test('ensureSession: transport failure is a transport error, not a refusal', async () => {
   const http = async () => { const e = new Error('connect failed'); e.transport = true; throw e; };
   const client = createPlayClient({ http, profiles: [{ a: 1 }] });

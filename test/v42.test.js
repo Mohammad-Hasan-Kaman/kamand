@@ -162,11 +162,11 @@ test('v42 item9b: the in-app login is generalized to every restricted platform',
   const main = read('main.js');
   const preload = read('preload.js');
   const A = require('../src/accounts');
-  // The mode is offered on all five restricted platforms, first in
+  // The mode is offered on all seven restricted platforms, first in
   // the select, and resolves to the platform flag for the yt-dlp
-  // four (Instagram keeps its api/v1 session flag).
-  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest']);
-  for (const id of ['youtube', 'tiktok', 'x', 'pinterest']) {
+  // six (Instagram keeps its api/v1 session flag).
+  assert.deepEqual(A.WEBLOGIN_PLATFORMS, ['instagram', 'youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']);
+  for (const id of ['youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']) {
     assert.deepEqual(A.resolveForPlatform({ [id]: { mode: 'weblogin' } }, id), { webLogin: id }, id);
   }
   // Main: per-platform partitions + derived cookies file + the

@@ -44,7 +44,6 @@ test('detect: X and legacy Twitter URL forms', () => {
 });
 
 test('detect: unknown hosts fall back to the generic web provider', () => {
-  assert.equal(P.detect('https://vimeo.com/123456'), 'web');
   assert.equal(P.detect('https://example.com/some/video'), 'web');
   // lookalike hosts must not match a platform
   assert.equal(P.detect('https://notyoutube.com/watch?v=x'), 'web');
@@ -62,11 +61,18 @@ test('detect: non-URLs and non-http(s) input return null', () => {
 
 /* --------------------------------------------------------- providers -- */
 
-test('registry: exactly the sixteen platforms plus the web fallback', () => {
+test('detect: Vimeo is its own provider (round 8 login platform)', () => {
+  assert.equal(P.detect('https://vimeo.com/76979871'), 'vimeo');
+  assert.equal(P.detect('https://www.vimeo.com/ondemand/theriver2/99249041'), 'vimeo');
+  assert.equal(P.detect('https://player.vimeo.com/video/76979871'), 'vimeo');
+  assert.equal(P.detect('https://notvimeo.com/76979871'), 'web');
+});
+
+test('registry: exactly the seventeen platforms plus the web fallback', () => {
   assert.deepEqual(P.PROVIDERS.map((p) => p.id),
     ['youtube', 'pinterest', 'instagram', 'tiktok', 'x', 'play',
      'github', 'spotify', 'applemusic', 'linkedin', 'facebook',
-     'twitch', 'soundcloud', 'aparat', 'telegram', 'reddit']);
+     'twitch', 'soundcloud', 'aparat', 'telegram', 'reddit', 'vimeo']);
   assert.equal(P.FALLBACK.id, 'web');
   assert.equal(P.getProvider('nope').id, 'web');
   assert.equal(P.getProvider('youtube').id, 'youtube');
@@ -87,6 +93,10 @@ test('capabilities: flags match what the extractors really offer', () => {
     assert.equal(P.getCapabilities(id).search, false, `${id} has no in-app search`);
   }
   assert.equal(P.getCapabilities('instagram').loginMayBeRequired, true);
+  assert.equal(P.getCapabilities('reddit').loginMayBeRequired, true);
+  assert.equal(P.getCapabilities('vimeo').loginMayBeRequired, true);
+  assert.equal(P.getCapabilities('vimeo').audioExtract, true);
+  assert.equal(P.getProvider('vimeo').nameKey, 'svcVimeo');
   assert.equal(P.getCapabilities('instagram').qualities, false);
   assert.equal(P.getCapabilities('pinterest').images, true);
   assert.equal(P.getCapabilities('tiktok').audioExtract, true);
