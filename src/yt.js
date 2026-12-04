@@ -1257,6 +1257,8 @@ class YtdlpService extends EventEmitter {
     // no SOCKS support). If an aria2c run fails, the job retries once
     // with the native downloader before it may error out.
     let ariaRetried = false;
+    // The HLS fragment recovery (v6.1.4, PIN1): at most once per job.
+    let hlsRecovered = false;
     const run = (useAria, client) => {
       activeClient = client || null;
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls);
@@ -1541,9 +1543,28 @@ class YtdlpService extends EventEmitter {
         }).catch(() => ({ ok: true })); // a broken verifier must not hang the queue slot
         if (ctl.canceled) return; // F1/F2: cancel already spoke for this run
         if (!verdict.ok) {
-          this._ctls.delete(id);
-          send({ type: 'error', message: verdict.message });
-          return;
+          // HLS fragment recovery (v6.1.4, PIN1): a run whose HLS
+          // byte-ranges are shifted leaves its fragments on disk
+          // (.part-FragN.part) while the landed file is short or
+          // empty - the fragments ARE the complete media, just
+          // unmuxed. Try once per job to rebuild the file from
+          // them; a failed recovery falls through to the error
+          // below, so this can only turn a failure into a success,
+          // never the reverse.
+          let recovered = false;
+          if (!hlsRecovered && (job.kind === 'video' || job.kind === 'audio')) {
+            hlsRecovered = true;
+            const rec = await this._recoverHlsFragments({ job, outDir, lastDest }).catch(() => null);
+            if (rec && rec.ok) {
+              recovered = true;
+              send({ type: 'log', message: `recovered the complete file from ${rec.fragments} HLS fragments (${rec.duration}s, ${rec.size} bytes)` });
+            }
+          }
+          if (!recovered) {
+            this._ctls.delete(id);
+            send({ type: 'error', message: verdict.message });
+            return;
+          }
         }
         const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
         if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
@@ -1792,7 +1813,19 @@ class YtdlpService extends EventEmitter {
           return failIncomplete('the downloaded file could not be read back as media');
         }
         const wantDur = Number(job.duration) || 0;
-        if ((v.sawAlready || v.mergedPath) && wantDur > 0 && probe.duration < wantDur * 0.85) {
+        // v6.1.4: the duration check applies to EVERY probed media
+        // file, not only to already-downloaded or merged ones. The
+        // old precondition let the PIN1 ffmpeg-HLS retry through:
+        // that retry lands a direct single file (no [Merger] line,
+        // no already-downloaded), so the check was skipped exactly
+        // for the 2-second file of a 15-second video - and the job
+        // reported "done". Threshold 0.85, from measurements
+        // (2026-12-04): every known-good file probes within 0.4%
+        // of its expected duration (zoo 19.064/19, Bunny
+        // 634.624/634.62, TikTok 25.917/25.92, Aparat
+        // 265.613/265.61, PIN2 120.316/120.32, SoundCloud
+        // 176.608/176.61, muxed PIN1 15.019/15) - a 37x margin.
+        if (wantDur > 0 && probe.duration < wantDur * 0.85) {
           return failIncomplete('incomplete download: the file plays much shorter than the source');
         }
         if (job.kind === 'video' && v.mergedPath) {
@@ -1804,6 +1837,143 @@ class YtdlpService extends EventEmitter {
       }
     }
     return { ok: true, file, size };
+  }
+
+  /**
+   * Group yt-dlp HLS fragment parts by their fragment set:
+   * "<title>.<formatId>.mp4.part-Frag<N>.part" -> key
+   * "<title>.<formatId>.mp4". Returns a Map key -> [{ n, name }]
+   * with each list sorted by fragment number. Pure (no disk
+   * access beyond the names handed in).
+   */
+  _groupHlsFragments(names) {
+    const groups = new Map();
+    for (const name of names || []) {
+      const m = /^(.*)\.part-Frag(\d+)\.part$/i.exec(String(name));
+      if (!m) continue;
+      const key = m[1];
+      const n = parseInt(m[2], 10);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ n, name });
+    }
+    for (const list of groups.values()) list.sort((a, b) => a.n - b.n);
+    return groups;
+  }
+
+  /**
+   * Binary concatenation of fragment files in order (the
+   * fragments are fMP4 media segments without a standalone init:
+   * Frag1 carries ftyp+moov, so plain concatenation yields a
+   * valid file - proven on the PIN1 leftovers, 2026-12-04).
+   * Returns the byte count written. Synchronous: the caller
+   * probes the output right after.
+   */
+  _concatFragments(files, out) {
+    const fd = fs.openSync(out, 'w');
+    let bytes = 0;
+    try {
+      for (const f of files) {
+        const buf = fs.readFileSync(f);
+        fs.writeSync(fd, buf);
+        bytes += buf.length;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return bytes;
+  }
+
+  /**
+   * Rebuild a complete media file from on-disk HLS fragments
+   * (v6.1.4, Pinterest PIN1): the pin's HLS byte-ranges are
+   * shifted, so the native downloader rejects every fragment and
+   * the ffmpeg-HLS retry lands only the first ~2 s - but the
+   * full fragments sit on disk unmuxed. Group them per track,
+   * concat each group in fragment order, merge video+audio with
+   * ffmpeg stream-copy, and verify the result against the
+   * expected duration before it takes the failed file's name.
+   * Returns { ok: true, file, size, fragments, duration } or
+   * { ok: false }. Never throws; a failure leaves the fragments
+   * on disk for diagnosis or a manual mux.
+   */
+  async _recoverHlsFragments({ job, outDir, lastDest }) {
+    const rmQuiet = (p) => { try { fs.rmSync(p, { force: true }); } catch (_) { /* ignore */ } };
+    try {
+      const dir = lastDest ? path.dirname(lastDest) : outDir;
+      if (!dir || !lastDest) return { ok: false };
+      let names;
+      try { names = fs.readdirSync(dir); } catch (_) { return { ok: false }; }
+      const groups = this._groupHlsFragments(names);
+      if (groups.size === 0) return { ok: false };
+      const ffmpegDir = this.ffmpegDir();
+      if (!ffmpegDir) return { ok: false };
+      const ffmpeg = path.join(ffmpegDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+      if (!fs.existsSync(ffmpeg)) return { ok: false };
+      const isVideoJob = job.kind === 'video';
+      // Concat + probe each group; classify by what it carries.
+      // The format id is not trusted to tell video from audio
+      // (it varies per site) - the probe decides.
+      const temps = [];
+      let videoCombined = '';
+      let audioCombined = '';
+      let videoKey = '';
+      let audioKey = '';
+      let fragments = 0;
+      for (const [key, list] of groups) {
+        const combined = path.join(dir, `.r4-combined-${process.pid}-${temps.length}.tmp`);
+        this._concatFragments(list.map((f) => path.join(dir, f.name)), combined);
+        temps.push(combined);
+        fragments += list.length;
+        const probe = await this._probeMedia(combined);
+        if (!probe || !probe.streams || !(probe.duration > 0)) continue;
+        if (probe.hasVideo && !videoCombined) { videoCombined = combined; videoKey = key; }
+        else if (probe.hasAudio && !audioCombined) { audioCombined = combined; audioKey = key; }
+      }
+      const deliverable = isVideoJob ? videoCombined : (audioCombined || videoCombined);
+      if (!deliverable) { temps.forEach(rmQuiet); return { ok: false }; }
+      // Merge video+audio (stream copy + faststart - the exact
+      // command proven on the PIN1 leftovers), or take the single
+      // track as-is.
+      let merged = deliverable;
+      if (videoCombined && audioCombined) {
+        // The temp output needs a real media extension: ffmpeg
+        // chooses the muxer from it, and '.tmp' makes it refuse
+        // ("Unable to choose an output format"). Take the
+        // destination's extension (usually .mp4).
+        const ext = path.extname(lastDest) || '.mp4';
+        merged = path.join(dir, `.r4-merged-${process.pid}${ext}`);
+        temps.push(merged);
+        const code = await new Promise((resolve) => {
+          execFile(ffmpeg, ['-y', '-v', 'error', '-i', videoCombined, '-i', audioCombined, '-c', 'copy', '-movflags', '+faststart', merged],
+            { windowsHide: true, timeout: 120000 }, (err) => resolve(err ? 1 : 0));
+        });
+        if (code !== 0 || !fs.existsSync(merged)) { temps.forEach(rmQuiet); return { ok: false }; }
+      }
+      const probe = await this._probeMedia(merged);
+      const wantDur = Number(job.duration) || 0;
+      const good = probe && probe.streams > 0 && probe.duration > 0
+        && (!isVideoJob || probe.hasVideo)
+        && (!audioCombined || probe.hasAudio)
+        && (wantDur <= 0 || probe.duration >= wantDur * 0.85);
+      if (!good) { temps.forEach(rmQuiet); return { ok: false }; }
+      // Land it over the failed file (copy, not rename: the
+      // destination exists and a Windows rename refuses to
+      // overwrite it).
+      const size = fs.statSync(merged).size;
+      fs.copyFileSync(merged, lastDest);
+      temps.forEach(rmQuiet);
+      // Consumed fragments go: yt-dlp deletes its fragment parts
+      // on a successful merge, and so do we - the merged file is
+      // verified, the parts are redundant. Unclassified groups
+      // stay (they were not part of the rebuild).
+      for (const key of [videoKey, audioKey]) {
+        if (!key) continue;
+        for (const f of groups.get(key) || []) rmQuiet(path.join(dir, f.name));
+      }
+      return { ok: true, file: lastDest, size, fragments, duration: probe.duration };
+    } catch (_) {
+      return { ok: false };
+    }
   }
 
   /**

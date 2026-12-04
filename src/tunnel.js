@@ -33,6 +33,21 @@ const state = require('./state');
 const BLOCKED_COUNTRIES = state.get('blockedCountries', ['IR']);
 const PORT_BASE = 1819;
 
+// How long one end-to-end proxy verification may take, and how
+// many failed verifications an attempt gets before the next
+// protocol is tried (v6.1.4, tunnel cold-start tuning).
+// Measured (2026-12-04, owner's PC): a working route verifies on
+// its FIRST try in ~1-4 s (MASQUE-H3: 3.6 s), while a broken route
+// (MASQUE-H2 on this network: the port opens but passes no
+// traffic) burns the whole budget on every try - 5 x 25 s = ~136 s
+// before the fallback. 15 s is still 4-15x a working verify, so a
+// genuinely slow-but-working route keeps its margin, and the try
+// count stays at 5: MASQUE-H3 once needed ~5 verifies before it
+// started passing traffic, so the patience lives in the count,
+// not in the per-verify budget. Broken-H2 cost: ~136 s -> ~78 s.
+const VERIFY_TIMEOUT_MS = 15000;
+const MAX_SLOW_TRIES = 5;
+
 /* Protocol attempts, in required order: MASQUE h2 first, then the rest. */
 const ATTEMPTS = [
   { id: 'masque-h2', args: ['--masque', '--h2'], label: 'MASQUE · HTTP/2' },
@@ -386,7 +401,7 @@ class TunnelManager extends EventEmitter {
         sawPort = await this._portOpen(this.port);
         if (sawPort) {
           const proxy = `socks5h://127.0.0.1:${this.port}`;
-          if (await this.verifyProxy(proxy, 25000)) {
+          if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
             this.usingTunnel = true;
             this.protocolLabel = attempt.label;
             this.recipeKey = attempt.id;
@@ -394,7 +409,7 @@ class TunnelManager extends EventEmitter {
           }
           sawPort = false; // port up but no traffic yet; keep polling
           slowTries++;
-          if (slowTries > 4) {
+          if (slowTries >= MAX_SLOW_TRIES) {
             this.emit('log', `${attempt.label}: route slow, trying next option...`);
             break;
           }

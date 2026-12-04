@@ -755,7 +755,17 @@ async function playInfo(url, proxy) {
       resolved = await playClientFor(p).resolve(pkg, locales);
       break;
     } catch (e) {
-      if (e && e.code === 'play-transport') continue; // try the other route
+      // v6.1.4: a per-ROUTE refusal tries the next route, not just a
+      // transport failure. The dispenser is Cloudflare-403'd on the
+      // direct route today (2026-12-04) while the tunnel route
+      // resolves fine - but the old code threw play-service-down
+      // after the first route and never tried the tunnel. Per-APP
+      // verdicts (play-not-found, play-paid, play-not-supported)
+      // are the same on every route, so they still throw at once.
+      // A run out of routes reports play-service-down (the
+      // protocol's own contract: transport failures finally
+      // report as service-down).
+      if (e && (e.code === 'play-transport' || e.code === 'play-service-down')) continue;
       throw new Error((e && e.code) || 'play-service-down');
     }
   }

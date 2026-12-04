@@ -4,6 +4,58 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.4] - 2026-12-04
+
+The four remaining items from the 6.1.3 verification round. Pinterest
+video pins whose HLS byte-ranges are shifted (every fragment rejected
+with "Conflicting range") now complete: the app rebuilds the file from
+the fragments the failed run left on disk instead of reporting the
+first two seconds as done - and the verifier that let that two-second
+file through now checks the probed duration against the source for
+every download, not only for merged or already-downloaded files.
+Google Play works end to end over the tunnel (session, details,
+purchase, delivery, and the APK itself, SHA-256-verified against what
+Play declares); the direct route's dispenser is Cloudflare-403'd, so
+a per-route service refusal now tries the next route instead of
+failing the card at once. The About text no longer promises an
+APKPure mirror that does not exist. And a broken MASQUE-H2 tunnel
+route stops burning 25 seconds per verification - the fallback to
+H3 now happens after about 78 seconds instead of 136, while a
+slow-but-working route keeps all five of its chances.
+
+### Fixed
+
+- **Pinterest video pins with shifted HLS byte-ranges now complete.**
+  When a run leaves its HLS fragments on disk while the landed file
+  is short or empty, the app rebuilds the complete file from them
+  (per-track concat, ffmpeg stream-copy merge, duration-verified
+  before it takes the failed file's name) instead of reporting the
+  first two seconds as done. Proven on the PIN1 leftovers: 18
+  fragments -> 11,538,368 bytes, 15.02 s.
+- **The download verifier now checks duration for every file.**
+  The duration check used to apply only to already-downloaded or
+  merged files, so the ffmpeg-HLS retry's 2-second file for a
+  15-second video passed as "done". It now applies whenever the
+  source duration is known; the 0.85 threshold comes from
+  measurements (every known-good file probes within 0.4% of its
+  expected duration).
+- **Google Play resolves and downloads over the tunnel.** Session,
+  details, purchase and delivery all answer 200, and the base APK
+  downloads (71,192,322 bytes, SHA-256 matches Play's declaration)
+  - the round-3 failure was the verification script's missing
+  session cache, not the app. A per-route service refusal (the
+  direct dispenser is Cloudflare-403'd) now tries the next route
+  instead of failing the card at once.
+- **The About text no longer promises an APKPure mirror.** The
+  mirror route is gone; the text now says the APK comes straight
+  from Google Play, in all seven languages.
+- **Tunnel cold start with a broken MASQUE-H2 route is faster.**
+  One proxy verification is now capped at 15 s instead of 25 s (a
+  working route verifies in ~1-4 s), so the fallback to H3 happens
+  after about 78 s instead of about 136 s. The five-try patience
+  is unchanged: MASQUE-H3 once needed ~5 verifies before it
+  started passing traffic.
+
 ## [6.1.3] - 2026-12-02
 
 Anonymous YouTube downloads work again. YouTube had started walling
