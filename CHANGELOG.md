@@ -4,6 +4,37 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.9] - 2026-12-05
+
+Round 9: X photo/text posts work, plus the bug-hunt sweep — one real
+defect found and fixed (SoundCloud multi-track pages). Everything else
+the sweep touched verified working, transient, or login-walled by
+design (YouTube, Pinterest, TikTok, Aparat, Telegram, Facebook,
+Twitch, SoundCloud tracks, Reddit MPD, Google Play, GitHub, Spotify
+and Apple Music via stream-match).
+
+### Added
+
+- X (Twitter) photo posts now download: a photo post resolves through
+  the post's own media (FxTwitter API, with the post page as fallback)
+  and mounts as an image card (one photo) or a pick-list (several
+  photos), with the same per-item download UI as other platforms.
+  Proven live: NASA photo post (500,979 bytes), a 4-photo post (all
+  four files, 31,599–306,140 bytes each), a 2-photo post, and the
+  video-post regression (20,381,130 bytes).
+- A text-only X post shows the specific message "This post has no
+  video or photo." instead of the generic fetch error.
+
+### Fixed
+
+- SoundCloud user profiles and sets no longer fail entirely: the info
+  call fully extracted every entry before answering, so a 356-track
+  profile ground for minutes and then died on DRM tracks (and sets
+  died on per-track 403s). Profiles and sets are now recognised as
+  playlist-shaped, so the flat playlist endpoint is tried first
+  (profile: 304 entries in ~7 s; set: 12 entries in ~3 s) with info
+  as the fallback.
+
 ## [6.1.8] - 2026-12-05
 
 Round 8: fix every problem the owner reported, no known limitations

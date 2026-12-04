@@ -14,6 +14,7 @@ const http = require('http');
 const aparat = require('./aparat');
 const pinterest = require('./pinterest');
 const reddit = require('./reddit');
+const x = require('./x');
 const { isBlocked } = require('./providers');
 const files = require('./files');
 
@@ -813,6 +814,7 @@ class YtdlpService extends EventEmitter {
             if (pin && pin.imageUrl) {
               return {
                 type: 'pin',
+                platform: 'pinterest',
                 id: shape.id,
                 url: shape.url,
                 title: shape.title,
@@ -831,6 +833,7 @@ class YtdlpService extends EventEmitter {
                   {
                     kind: 'image', title: shape.title, thumb: pin.thumb || shape.thumb,
                     url: pin.imageUrl, ext: pin.ext,
+                    formatId: 'pinterest-0', sourceId: shape.id,
                   },
                 ],
               };
@@ -849,6 +852,23 @@ class YtdlpService extends EventEmitter {
             const resolved = await this._pinterestInfo(url, proxy);
             if (resolved) return resolved;
           } catch (_) { /* fall through to the original error */ }
+        }
+        // X photo/text posts: yt-dlp only knows video posts, so a
+        // photo or text post dies above with "No video could be
+        // found in this tweet". Resolve it through the X resolver
+        // (src/x.js) instead - video posts never reach this branch
+        // because their extraction succeeds, so their path is
+        // untouched. A resolver miss rethrows the original error;
+        // a confirmed text-only post throws 'no-media-found', the
+        // specific answer, not the generic fetch error.
+        if (x.isXStatusUrl(url)) {
+          try {
+            const resolved = await this._xInfo(url, proxy);
+            if (resolved) return resolved;
+          } catch (err) {
+            if (err && err.message === 'no-media-found') throw err;
+            /* fall through to the original error */
+          }
         }
         throw e;
       }
@@ -1255,6 +1275,175 @@ class YtdlpService extends EventEmitter {
       },
       resolvedFrom: 'pinterest',
       directMap: { 0: pin.imageUrl },
+    };
+  }
+
+  /**
+   * JSON GET with system curl that reports the HTTP status (the
+   * same transport _fetchPinPage uses: curl speaks the SOCKS
+   * tunnel natively, node https does not). Returns { status, body }
+   * or null when the request itself failed (transport error - the
+   * caller decides whether that is worth another route). A
+   * non-200 status is an answer, not a failure: a 404 says the
+   * post is gone or protected, a 429 says the mirror is limiting
+   * this egress.
+   */
+  _fetchJsonCurl(url, proxy) {
+    const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sS', '-L', '--max-time', '20',
+      '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
+    if (proxy) args.push('-x', String(proxy));
+    args.push('-w', '\n%{http_code}', String(url));
+    return new Promise((resolve) => {
+      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || stdout === undefined || stdout === null) { resolve(null); return; }
+          const text = String(stdout);
+          const cut = text.lastIndexOf('\n');
+          const status = cut >= 0 ? parseInt(text.slice(cut + 1).trim(), 10) : NaN;
+          const body = cut >= 0 ? text.slice(0, cut) : text;
+          if (!Number.isFinite(status)) { resolve(null); return; }
+          resolve({ status, body });
+        });
+    });
+  }
+
+  /**
+   * Resolve an X status URL through the X resolver (see src/x.js).
+   * Returns null when the post is a video post (yt-dlp owns those),
+   * when the post is gone/protected, or when every source failed -
+   * the caller then rethrows the original yt-dlp error. Throws
+   * Error('no-media-found') when the post is confirmed text-only.
+   */
+  async _xInfo(url, proxy) {
+    if (!x.isXStatusUrl(url)) return null;
+    // Primary: the FxTwitter post API, across the route ladder
+    // (a transport failure tries the next route; a 429 stops the
+    // ladder - the mirror is limiting this egress, and the page
+    // fallback below is cheaper than a tunnel restart).
+    let fx = null;
+    try {
+      fx = await this._withTunnelFallback(async (routeProxy) => {
+        const r = await this._fetchJsonCurl(x.fxApiUrl(url), routeProxy);
+        if (!r) throw new Error('Connection timed out');
+        if (r.status === 404) return { notFound: true };
+        if (r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
+        if (r.status !== 200) return { notFound: true };
+        return { json: r.body };
+      }, proxy, false, url);
+    } catch (_) { fx = null; }
+    if (fx && fx.notFound) return null;
+    if (fx && fx.json) {
+      const shaped = x.parseFxTweet(fx.json);
+      if (shaped) {
+        if (shaped.status === 'video') return null;
+        if (shaped.status === 'text') throw new Error('no-media-found');
+        if (shaped.status === 'photos') return this._xPhotosShape(shaped, url);
+      }
+    }
+    // Fallback: the post's own x.com page, og:image only (one
+    // photo). The page fetch rides the same ladder: direct is
+    // dead for x.com from the owner's network, so a single-route
+    // attempt would miss what the system proxy serves. A page
+    // that fetches but carries no /media/ og:image proves
+    // nothing (it may be a wall), so it never throws
+    // no-media-found - only the API's confirmed text verdict does.
+    try {
+      const page = await this._withTunnelFallback(async (routeProxy) => {
+        const p = await this._fetchPinPage(x.canonicalXUrl(url), routeProxy);
+        if (!p) throw new Error('Connection timed out');
+        return p;
+      }, proxy, false, url);
+      if (page) {
+        const one = x.parseXPagePhoto(page.html, page.finalUrl || url);
+        if (one) return this._xSinglePhotoShape(one, url);
+      }
+    } catch (_) { /* fall through to null below */ }
+    return null;
+  }
+
+  /** One photo -> the plain image shape (like a Pinterest image pin). */
+  _xSinglePhotoShape(one, url) {
+    const parts = x.xStatusParts(url);
+    const id = parts ? parts.id : '';
+    const title = one.title || (id ? `X post ${id}` : 'X photo');
+    return {
+      type: 'image',
+      id,
+      url: x.canonicalXUrl(url),
+      title,
+      uploader: one.uploader || '',
+      views: 0,
+      duration: 0,
+      thumb: one.thumb,
+      uploadDate: '',
+      description: '',
+      subtitles: [],
+      autoSubtitles: [],
+      qualities: [],
+      audio: null,
+      image: { formatId: 'x-0', ext: one.ext || 'jpg', width: 0, height: 0, size: 0 },
+      resolvedFrom: 'x-page',
+      directMap: { 0: one.imageUrl },
+    };
+  }
+
+  /**
+   * The photo list shape: one photo is the plain image shape
+   * above; two or more are the pick-list card (the Pinterest
+   * pin card's shape, generalized - see mountPin). Each photo
+   * carries its own formatId ('x-0', 'x-1', ...) and sourceId
+   * (tweet id, suffixed per photo) so the queue's duplicate
+   * check - same URL + same formatId - does not collapse the
+   * four photos of one post into one job, and each lands under
+   * its own file name instead of overwriting its siblings.
+   */
+  _xPhotosShape(shaped, url) {
+    const title = shaped.text || (shaped.id ? `X post ${shaped.id}` : 'X photo');
+    const pageUrl = x.canonicalXUrl(url);
+    if (shaped.photos.length === 1) {
+      const p = shaped.photos[0];
+      return {
+        type: 'image',
+        id: shaped.id,
+        url: pageUrl,
+        title,
+        uploader: shaped.author || '',
+        views: 0,
+        duration: 0,
+        thumb: p.thumb,
+        uploadDate: '',
+        description: '',
+        subtitles: [],
+        autoSubtitles: [],
+        qualities: [],
+        audio: null,
+        image: { formatId: 'x-0', ext: p.ext, width: p.width, height: p.height, size: 0 },
+        resolvedFrom: 'x',
+        directMap: { 0: p.url },
+      };
+    }
+    return {
+      type: 'pin',
+      platform: 'x',
+      id: shaped.id,
+      url: pageUrl,
+      title,
+      uploader: shaped.author || '',
+      thumb: shaped.thumb,
+      duration: 0,
+      views: 0,
+      description: shaped.text || '',
+      uploadDate: '',
+      items: shaped.photos.map((p, i) => ({
+        kind: 'image',
+        title: `${title} (${i + 1})`,
+        thumb: p.thumb,
+        url: p.url,
+        ext: p.ext,
+        formatId: `x-${i}`,
+        sourceId: `${shaped.id}-${i + 1}`,
+      })),
     };
   }
 

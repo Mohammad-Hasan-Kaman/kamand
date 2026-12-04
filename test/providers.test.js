@@ -248,3 +248,23 @@ test('providers: pinterest lookalike hosts are not pinterest', () => {
   assert.equal(P.detect('https://www.pinterest.com/pin/123'), 'pinterest');
   assert.equal(P.detect('https://www.pinterest.co.uk/pin/123'), 'pinterest');
 });
+
+/* --------------------------------------- isSoundCloudPlaylistUrl (r9) -- */
+
+test('isSoundCloudPlaylistUrl: profile and set are playlist-shaped, a track is not', () => {
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic'), true);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/'), true);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://www.soundcloud.com/marshmellomusic'), true);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/sets/shockwave'), true);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/sets/shockwave?si=abc'), true);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/alone'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/alone?si=abc'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/marshmellomusic/likes'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com/'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.com'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://example.com/marshmellomusic'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('https://soundcloud.evil.com/marshmellomusic'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl('not a url'), false);
+  assert.equal(P.isSoundCloudPlaylistUrl(''), false);
+  assert.equal(P.isSoundCloudPlaylistUrl(null), false);
+});

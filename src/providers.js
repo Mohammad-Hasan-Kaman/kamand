@@ -268,6 +268,28 @@ function provHostOf(url) {
   catch (_) { return ''; }
 }
 
+/**
+ * SoundCloud multi-track pages (round 9, bug hunt): a user profile
+ * (soundcloud.com/<user>) or a set (soundcloud.com/<user>/sets/<set>)
+ * is a track list, not one track. The info endpoint fully extracts
+ * every entry before answering - on a 356-track profile the DRM
+ * tracks and the per-track 403s kill the whole call after minutes
+ * of grinding, while the flat playlist endpoint lists it in
+ * seconds. The renderer treats these shapes as playlist-shaped so
+ * the flat endpoint is tried first (info stays the fallback).
+ * A two-segment soundcloud.com/<user>/<track> is one track and
+ * must NOT match.
+ */
+function isSoundCloudPlaylistUrl(url) {
+  let u;
+  try { u = new URL(String(url || '').trim()); } catch (_) { return false; }
+  if (!/^(www\.)?soundcloud\.com$/i.test(u.hostname || '')) return false;
+  const segs = (u.pathname || '').split('/').filter(Boolean);
+  if (segs.length === 1) return true; // profile: all tracks
+  if (segs.length >= 3 && segs[1] === 'sets') return true; // set
+  return false;
+}
+
 function canHandle(provider, url) {
   const h = provHostOf(url);
   if (!h) return false;
@@ -469,7 +491,7 @@ function cleanSiteList(names) {
 
 const api = {
   PROVIDERS, FALLBACK, detect, getProvider, getCapabilities, canHandle, hostOf: provHostOf,
-  kindOf, ADULT_HOSTS, isBlocked, ADULT_SITES, ADULT_FAMILIES, cleanSiteList,
+  kindOf, ADULT_HOSTS, isBlocked, ADULT_SITES, ADULT_FAMILIES, cleanSiteList, isSoundCloudPlaylistUrl,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (typeof window !== 'undefined') window.KamanProviders = api;

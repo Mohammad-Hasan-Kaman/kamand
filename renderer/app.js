@@ -1707,6 +1707,27 @@ function mountIg(mount, info, sourceUrl) {
 }
 
 /**
+ * One image item of a pick-list card (a Pinterest pin's picture,
+ * one photo of an X post) as a queue job: the item's own photo URL
+ * through its direct map, its own formatId and sourceId. An X
+ * post's photos share one page URL and one title, so the per-photo
+ * ids are what keep the queue's duplicate check - same URL + same
+ * formatId - from collapsing four photos into one job, and what
+ * keep the four downloads from landing on the same file name.
+ * Shared by the card's download button and the multi-link batch
+ * path (which has no card to pick from, so it takes every item).
+ */
+function enqueuePinImageItem(info, item, sourceUrl) {
+  return enqueue({
+    url: info.url || sourceUrl, title: info.title, platform: info.platform || 'pinterest',
+    thumb: item.thumb || info.thumb, kind: 'image',
+    formatId: item.formatId || 'pinterest-0',
+    formatLabel: T.typeImage, sourceId: item.sourceId || info.id || '',
+    directMap: { 0: item.url },
+  });
+}
+
+/**
  * Pinterest pin card (v6.1.5, round 5): every medium the pin
  * carries as a pick-list - the video with its quality choice,
  * and the pin's own picture - instead of silently taking the
@@ -1716,16 +1737,22 @@ function mountIg(mount, info, sourceUrl) {
  * select (best + the extractor's heights); the image row
  * downloads the original-size picture through the pin
  * resolver's direct map, exactly like an image pin.
+ * (v6.1.9) The same card serves an X photo post's photos:
+ * info.platform names the platform instead of the hardcoded
+ * 'pinterest', and each image item carries its own formatId
+ * and sourceId (see enqueuePinImageItem).
  */
 function mountPin(mount, info, sourceUrl) {
   mount.innerHTML = '';
+  const plat = info.platform || 'pinterest';
+  const platName = T[P.getProvider(plat).nameKey] || plat;
   const wrap = document.createElement('div');
   wrap.innerHTML = `
     <div class="pl-head card">
       ${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}
       <div>
-        <div class="pl-head-title bidi">${esc(info.title || 'Pinterest')}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('pinterest').nameKey] || 'Pinterest')}</span>
+        <div class="pl-head-title bidi">${esc(info.title || platName)}</div>
+        <div class="preview-meta"><span class="kind-badge">${esc(platName)}</span>
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
         ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
@@ -1755,7 +1782,7 @@ function mountPin(mount, info, sourceUrl) {
       <input type="checkbox" checked data-i="${i}">
       ${item.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(item.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
-        <span class="row-title bidi">${esc(item.title || info.title || 'Pinterest')}</span>
+        <span class="row-title bidi">${esc(item.title || info.title || platName)}</span>
         <span class="row-meta"><span>${esc(kindLabel || '')}</span>${item.duration ? `<span>${esc(fmtDur(item.duration))}</span>` : ''}</span>
         ${isVideo && quals.length ? `<span class="row-meta"><label class="opt-field"><span>${esc(T.quality)}</span>
           <select data-role="quality">
@@ -1784,19 +1811,14 @@ function mountPin(mount, info, sourceUrl) {
         const formatId = sel ? sel.value : 'best';
         const label = sel ? sel.options[sel.selectedIndex].textContent : T.qualityBest;
         j = enqueue({
-          url: info.url || sourceUrl, title: info.title, platform: 'pinterest',
+          url: info.url || sourceUrl, title: info.title, platform: plat,
           thumb: item.thumb || info.thumb, kind: 'video', formatId,
           formatLabel: label, duration: item.duration || info.duration || 0,
           subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
           subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
         });
       } else {
-        j = enqueue({
-          url: info.url || sourceUrl, title: info.title, platform: 'pinterest',
-          thumb: item.thumb || info.thumb, kind: 'image', formatId: 'pinterest-0',
-          formatLabel: T.typeImage, sourceId: info.id || '',
-          directMap: { 0: item.url },
-        });
+        j = enqueuePinImageItem(info, item, sourceUrl);
       }
       if (j && !dupJobs.has(j)) n++;
     }
@@ -2597,6 +2619,27 @@ async function enqueueBatch(urls) {
           });
           added++;
         }
+      } else if (info && info.type === 'pin') {
+        // A pick-list card (Pinterest pin, X photo post): every
+        // item enqueues as its own job, video at best quality,
+        // images through the item's own direct map. (A pin used
+        // to land as a failed row here - the batch path knew no
+        // 'pin' type - while the same link worked from its card.)
+        for (const item of info.items || []) {
+          if (item.kind === 'video') {
+            enqueue({
+              url: info.url, title: info.title, platform: info.platform || 'pinterest',
+              thumb: item.thumb || info.thumb, kind: 'video',
+              formatId: 'best', formatLabel: T.qualityBest,
+              duration: item.duration || info.duration || 0,
+              subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
+              subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
+            });
+          } else {
+            enqueuePinImageItem(info, item, url);
+          }
+          added++;
+        }
       } else if (info && (info.type === 'play' || info.type === 'ig' || info.type === 'github')) {
         enqueueFailedRow(url, T.multiLinkHint || '');
       } else {
@@ -2818,12 +2861,12 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };
     const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (_) { return null; } };
-    const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url);
+    const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url) || P.isSoundCloudPlaylistUrl(url);
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
       : (await tryInfo()) || (await tryPlaylist());
