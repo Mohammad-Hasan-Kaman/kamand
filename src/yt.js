@@ -1558,9 +1558,11 @@ class YtdlpService extends EventEmitter {
   _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
-    // A bare stream URL (r7c, #2/#27): yt-dlp names the extraction
-    // "playlist", so the outtmpl's own title folder would add a
-    // "playlist [playlist]" folder inside the job's content folder.
+    // A bare stream URL (r7c, #2/#27; r10, #1): yt-dlp names the
+    // extraction "playlist", so the title/id pinning below must run
+    // for it - without the pin the outtmpl's title folder would be
+    // "playlist [playlist]". With the pin it is the job's own
+    // folder, exactly as for page URLs.
     const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
     const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
@@ -1594,9 +1596,17 @@ class YtdlpService extends EventEmitter {
       // titles in any realistic download folder while staying well
       // under Windows' 260-char MAX_PATH.
       '--trim-filenames', '200',
-      '-o', isStreamUrl
-        ? path.join(outDir, '%(title)s [%(id)s].%(ext)s')
-        : path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
+      // One folder per content, always (r10, #1): a bare stream URL
+      // used to take the flat template, so the file landed loose in
+      // the job's folder - and its subtitles, whose own pass already
+      // uses the title folder below, landed in a different folder
+      // from the media. The flat form dated from before the
+      // title/id pinning further down: yt-dlp names a stream
+      // extraction "playlist", so the folder would have been
+      // "playlist [playlist]". The pinning replaces title/id with
+      // the job's real values first, so %(title)s [%(id)s] is the
+      // content's own folder for streams exactly as for page URLs.
+      '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
       ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--limit-rate', `${job.rateLimitKb}K`] : []),
@@ -1724,7 +1734,20 @@ class YtdlpService extends EventEmitter {
     const id = (job && job.id) || ('j' + Date.now() + Math.random().toString(36).slice(2, 6));
     if (this._jobs.has(id)) return id;
     const outDir = (job && job.outDir) || process.env.USERPROFILE;
-    const folder = job && job.subDir ? path.join(outDir, String(job.subDir)) : outDir;
+    // One folder per app (r10, #1): a single-file app used to land
+    // its file loose in the platform folder - the renderer only
+    // names a folder for multi-part apps, and the queue pump never
+    // passes subDir through anyway (it is not in the IPC payload),
+    // so the subDir branch is dead for renderer jobs. The engine
+    // defaults to the app's own "<title> [<pkg>]" folder, the same
+    // name the renderer uses for multi-part apps, and skips the
+    // nesting when outDir already ends in that folder (a
+    // multi-part job, whose folder the renderer baked in).
+    const bundleFolder = job && job.pkg
+      ? (files.sanitizeFileName(`${job.title || job.pkg} [${job.pkg}]`) || job.pkg)
+      : (job && job.title ? files.contentFolderName(job.title, '') : '');
+    const folder = job && job.subDir ? path.join(outDir, String(job.subDir))
+      : (bundleFolder && path.basename(outDir) !== bundleFolder ? path.join(outDir, bundleFolder) : outDir);
     if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
     const ctl = this._newCtl(id);
     const send = (e) => this.emit('event', { id, ...e, url: (job && job.url) || (job && job.pkg) || '', title: job && job.title });
@@ -2276,6 +2299,16 @@ class YtdlpService extends EventEmitter {
         // probed) before anything may call the job done; a
         // failed check is an ordinary retryable error and the
         // queue resumes the job.
+        // Round 10, item 3: the download phase is over - the row
+        // must stop saying "downloading" while the file is
+        // verified, probed or repaired. The owner watched a
+        // finished file sit on disk next to a frozen
+        // "downloading" row: the silent tail (last fragment,
+        // merge prep) emits no progress lines, and the
+        // silent-audio repair below runs up to 300 s with only a
+        // log event. "Merging" (building the final file) is the
+        // truthful status for this whole finalising phase.
+        send({ type: 'merging', message: 'verifying' });
         const verdict = await this._verifyYtOutput({
           job, outDir, lastDest, mergedPath, alreadyPath, sawAlready, parts, partDests,
         }).catch(() => ({ ok: true })); // a broken verifier must not hang the queue slot
@@ -2838,6 +2871,10 @@ class YtdlpService extends EventEmitter {
     const page = (job && typeof job.sourceUrl === 'string') ? job.sourceUrl : '';
     if (page) {
       send({ type: 'log', message: 'downloaded video has no sound; re-downloading with audio' });
+      // Round 10, item 3: the repair re-downloads for up to 300 s
+      // with no progress events - without this the row sits frozen
+      // at "downloading" next to a finished file on disk.
+      send({ type: 'merging', message: 'repairing silent video' });
       let repaired = false;
       try { repaired = await this._repairSilentFile(dest, page, proxy, job); } catch (_) { repaired = false; }
       if (repaired) { done(); return; }

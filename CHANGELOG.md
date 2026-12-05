@@ -4,6 +4,58 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.10] - 2026-12-05
+
+Round 10: the owner installed 6.1.9 and tested the real app — six new
+issues, all addressed. Downloads are one folder per content (no loose
+files), the thumbnail option is called "thumbnail" in all 7 languages,
+the queue row stops saying "downloading" once the file is finalised,
+the remaining time no longer reads 0 mid-download, and a YouTube
+search shows only the search area. The reported slowness measured as
+the backup sharing his connection, not the app: the line itself ran
+at ~0.2 MB/s with the backup taking most of it, and the app
+downloaded at raw line speed (bare curl, no app code: 0.18 MB/s).
+
+### Fixed
+
+- Every download lands inside one folder named after the
+  program/content: stream URLs used a flat template and Play bundles
+  without a subDir landed loose — or, from the queue, finished
+  instantly with zero files because the pump dropped `parts`/`pkg`.
+  The engine now always uses the title folder, Play bundles default
+  to their own "<title> [pkg]" folder, and the pump passes `parts`,
+  `pkg`, `directManifest` and `sourceUrl` through; pasted multi-link
+  playlists get their playlist folder too. Verified in the real app
+  with zero loose files.
+- Thumbnail option renamed to "thumbnail" in all 7 languages
+  (Persian "تامبنیل"), global setting and per-content toggle alike —
+  the owner was right, it was labelled "cover picture".
+- A finished download no longer sits at "downloading": the engine
+  now reports "merging" while the file is verified, probed or
+  repaired, so the row shows "building the final file" instead of a
+  frozen "downloading" next to a finished file on disk. The
+  silent-audio repair (up to 300 s with no progress events) reports
+  the same way.
+- Remaining time no longer reads 0 mid-download: a zero ETA from
+  yt-dlp/aria2c is stored as no ETA, and the merging phase clears
+  the stale ETA and speed.
+- A YouTube search scrolls the search area into view, so only the
+  search box and results are visible — the header, link box,
+  connection, folder and login rows above move out of view.
+
+### Known limitations
+
+- The "still downloading after finish" report was not reproduced on
+  three real paths (all flipped to done); the fix targets the two
+  shapes that match it (the silent tail and the silent-audio repair).
+  The verify-phase part is now proven live: a real Aparat download
+  reported start, progress, `merging` (verifying), done, with the
+  file on disk. The YouTube 99%-tail re-proof is still pending while
+  YouTube is walled.
+- Live checks on the owner's own installed build are still pending:
+  Instagram card with a logged-in session, full TikTok flow in the
+  app UI, Reddit/Vimeo sign-in inside the app.
+
 ## [6.1.9] - 2026-12-05
 
 Round 9: X photo/text posts work, plus the bug-hunt sweep — one real

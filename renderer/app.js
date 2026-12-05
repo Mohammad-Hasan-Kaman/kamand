@@ -691,6 +691,17 @@ async function pump() {
             sha1: j.sha1 || undefined,
             duration: j.duration || undefined,
             expectedSize: j.expectedSize || undefined,
+            // Round 10 (Agent A finding, fixed here): the engine
+            // reads these four fields, but the pump dropped them.
+            // A Play bundle reached the engine with no parts, so
+            // it "finished" at once with zero files on disk; a
+            // Reddit DASH job lost its manifest flag and fell back
+            // to plain '-f best'; an Instagram file job lost the
+            // page URL its silent-audio repair needs.
+            parts: j.parts || undefined,
+            pkg: j.pkg || undefined,
+            directManifest: j.directManifest || undefined,
+            sourceUrl: j.sourceUrl || undefined,
           }, j.route);
         } catch (e) {
           j.status = 'failed';
@@ -764,7 +775,7 @@ K.onYtEvent((e) => {
     // on screen even after the engine's total converged. The bar
     // itself (pct) still never goes backwards - see the line above.
     j.downloadedKb = e.total > 0 ? Math.min(e.downloaded || 0, e.total) : (e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
-    j.speedKb = e.speed || 0; j.eta = e.eta || '';
+    j.speedKb = e.speed || 0; j.eta = zeroEta(e.eta) ? '' : (e.eta || '');
     paintJobProgress(j);
     updateOverall();
     // The Automatic concurrency sampler (v6.1.0): a lone
@@ -772,7 +783,7 @@ K.onYtEvent((e) => {
     if (e.speed > 0 && activeCount() === 1) noteSoloSpeed(e.speed);
     return;
   }
-  if (e.type === 'merging') { j.status = 'merging'; paintJob(j); return; }
+  if (e.type === 'merging') { j.status = 'merging'; j.eta = ''; j.speedKb = 0; paintJob(j); return; }
   if (e.type === 'warning') {
     // Only the subtitle token maps to the subtitle text (v5.0.4,
     // team review): every warning used to be announced as a
@@ -954,6 +965,23 @@ function paintJob(j) {
   mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
   if (['done', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
+}
+
+/**
+ * A zero remaining time is not an ETA (round 10, item 5): yt-dlp
+ * and aria2c both report "00:00" / "0s" while the job is still
+ * running - the remaining bytes round to under a second of the
+ * current speed - and then the job can sit in its silent tail
+ * (last fragment, merge prep) for many seconds with no further
+ * progress line, so the row claimed "0 left" next to "downloading"
+ * for 17 s (Big Buck Bunny) and 27 s (Rick Astley, incl. 12 s of
+ * merging) in the live 6.1.9 check. A zero ETA is stored as no
+ * ETA, so the row shows nothing instead of 0; the last real
+ * estimate is not kept either, it would be equally stale.
+ */
+function zeroEta(eta) {
+  const s = String(eta || '').trim();
+  return /^(0+:)*00$|^0s?$/.test(s);
 }
 
 function paintJobProgress(j) {
@@ -2612,10 +2640,17 @@ async function enqueueBatch(urls) {
         });
         added++;
       } else if (info && info.type === 'playlist') {
+        // The playlist's own folder (round 10, Agent A finding):
+        // the detail-page flow passes subDir (r7c, #26) but this
+        // batch path did not, so entries pasted as multiple links
+        // scattered straight under the platform folder with no
+        // trace of the playlist they came from.
+        const plDir = FL.playlistFolderName(info.title, info.id || '');
         for (const e of info.entries || []) {
           enqueue({
             url: e.url, title: e.title, thumb: e.thumb, platform, kind: 'video',
             formatId: 'best', formatLabel: T.qualityBest, playlistId: info.id || '',
+            subDir: plDir,
           });
           added++;
         }
@@ -3227,6 +3262,20 @@ function mountScanResults(mount, r, pageUrl) {
 }
 
 /* -------------------------------------------------------- search ------ */
+/**
+ * Round 10, item 6: when a search runs, the search area becomes
+ * the visible focus - the owner searched YouTube and still saw
+ * the header, the link box, the connection/folder rows and the
+ * login row above the results, with the results cut off below
+ * the fold. Scrolling the search section to the top of the
+ * scrollable pages pane moves every unrelated section above it
+ * out of view. Called when the search starts (skeletons) and
+ * again once the results (or the error) land.
+ */
+function focusSearch() {
+  const s = qs('#pf-search-section');
+  if (s && s.scrollIntoView) s.scrollIntoView({ block: 'start' });
+}
 async function runSearch() {
   const q = qs('#search-input').value.trim();
   const status = qs('#search-status');
@@ -3242,6 +3291,7 @@ async function runSearch() {
     sk.innerHTML = '<div class="vcard-thumb skl"></div><div class="vcard-body"><div class="skl skl-line w85"></div><div class="skl skl-line w55"></div></div>';
     grid.appendChild(sk);
   }
+  focusSearch();
   try {
     const items = await K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
     grid.innerHTML = '';
@@ -3258,6 +3308,7 @@ async function runSearch() {
     grid.innerHTML = '';
     status.textContent = T.searchFailed;
   }
+  focusSearch();
 }
 function searchCard(it) {
   const el = document.createElement('div');
