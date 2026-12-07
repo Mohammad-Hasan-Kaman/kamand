@@ -189,7 +189,24 @@ test('r12 item 2: _probeMedia reports the video height of a real file', (t) => {
     return;
   }
   try {
-    fs.symlinkSync('/usr/bin/ffprobe', path.join(vendor, 'ffprobe'));
+    if (process.platform === 'win32') {
+      // _probeMedia looks for ffprobe.exe on Windows, so the POSIX
+      // symlink below would leave the shim without one and the
+      // probe would resolve null. Copy the repo's own vendored
+      // ffprobe.exe in (system ffprobe as fallback); no usable
+      // binary -> skip, as on POSIX.
+      const repoProbe = path.join(__dirname, '..', 'vendor', 'ffmpeg', 'ffprobe.exe');
+      if (fs.existsSync(repoProbe)) {
+        fs.copyFileSync(repoProbe, path.join(vendor, 'ffprobe.exe'));
+      } else {
+        const found = execFileSync('where', ['ffprobe'], { encoding: 'utf8' })
+          .split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+        if (!found) throw new Error('no ffprobe on this machine');
+        fs.copyFileSync(found, path.join(vendor, 'ffprobe.exe'));
+      }
+    } else {
+      fs.symlinkSync('/usr/bin/ffprobe', path.join(vendor, 'ffprobe'));
+    }
     // ffmpegDir() only answers when ffmpeg.exe sits beside it.
     fs.writeFileSync(path.join(vendor, 'ffmpeg.exe'), '');
   } catch (_) {
