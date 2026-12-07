@@ -674,6 +674,10 @@ async function withRouteFallback(fn, opts, attempts) {
       // account-less client and gets the same wall, so retrying it
       // only doubles the user's wait (v5.0.1 stress finding).
       if (opts && opts.stopOnBotWall && isBotWall(e && e.message)) throw e;
+      // Round 14, item 3: an info timeout already spent the whole
+      // time budget inside - the other route would burn a second
+      // budget on the same dead network, so the wait ends here.
+      if (/info-timeout/.test(String(e && e.message || ''))) throw e;
     }
   }
   throw lastErr || new Error('request failed');

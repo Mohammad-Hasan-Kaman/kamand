@@ -39,8 +39,12 @@ test('F2b: startFetch guards a null info before mountPreview', () => {
   const guardAt = body.indexOf('if (!info)');
   assert.ok(body.indexOf('mountPreview(mount, info, url)', guardAt) > guardAt,
     'mountPreview must only be reached after the null guard');
-  assert.match(body.slice(guardAt), /status\.textContent = T\.fetchFailed/,
+  assert.match(body.slice(guardAt), /status\.textContent = [\s\S]{0,200}?T\.fetchFailed/,
     'the null branch must show the localized fetch-failed message');
+  // Round 14, item 3: a null result after a timed-out fetch shows
+  // the timeout text instead of blaming the link.
+  assert.match(body.slice(guardAt), /info-timeout[\s\S]{0,200}friendlyError\(lastInfoErr/,
+    'a timeout behind the null result shows the timeout message');
 });
 
 test('F2b: mountPreview itself refuses a null info', () => {

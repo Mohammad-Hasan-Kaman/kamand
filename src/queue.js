@@ -205,7 +205,10 @@ function playlistProgress(jobs, playlistId) {
   const total = list.length;
   let done = 0; let failed = 0; let active = 0; let pctSum = 0;
   for (const j of list) {
-    if (j.status === 'done') { done++; pctSum += 100; }
+    // Round 14, item 1: a skipped re-download finished the job
+    // (0 bytes, file already there) - it counts as done here,
+    // exactly like a fresh finish, not as a failure or a stall.
+    if (j.status === 'done' || j.status === 'skipped') { done++; pctSum += 100; }
     else if (j.status === 'failed' || j.status === 'canceled') { failed++; pctSum += 0; }
     else { active++; pctSum += j.pct || 0; }
   }

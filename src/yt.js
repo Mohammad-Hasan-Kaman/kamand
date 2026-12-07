@@ -29,6 +29,21 @@ const files = require('./files');
  */
 const PLAYER_CLIENTS = ['tv', 'ios', 'web_safari'];
 
+/**
+ * Round 14, item 3: the whole info fetch - every route the ladder
+ * tries, including the main process's second attempt - must end
+ * inside this budget with a plain 'info-timeout' error instead of
+ * spinning on "fetching info" until the user gives up. 180 s: a
+ * single route's rotation race is capped at 90 s, so two full
+ * routes get their chance (a cold tunnel fetch measured ~45 s;
+ * the second route is the known-good recovery for a dead first
+ * one), and the third and fourth draws - the ones that stretched
+ * a TikTok fetch past 2:53 with no error at all - never start.
+ * A healthy fetch finishes in seconds, so the budget only cuts
+ * ladders that were already lost.
+ */
+const INFO_TIMEOUT_MS = 180000;
+
 function isBotWall(msg) {
   const m = String(msg || '');
   if (/sign in to confirm/i.test(m)) return true;
@@ -581,12 +596,23 @@ class YtdlpService extends EventEmitter {
    * PC 2026-12-04: TikTok timeouts died at once although the
    * download path's fresh retry exists).
    */
-  async _withTunnelFallback(fn, proxy, youtube, url) {
+  async _withTunnelFallback(fn, proxy, youtube, url, deadline) {
     const tried = new Set([proxy || '']);
     let firstErr = null;
+    // Round 14, item 3: an overall deadline for the whole ladder
+    // (see INFO_TIMEOUT_MS). Each attempt receives the time left
+    // as its budget, so a slow route is cut short instead of
+    // burning its full 90 s after the budget is already gone;
+    // when nothing is left the ladder stops with the plain
+    // 'info-timeout' error instead of trying another route. No
+    // deadline (every caller outside info/playlist) keeps the old
+    // unbounded ladder exactly.
+    const remainingMs = () => (deadline ? deadline - Date.now() : undefined);
     const attempt = async (p) => {
+      const left = remainingMs();
+      if (left !== undefined && left <= 0) throw new Error('info-timeout');
       try {
-        return { ok: true, value: await fn(p) };
+        return { ok: true, value: await fn(p, left) };
       } catch (e) {
         if (!isInfoRetryable(e && e.message, youtube)) throw e;
         if (!firstErr) firstErr = e;
@@ -788,9 +814,18 @@ class YtdlpService extends EventEmitter {
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
     const p = (async () => {
+      // Round 14, item 3: the whole info fetch - every route the
+      // ladder tries - ends inside INFO_TIMEOUT_MS with a plain
+      // 'info-timeout' instead of spinning on "fetching info"
+      // for minutes (a TikTok fetch sat past 2:53 with no error:
+      // four routes x ~90 s inside, times the main process's
+      // second attempt outside). Each route's rotation gets the
+      // time left as its budget, so the second route is cut short
+      // once the budget is gone.
+      const deadline = Date.now() + INFO_TIMEOUT_MS;
       // One rotation ladder per route: the direct route first, then
       // (v6.1.3) the tunnel route when the direct one is bot-walled.
-      const runRotation = (routeProxy) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
+      const runRotation = (routeProxy, remainingMs) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
         const extra = ['--dump-single-json', url];
         if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
         const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000, signal);
@@ -799,9 +834,9 @@ class YtdlpService extends EventEmitter {
           return this._playlistShape(o);
         }
         return this._videoShape(o, url);
-      }, 150000);
+      }, remainingMs == null ? 150000 : Math.min(150000, remainingMs));
       try {
-        const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url), url);
+        const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url), url, deadline);
         // A video pin's page carries its cover image too (v6.1.5,
         // round 5): offer the pin as a pick-list - the video with
         // its qualities, and the picture - instead of silently
@@ -842,6 +877,10 @@ class YtdlpService extends EventEmitter {
         }
         return shape;
       } catch (e) {
+        // Round 14, item 3: a timed-out fetch is the answer, not
+        // a cue to try the pin/X resolvers on the same dead route
+        // (they would burn their own ladders first).
+        if (e && e.message === 'info-timeout') throw e;
         // Pinterest image pins: yt-dlp only knows video pins, so an
         // image pin dies above with "No video formats found!". Resolve
         // the pin page itself instead - video pins never reach this
@@ -897,12 +936,16 @@ class YtdlpService extends EventEmitter {
       const resolved = await this._aparatChannelInfo(url);
       if (resolved) return resolved;
     }
-    return this._withTunnelFallback(async (routeProxy) => {
+    // Round 14, item 3: same overall budget as info() - a playlist
+    // fetch on a dead route hung across the ladder's routes the
+    // same way, and the detail page probes it right after info.
+    const deadline = Date.now() + INFO_TIMEOUT_MS;
+    return this._withTunnelFallback(async (routeProxy, remainingMs) => {
       const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
-      const stdout = await this._exec(args, 120000);
+      const stdout = await this._exec(args, remainingMs == null ? 120000 : Math.min(120000, remainingMs));
       const o = JSON.parse(stdout);
       return this._playlistShape(o);
-    }, proxy, isYouTubeHost(url), url);
+    }, proxy, isYouTubeHost(url), url, deadline);
   }
 
   _playlistShape(o) {
@@ -1555,7 +1598,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     // A bare stream URL (r7c, #2/#27; r10, #1): yt-dlp names the
@@ -1611,7 +1654,15 @@ class YtdlpService extends EventEmitter {
       // "playlist [playlist]". The pinning replaces title/id with
       // the job's real values first, so %(title)s [%(id)s] is the
       // content's own folder for streams exactly as for page URLs.
-      '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
+      // Round 14, item 2: a deliberate downgrade lands in a
+      // distinct file tagged with the asked quality, in the same
+      // folder - `Title [id] [144p].mp4` - so the better file
+      // already there is never touched. Every other download
+      // keeps the plain template (round 12: no quality tag in
+      // the normal filename).
+      '-o', path.join(outDir, '%(title)s [%(id)s]', qualityVariant
+        ? `%(title)s [%(id)s] [${parseInt(qualityVariant, 10)}p].%(ext)s`
+        : '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
       ...(job.rateLimitKb && job.rateLimitKb > 0 ? ['--limit-rate', `${job.rateLimitKb}K`] : []),
@@ -1869,11 +1920,21 @@ class YtdlpService extends EventEmitter {
     // a probe that cannot run resolves false, never blocking the
     // download on the check itself.
     const forceOverwrite = await this._needsForceOverwrite(job, outDir).catch(() => false);
+    // Round 14, item 2: a re-download at a LOWER quality than the
+    // file on disk gets its own tagged file instead of a silent
+    // skip (see _lowerQualityVariant). Mutually exclusive with
+    // the overwrite above by construction - one probes lower,
+    // the other higher - and decided once per job like it, so
+    // every retry reuses the same destination.
+    const qualityVariant = !forceOverwrite
+      ? await this._lowerQualityVariant(job, outDir).catch(() => 0)
+      : 0;
     // Round 13, item 2: a run that will skip the media (same
     // quality already on disk) must not rewrite the thumbnail
     // either - but a forced overwrite re-downloads the media,
-    // so its thumbnail is refreshed with it.
-    const skipThumbnail = !forceOverwrite
+    // so its thumbnail is refreshed with it. A quality variant
+    // is a fresh file too, so its thumbnail is fetched with it.
+    const skipThumbnail = !forceOverwrite && !qualityVariant
       && await this._thumbnailAlreadyOnDisk(job, outDir).catch(() => false);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
@@ -1997,7 +2058,7 @@ class YtdlpService extends EventEmitter {
     let hlsRecovered = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -2561,6 +2622,41 @@ class YtdlpService extends EventEmitter {
     if (!probe) return false;
     const have = Number(probe.height) || 0;
     return have > 0 && have < want;
+  }
+
+  /**
+   * Round 14, item 2: a re-download at a LOWER quality than the
+   * file already on disk. Round 12 settled the upward case
+   * (force-overwrite when the disk file probes lower) and left
+   * this one skipping with 0 bytes, which is the law - the good
+   * 1080p file must never be destroyed for a 144p request - but
+   * not the answer: the user asked for a smaller file and got
+   * nothing. The least-correct behaviour is a distinct file in
+   * the same folder, tagged with the asked quality only for this
+   * case: `Title [id] [144p].mp4`. The tag stays out of every
+   * other download, so the round-12 rejection of a quality tag
+   * in the filename still stands for the normal path - one
+   * video, one file - and only a deliberate downgrade splits
+   * it, with the tag saying why. Same-quality still skips and a
+   * higher quality still overwrites (see _needsForceOverwrite);
+   * resolves 0 on every doubt, which keeps the old skip.
+   * The height asked for is read exactly like the overwrite
+   * check's (requestedHeight, else the playlist maxHeight cap).
+   */
+  async _lowerQualityVariant(job, outDir) {
+    if (!job || job.kind !== 'video') return 0;
+    const want = parseInt(job.requestedHeight, 10)
+      || parseInt(job.maxHeight, 10) || 0;
+    if (want <= 0) return 0;
+    const vid = (job.sourceId && String(job.sourceId))
+      || this._youTubeIdFromUrl(job.url);
+    if (!vid) return 0;
+    const existing = this._findByVideoId(outDir, vid, job);
+    if (!existing) return 0;
+    const probe = await this._probeMedia(existing).catch(() => null);
+    if (!probe) return 0;
+    const have = Number(probe.height) || 0;
+    return have > 0 && have > want ? want : 0;
   }
 
   /**
@@ -3643,4 +3739,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor };

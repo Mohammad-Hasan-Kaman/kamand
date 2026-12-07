@@ -271,7 +271,7 @@ K.onTunnelStatus((s) => {
  * subLang, subLangs, subAutoLangs, subsMode, thumbMode, outDir, playlistId,
  * headers, sha256, sha1, priority, seq,
  * status, pct, downloadedKb, totalKb, speedKb, eta, error }
- * status: queued | downloading | merging | paused | done | failed | canceled
+ * status: queued | downloading | merging | paused | done | skipped | failed | canceled
  * priority/seq drive start order (src/queue.js): highest priority first,
  * insertion order breaks ties; all-default priorities behave as FIFO.
  */
@@ -799,7 +799,11 @@ K.onYtEvent((e) => {
     return;
   }
   if (e.type === 'done') {
-    j.status = 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
+    // Round 14, item 1: a run that moved 0 bytes of media - the
+    // file was already on disk at the asked quality - keeps its
+    // own row status instead of borrowing "done": the row says
+    // "already downloaded", the toast already did since round 13.
+    j.status = e.skipped ? 'skipped' : 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
     // Round 13, item 2: a run that moved 0 bytes of media - the
     // file was already on disk at the asked quality - says so.
@@ -884,7 +888,7 @@ function jobRouteLabel(j) {
 function statusText(j) {
   return {
     queued: T.statusQueued, downloading: T.statusDownloading, merging: T.statusMerging,
-    paused: T.statusPaused, done: T.statusDone, failed: T.statusFailed, canceled: T.statusCanceled,
+    paused: T.statusPaused, done: T.statusDone, skipped: T.statusSkipped, failed: T.statusFailed, canceled: T.statusCanceled,
   }[j.status] || j.status;
 }
 function jobEl(j) { return qs(`[data-job-id="${j.id}"]`); }
@@ -973,7 +977,7 @@ function paintJob(j) {
   }
   if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mk('x', () => cancelJob(j), T.cancel);
   mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
-  if (['done', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
+  if (['done', 'skipped', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
 }
 
@@ -1117,11 +1121,13 @@ function updateQueueChrome() {
 }
 function updateOverall() {
   paintPlaylistHeads();
-  const act = [...jobs.values()].filter((j) => ['downloading', 'merging', 'queued', 'done'].includes(j.status));
+  const act = [...jobs.values()].filter((j) => ['downloading', 'merging', 'queued', 'done', 'skipped'].includes(j.status));
   const wrap = qs('#queue-overall');
   if (!act.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
-  const pct = act.reduce((a, j) => a + (j.status === 'done' ? 100 : j.pct || 0), 0) / act.length;
+  // Round 14, item 1: a skipped job is finished work (100%),
+  // like a fresh download - it must not drag the overall bar.
+  const pct = act.reduce((a, j) => a + ((j.status === 'done' || j.status === 'skipped') ? 100 : j.pct || 0), 0) / act.length;
   qs('#queue-overall-fill').style.width = pct + '%';
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
@@ -1142,7 +1148,7 @@ qs('#queue-resume-all').addEventListener('click', async () => {
 qs('#queue-clear').addEventListener('click', () => {
   if (!jobs.size) { toast(T.queueEmpty); return; }
   for (const j of [...jobs.values()]) {
-    if (['done', 'failed', 'canceled'].includes(j.status)) {
+    if (['done', 'skipped', 'failed', 'canceled'].includes(j.status)) {
       jobs.delete(j.id);
       const el = jobEl(j); if (el) el.remove();
     }
@@ -1159,7 +1165,7 @@ function historyRow(h) {
     <div class="row-main">
       <div class="row-title bidi" title="${esc(h.title)}">${esc(h.title)}</div>
       <div class="row-meta">
-        <span class="status ${h.status === 'done' ? 'done' : 'failed'}">${h.status === 'done' ? (T.statusDone || '') : (T.statusFailed || '')}</span>
+        <span class="status ${h.status === 'done' || h.status === 'skipped' ? 'done' : 'failed'}">${h.status === 'skipped' ? (T.statusSkipped || '') : h.status === 'done' ? (T.statusDone || '') : (T.statusFailed || '')}</span>
         <span class="kind-badge">${esc(T[P.getProvider(h.platform || 'web').nameKey] || '')}</span>
         ${h.scKind ? `<span>${esc(h.scKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
         <span>${esc(new Date(h.when).toLocaleString(LANG === 'fa' ? 'fa-IR' : LANG))}</span>
@@ -2802,6 +2808,10 @@ function friendlyError(raw, url) {
   if (/play-service-down/.test(m)) return T.playServiceDown || m;
   if (/github-not-found/.test(m)) return T.ghNotFound || m;
   if (/no-media-found/.test(m)) return T.noMediaFound || m;
+  // Round 14, item 3: the fetch hit its overall time budget -
+  // the route is dead, not the link. Say the wait ended, not
+  // that the link is wrong.
+  if (/info-timeout/.test(m)) return T.infoTimeout || m;
   if (/github-rate-limited/.test(m)) return T.githubRateLimited || m;
   if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
@@ -2978,11 +2988,14 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };
-    const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (_) { return null; } };
+    // Round 14, item 3: a timed-out playlist probe is terminal
+    // too - the route is dead, so the info probe would only burn
+    // a second budget on the same dead route.
+    const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (e) { if (e && /info-timeout/.test(String(e.message || e))) throw e; return null; } };
     const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url) || P.isSoundCloudPlaylistUrl(url);
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
@@ -3013,8 +3026,11 @@ async function startFetch(raw, dest, from) {
         mountUnsupported(mount, url);
         return;
       }
+      // Round 14, item 3: a fetch that timed out says so - the
+      // bare "fetch failed" would blame the link for a dead route.
       status.hidden = false; status.className = 'status-line err';
-      status.textContent = T.fetchFailed;
+      status.textContent = /info-timeout/.test(String(lastInfoErr && lastInfoErr.message || ''))
+        ? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;
       return;
     }
     // Round 12, item 3 (see above): the line is hidden AND its

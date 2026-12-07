@@ -4,6 +4,47 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.14] - 2026-12-07
+
+Round 14: three items from the owner's live test of 6.1.13 on his own
+machine - a skipped re-download still reading "done" in its queue
+row, a lower-quality re-download that silently fetched nothing, and
+a TikTok info fetch that hung past 2:53 with no error at all.
+
+### Fixed
+
+- A skipped re-download now says so in its queue row too, not just
+  in the toast (round 13 fixed the toast only): the job takes the
+  terminal status `skipped`, the row reads the new `statusSkipped`
+  string in all seven languages ("already downloaded", Persian
+  "از قبل دانلود شده"), the overall progress bar and the playlist
+  progress count it as finished work, the history row shows the
+  same text in the finished colour, and the row can be cleared or
+  removed like any finished job. A fresh download still reads
+  "done".
+- Asking for a lower quality than the file already on disk no
+  longer fetches nothing: the download lands in a distinct file
+  in the same folder, tagged with the asked quality only for this
+  case (`Title [id] [144p].mp4`), so the better file is never
+  touched. The round-12 law is untouched - a same-quality
+  re-download still skips with 0 bytes, and a higher-quality one
+  still overwrites the old file - and the tag stays out of every
+  other download, so the normal filename keeps the round-12
+  one-video-one-file naming. The variant is a fresh file, so its
+  thumbnail is fetched with it instead of being dropped as a
+  skipped run's would be.
+- An info fetch can no longer hang without an answer: the whole
+  fetch - every route the ladder tries - ends inside a 180 s
+  budget with the plain `info-timeout` error, shown in the UI as
+  "fetching info took too long" in all seven languages. Two full
+  routes still get their chance (a single route's rotation race
+  is capped at 90 s, a cold tunnel fetch measured about 45 s),
+  and the main process no longer spends a second budget on the
+  other route once the first timed out; the detail page does not
+  probe the other endpoint after a timeout either, so a dead
+  route ends the fetch instead of doubling the wait. Cancelling
+  the check works exactly as before.
+
 ## [6.1.13] - 2026-12-07
 
 Round 13: three items from the owner's live test of 6.1.12 on his own
