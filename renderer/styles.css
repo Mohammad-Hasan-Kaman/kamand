@@ -718,15 +718,21 @@ html[dir="rtl"] .url-input:placeholder-shown {
   text-align: right;
 }
 
-/* Button side in RTL (owner's test report, 2026-11-19 — supersedes
- * his 2026-11-16 note): the action button of an input row — Go,
- * Fetch, Search, and the Library toolbar's filter + refresh — must
- * sit on the LEFT of the box, in front of it, never crowded behind
- * or under it. Natural flex flow already does exactly that: in RTL
- * the DOM-first input takes the right (start) side and the buttons
- * land at the left edge; in LTR the input is left and the buttons
- * right. The v4.2–v4.7 row-reverse rule that forced buttons to the
- * right in RTL is removed. */
+/* Button side in RTL (round 12, 2026-12-07 — REVERSES the
+ * 2026-11-19 call recorded here before, which put the action
+ * button on the LEFT in RTL and removed the v4.2-v4.7
+ * row-reverse rule): the owner's live test of 6.1.11 found the
+ * Go button sitting at the left edge in Persian while the link
+ * box fills the rest of the row, and calls that a bug - the
+ * action belongs at the reading start, on the RIGHT, in RTL.
+ * row-reverse puts the DOM-last button first in the RTL main
+ * direction (right) and leaves the input on the left; LTR has
+ * no rule here, so its natural flow (input left, button right)
+ * is untouched. Applies to every input row with an action
+ * button: the Home/Scan/Site paste boxes (.paste-box) and the
+ * platform search + library toolbar rows (.search-row). */
+html[dir="rtl"] .paste-box,
+html[dir="rtl"] .search-row { flex-direction: row-reverse; }
 /* Library toolbar (v4.8): the filter segment and the refresh button
  * wrap as one group under the search box on narrow windows instead
  * of sliding behind it, and every control shares the field height. */

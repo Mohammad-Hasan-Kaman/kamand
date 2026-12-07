@@ -4,6 +4,51 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.12] - 2026-12-07
+
+Round 12: four items from the owner's live test of 6.1.11 on his own
+machine - the Go button's side in Persian, a re-download at a higher
+quality keeping the old file, a Pinterest status line that never
+cleared, and a rough 1080p size estimate.
+
+### Fixed
+
+- Go button in Persian sits on the right now, at the reading start
+  of the link row, instead of the left edge (Home, Scan, Site paste
+  boxes and the platform search / library toolbar rows). This
+  reverses the 2026-11-19 call that put it on the left; the old
+  comment in the stylesheet is updated so the two decisions cannot
+  contradict each other. Left-to-right languages are untouched.
+- Re-downloading a video at a higher quality really re-downloads
+  it: when the file already on disk probes lower than the quality
+  the download asked for, the engine passes --force-overwrites, so
+  yt-dlp no longer answers "has already been downloaded" with 0
+  bytes. Same-quality (or higher) re-downloads still skip, and a
+  file that cannot be probed keeps the old behaviour. The picked
+  height rides the job as `requestedHeight` (the quality picker's
+  row, or 'best' = the tallest height offered; the playlist cap
+  still feeds the check through `maxHeight`). A quality tag in the
+  filename was considered and rejected: it would have renamed every
+  download, broken the round-10 one-folder-per-content naming, and
+  split one video across several files.
+- The detail page's "fetching info" status line no longer lingers
+  after a card completes: every path that hides the line also
+  clears its text, so a finished Pinterest pin card leaves no
+  stale "fetching" text in the DOM. (The line itself was already
+  hidden on success; only its text survived, which is what the
+  live test's probes read for 150 s.)
+
+### Not changed
+
+- The 1080p size estimate (545.5 MB shown for Big Buck Bunny
+  against a real 299 MB file) comes from yt-dlp's own declared
+  bitrate (~7206 kbps x 635 s), not from the app's arithmetic -
+  the app reproduces that product exactly and already marks it
+  with '~' as an estimate. The real file's average bitrate is
+  ~3950 kbps, so the declared bitrate overstates this content by
+  ~1.8x. Nothing in the app invents the number, so nothing here
+  was changed.
+
 ## [6.1.11] - 2026-12-07
 
 Round 11: the default MASQUE server name (www.cloudflare.com) is now

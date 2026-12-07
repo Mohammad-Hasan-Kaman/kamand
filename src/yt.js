@@ -1555,7 +1555,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     // A bare stream URL (r7c, #2/#27; r10, #1): yt-dlp names the
@@ -1571,6 +1571,11 @@ class YtdlpService extends EventEmitter {
       '--newline',
       '--no-playlist',
       '--continue',
+      // Round 12, item 2: the caller probed the file already at
+      // the destination and found it lower than the quality this
+      // job asked for - without this flag yt-dlp prints "has
+      // already been downloaded" and moves 0 bytes.
+      ...(forceOverwrite ? ['--force-overwrites'] : []),
       '--socket-timeout', '20',
       // Cut resilience (v6.0.0): more in-engine chances before
       // the queue's own auto-retry has to step in - every retry
@@ -1850,6 +1855,12 @@ class YtdlpService extends EventEmitter {
     }
     const dlUrl = this._directUrlFor(job);
 
+    // Round 12, item 2 (see _needsForceOverwrite): decided once
+    // per job, before the first run - every retry reuses it, and
+    // a probe that cannot run resolves false, never blocking the
+    // download on the check itself.
+    const forceOverwrite = await this._needsForceOverwrite(job, outDir).catch(() => false);
+
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     // Never run the same job twice at once: the renderer's pump can be
     // re-entered while a spawn is in flight, and two yt-dlp processes on
@@ -1971,7 +1982,7 @@ class YtdlpService extends EventEmitter {
     let hlsRecovered = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -2369,7 +2380,11 @@ class YtdlpService extends EventEmitter {
    * ffprobe bundled, or it produced nothing parseable AND
    * exited cleanly - an environment problem, not evidence
    * about the file); a probe that ran and found nothing
-   * readable resolves { streams: 0, duration: 0 }.
+   * readable resolves { streams: 0, duration: 0 }. The video
+   * height (round 12, item 2) rides along: the tallest video
+   * stream's height, 0 when the file has no video stream - the
+   * re-download check compares it against the quality the job
+   * asked for.
    */
   _probeMedia(file) {
     return new Promise((resolve) => {
@@ -2382,13 +2397,14 @@ class YtdlpService extends EventEmitter {
         (err, stdout) => {
           let parsed = null;
           try { parsed = JSON.parse(String(stdout || '')); } catch (_) { parsed = null; }
-          if (!parsed) { resolve(err ? { streams: 0, duration: 0, hasVideo: false, hasAudio: false } : null); return; }
+          if (!parsed) { resolve(err ? { streams: 0, duration: 0, hasVideo: false, hasAudio: false, height: 0 } : null); return; }
           const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
           resolve({
             streams: streams.length,
             duration: Number(parsed.format && parsed.format.duration) || 0,
             hasVideo: streams.some((s) => s && s.codec_type === 'video'),
             hasAudio: streams.some((s) => s && s.codec_type === 'audio'),
+            height: streams.reduce((m, s) => (s && s.codec_type === 'video' ? Math.max(m, Number(s.height) || 0) : m), 0),
           });
         });
     });
@@ -2447,6 +2463,66 @@ class YtdlpService extends EventEmitter {
       if (groups.length) return groups[groups.length - 1][1];
     }
     return '';
+  }
+
+  /**
+   * The video id of a job's own URL, for the re-download check
+   * below (round 12, item 2): the renderer does not stamp every
+   * video job with sourceId, but a YouTube watch/shorts/live/
+   * embed/youtu.be URL carries its id in plain sight. Any other
+   * host returns '' and the check stays off - the old behaviour
+   * (trust the file yt-dlp finds) rather than a guess.
+   */
+  _youTubeIdFromUrl(url) {
+    const u = String(url || '');
+    const m = /[?&]v=([\w-]{6,})/.exec(u)
+      || /youtu\.be\/([\w-]{6,})/.exec(u)
+      || /youtube\.com\/(?:shorts|embed|live|v)\/([\w-]{6,})/.exec(u);
+    return m ? m[1] : '';
+  }
+
+  /**
+   * Round 12, item 2: a re-download at a HIGHER quality silently
+   * kept the old file. The output template names the file by
+   * title + [id] with no quality in it, so yt-dlp sees the old
+   * file at the destination, prints "has already been
+   * downloaded" and moves 0 bytes - and the verifier trusts the
+   * found file, because it IS a complete file, just the wrong
+   * quality. A quality tag in the filename was considered and
+   * rejected: it would rename EVERY download (audio and image
+   * jobs have no height to tag, direct-file jobs none either),
+   * break the round-10 one-folder-per-content naming contract
+   * the owner approved, and split one video into several files
+   * across qualities. The smaller fix is forced overwrite, only
+   * when the file already on disk probes LOWER than the quality
+   * this job asked for: same-quality (or higher) re-downloads
+   * still skip with 0 bytes, and a missing or unprobable file
+   * keeps the old behaviour. Resolves false on every doubt -
+   * a missed re-download is the old bug, a wrong overwrite
+   * would destroy a good file.
+   */
+  async _needsForceOverwrite(job, outDir) {
+    if (!job || job.kind !== 'video') return false;
+    // The height this job asked for: the picker's own field
+    // (requestedHeight), else the playlist height cap the job
+    // already carries as maxHeight. maxHeight must NOT be set
+    // from the picker for the check alone: it also steers the
+    // format selector and gates the relaxed-format retry
+    // (_usesDefaultFormat), so a display fact would change
+    // what gets downloaded. requestedHeight feeds only this
+    // check.
+    const want = parseInt(job.requestedHeight, 10)
+      || parseInt(job.maxHeight, 10) || 0;
+    if (want <= 0) return false;
+    const vid = (job.sourceId && String(job.sourceId))
+      || this._youTubeIdFromUrl(job.url);
+    if (!vid) return false;
+    const existing = this._findByVideoId(outDir, vid, job);
+    if (!existing) return false;
+    const probe = await this._probeMedia(existing).catch(() => null);
+    if (!probe) return false;
+    const have = Number(probe.height) || 0;
+    return have > 0 && have < want;
   }
 
   /**

@@ -445,6 +445,11 @@ function enqueue(input) {
     id: 'j' + Date.now().toString(36) + (++jobSeq).toString(36),
     url, title: input.title || url,
     maxHeight: input.maxHeight || 0,
+    // Round 12, item 2: the height this download asked for
+    // (the quality picker's row, or 'best' = the top height the
+    // extractor offered). Feeds ONLY the engine's re-download
+    // check - never the format selector (see _needsForceOverwrite).
+    requestedHeight: input.requestedHeight || 0,
     platform: platformKey,
     thumb: input.thumb || '', kind: input.kind || 'video',
     formatId, formatLabel: input.formatLabel || '',
@@ -662,6 +667,7 @@ async function pump() {
             // not slip through to the engine as a video.
             kind: (j.scKind && j.kind === 'video') ? 'audio' : j.kind,
             maxHeight: j.maxHeight || undefined,
+            requestedHeight: j.requestedHeight || undefined,
             formatId: j.formatId === 'best' ? 'best' : j.formatId,
             subLang: j.subLang || undefined,
             subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
@@ -1337,7 +1343,7 @@ function mountPreview(mount, info, sourceUrl) {
   // "Best quality" hides what will really be downloaded.
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
-  let chosen = { formatId: 'best', label: bestLabel };
+  let chosen = { formatId: 'best', label: bestLabel, height: topHeight };
   const mkQ = (formatId, label, size, estimated, height) => {
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
@@ -1345,7 +1351,7 @@ function mountPreview(mount, info, sourceUrl) {
     // real filesize reported) carry a '~', like other download tools.
     b.innerHTML = `${esc(label)}${size ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(size / 1024))}</small>` : ''}`;
     b.addEventListener('click', () => {
-      chosen = { formatId, label };
+      chosen = { formatId, label, height };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
       b.classList.add('selected');
       // The pick is this download's choice only (v4.10): nothing
@@ -1354,7 +1360,10 @@ function mountPreview(mount, info, sourceUrl) {
     qList.appendChild(b);
   };
   if (qList) {
-    mkQ('best', bestLabel, 0, false, 0);
+    // 'Best' names the actual top height (owner's request) AND
+    // carries it: a re-download at best must be able to tell the
+    // engine it asked for that height (round 12, item 2).
+    mkQ('best', bestLabel, 0, false, topHeight);
     // A combined format with no height (TikTok's 'download'
     // fallback) is the best available, not "0p".
     for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height);
@@ -1387,10 +1396,14 @@ function mountPreview(mount, info, sourceUrl) {
     // box and the global setting decides.
     thumbMode: thumbBox ? (thumbBox.checked ? 'separate' : 'disabled') : (cfg.downloadThumb ? 'separate' : 'disabled'),
     originUrl: sourceUrl,
+    // The resolved page's own id (round 12, item 2): the engine
+    // finds the file an earlier download of this video left
+    // behind by the [id] in its folder name.
+    sourceId: info.id || undefined,
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
   });
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label }));
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined }));
     go('queue');
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
@@ -1838,10 +1851,20 @@ function mountPin(mount, info, sourceUrl) {
         const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
         const formatId = sel ? sel.value : 'best';
         const label = sel ? sel.options[sel.selectedIndex].textContent : T.qualityBest;
+        // Round 12, item 2: the height this pick asked for, so a
+        // re-download at a higher quality really re-downloads
+        // instead of keeping the old file - 'best' means the
+        // tallest row the pin offered, an explicit format means
+        // that format's own height.
+        const pQuals = item.qualities || [];
+        const pTop = pQuals.reduce((m, q) => Math.max(m, q.height || 0), 0);
+        const pPicked = formatId === 'best' ? null : pQuals.find((q) => q.formatId === formatId);
+        const pHeight = pPicked ? (pPicked.height || 0) : pTop;
         j = enqueue({
           url: info.url || sourceUrl, title: info.title, platform: plat,
           thumb: item.thumb || info.thumb, kind: 'video', formatId,
           formatLabel: label, duration: item.duration || info.duration || 0,
+          requestedHeight: pHeight || undefined, sourceId: info.id || undefined,
           subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
           subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
         });
@@ -2869,7 +2892,7 @@ async function startFetch(raw, dest, from) {
     return;
   }
   if (FL.classifyFileUrl(url)) {
-    status.hidden = true;
+    status.hidden = true; status.textContent = '';
     mountFile(mount, url);
     return;
   }
@@ -2915,7 +2938,11 @@ async function startFetch(raw, dest, from) {
       // properties of null" into the status line - v4.1 bug.)
       mount.innerHTML = '';
       if (!SV.isSupportedUrl(url)) {
-        status.hidden = true;
+        // Round 12, item 3: hiding the line must also clear its
+        // text - the old "fetching" text lingered in the DOM after
+        // the card mounted, so anything reading the status (and
+        // the owner's live test) saw a fetch that never ended.
+        status.hidden = true; status.textContent = '';
         mountUnsupported(mount, url);
         return;
       }
@@ -2923,13 +2950,17 @@ async function startFetch(raw, dest, from) {
       status.textContent = T.fetchFailed;
       return;
     }
-    status.hidden = true;
+    // Round 12, item 3 (see above): the line is hidden AND its
+    // text cleared, so no stale "fetching" text survives the
+    // completed card. The stale-fetch returns above deliberately
+    // touch nothing: a newer fetch owns the line by then.
+    status.hidden = true; status.textContent = '';
     mountPreview(mount, info, url);
   } catch (e) {
     if (mySeq !== fetchSeq) return; // stale error must not paint either (F-01)
     mount.innerHTML = '';
     if (!SV.isSupportedUrl(url) && /unsupported url/i.test(String(e && e.message || ''))) {
-      status.hidden = true;
+      status.hidden = true; status.textContent = '';
       mountUnsupported(mount, url);
       return;
     }
