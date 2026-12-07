@@ -70,7 +70,11 @@ test('item 6: a search scrolls the search area into view', () => {
 test('item 3: the completion branch still flips a finished job to done', () => {
   has(app, "j.status = 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;", 'done branch sets done + clears ETA');
   has(app, 'if (e.type === \'done\') {', 'done event branch present');
-  has(app, "paintJob(j); pushHistory(j); toast(T.downloadDone);", 'done paints, records history and toasts');
+  // Round 13, item 2: the toast is conditional now - a run that
+  // moved 0 bytes of media says it was already downloaded
+  // instead of claiming a finished download.
+  has(app, 'paintJob(j); pushHistory(j); toast(e.skipped ? T.downloadSkipped : T.downloadDone);',
+    'done paints, records history and toasts (skipped or finished)');
 });
 
 test('round 10, Agent A finding 1: the pump passes parts/pkg/directManifest/sourceUrl to the engine', () => {

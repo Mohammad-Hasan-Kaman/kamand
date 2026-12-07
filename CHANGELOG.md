@@ -4,6 +4,48 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.13] - 2026-12-07
+
+Round 13: three items from the owner's live test of 6.1.12 on his own
+machine - the missing Vimeo login entry point, a misleading
+"download finished" toast for a skipped re-download, and clipped
+tile labels at a 1008px window.
+
+### Fixed
+
+- Pasting a Vimeo link no longer ends in a bare "fetch failed" with
+  nowhere to go: when the info call meets a login wall, the detail
+  page shows the login offer - the site's own hint plus the "log in
+  on the site" button that opens the same in-app login window the
+  scan page uses. A completed sign-in re-runs the fetch on the scan
+  session's cookies, so the second attempt meets the logged-in site
+  instead of the same wall. The scan page offers its login row on a
+  login-wall failure too, and Vimeo's sign-in path (/log_in, with
+  an underscore) is recognised as a login link, so a Vimeo scan
+  offers the login as well. The same offer applies to any other
+  platform whose failure says login is required (Reddit included);
+  the bot wall ("Sign in to confirm you're not a bot") never earns
+  it, because that is a challenge, not an account to sign into.
+  The actual sign-in stays the user's own step, in the site's real
+  page.
+- A same-quality re-download that moves 0 bytes no longer toasts
+  "download finished": the engine reports the run as skipped and
+  the toast says the file was already downloaded. The check counts
+  real media bytes only - a merged run that skips the video part
+  but freshly fetches the audio part is not a skip, and a
+  re-fetched thumbnail alone does not clear it. The thumbnail's
+  mtime no longer moves on a skipped re-download either: verified
+  against the vendored yt-dlp, --write-thumbnail deletes and
+  rewrites the thumbnail on every run even when the media is
+  skipped, so the flag is now dropped when the media and its
+  sidecar thumbnail are both already on disk (a missing sidecar
+  still fetches, and a forced overwrite refreshes the thumbnail
+  with the media).
+- Popular-platform tile labels no longer clip at a 1008px window:
+  the grid's minimum column grows from 168px to 200px, so the
+  same width holds four columns instead of five and every service
+  name ("Google Play", "Apple Music", "SoundCloud") fits whole.
+
 ## [6.1.12] - 2026-12-07
 
 Round 12: four items from the owner's live test of 6.1.11 on his own

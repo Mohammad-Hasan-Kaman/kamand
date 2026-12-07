@@ -1555,7 +1555,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     // A bare stream URL (r7c, #2/#27; r10, #1): yt-dlp names the
@@ -1695,7 +1695,16 @@ class YtdlpService extends EventEmitter {
       args.push('-f', relaxedFormat ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
-    if (job.kind !== 'image' && thumbMode === 'separate') {
+    // Round 13, item 2: --write-thumbnail deletes the existing
+    // thumbnail and writes it again on EVERY run, even one that
+    // skips the media ("has already been downloaded") - verified
+    // against the vendored yt-dlp, run 2 rewrote the .webp while
+    // the .mp4 kept its mtime. When the media is already on disk
+    // and its sidecar thumbnail is already there too, the flag
+    // is dropped, so a skipped re-download touches nothing.
+    // A missing sidecar keeps the flag: the thumbnail is still
+    // fetched, exactly as before.
+    if (job.kind !== 'image' && thumbMode === 'separate' && !skipThumbnail) {
       args.push('--write-thumbnail');
     }
     args.push(dlUrl || job.url);
@@ -1860,6 +1869,12 @@ class YtdlpService extends EventEmitter {
     // a probe that cannot run resolves false, never blocking the
     // download on the check itself.
     const forceOverwrite = await this._needsForceOverwrite(job, outDir).catch(() => false);
+    // Round 13, item 2: a run that will skip the media (same
+    // quality already on disk) must not rewrite the thumbnail
+    // either - but a forced overwrite re-downloads the media,
+    // so its thumbnail is refreshed with it.
+    const skipThumbnail = !forceOverwrite
+      && await this._thumbnailAlreadyOnDisk(job, outDir).catch(() => false);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     // Never run the same job twice at once: the renderer's pump can be
@@ -1982,7 +1997,7 @@ class YtdlpService extends EventEmitter {
     let hlsRecovered = false;
     const run = (useAria, client) => {
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -2033,6 +2048,18 @@ class YtdlpService extends EventEmitter {
       let mergedPath = '';
       let alreadyPath = '';
       let sawAlready = false;
+      // Round 13, item 2: did this run move 0 bytes of media?
+      // The "already" line alone does not say so - a merged run
+      // can skip the video part yet freshly fetch the audio part,
+      // and --write-thumbnail always re-fetches the thumbnail
+      // (it deletes and rewrites it every run). So the media
+      // skip is tracked separately from the thumbnail: a part
+      // whose destination is a sidecar image never counts as
+      // media, in either direction. An image job's own file IS
+      // its media, so the thumbnail rule does not apply to it.
+      let mediaAlready = false;
+      let mediaDownloaded = false;
+      const isThumbDest = (p) => job.kind !== 'image' && /\.(jpe?g|png|webp)$/i.test(String(p || ''));
       const ensurePart = () => {
         if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
         return parts[curPart];
@@ -2076,6 +2103,7 @@ class YtdlpService extends EventEmitter {
           if (already) {
             alreadyPath = already[1].trim();
             sawAlready = true;
+            if (!isThumbDest(alreadyPath)) mediaAlready = true;
             const p = ensurePart();
             if (!p.totalKb) { p.totalKb = 1; p.downKb = 1; }
             continue;
@@ -2099,6 +2127,8 @@ class YtdlpService extends EventEmitter {
             // total (round 8, item 5): the old Math.max against the
             // max total kept the inflated peak on screen.
             p.downKb = Math.min(aria.downKb, p.finalKb || aria.totalKb);
+            // Round 13, item 2: a re-fetched thumbnail is not media.
+            if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
             pushProgress(aria.speedKb, aria.eta);
             continue;
           }
@@ -2114,6 +2144,8 @@ class YtdlpService extends EventEmitter {
             // item 5): the old (p.totalKb * pct) kept the ballooned
             // peak - e.g. 50% of a 47 MiB phantom total for a 6 MiB file.
             p.downKb = (p.finalKb || totalKb) * (parseFloat(m[1]) / 100);
+            // Round 13, item 2: a re-fetched thumbnail is not media.
+            if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
             pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
             lastProgress = Date.now();
@@ -2348,7 +2380,13 @@ class YtdlpService extends EventEmitter {
             return;
           }
         }
-        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir };
+        // Round 13, item 2: a run that moved 0 bytes of media -
+        // the file was already on disk at the asked quality -
+        // reports skipped, so the queue row's toast can say so
+        // instead of "download finished" for a file that was
+        // never fetched. A thumbnail re-fetch alone does not
+        // clear it (see mediaAlready / mediaDownloaded above).
+        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: mediaAlready && !mediaDownloaded };
         if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
         // The media is complete; subtitles follow as their own step. A
         // rate-limited (429) pass is retried once after a pause; any other
@@ -2523,6 +2561,36 @@ class YtdlpService extends EventEmitter {
     if (!probe) return false;
     const have = Number(probe.height) || 0;
     return have > 0 && have < want;
+  }
+
+  /**
+   * Round 13, item 2: is the media already on disk AND its
+   * sidecar thumbnail already next to it? yt-dlp's
+   * --write-thumbnail deletes and rewrites the thumbnail on
+   * every run, even a run that skips the media - so a
+   * same-quality re-download refreshed the thumbnail's mtime
+   * for nothing. When both files are there, the caller drops
+   * the flag for this run. Resolves false on every doubt (no
+   * id, no media file, no sidecar, unreadable folder): a
+   * missed skip is the old behaviour, a wrong skip would
+   * leave a fresh download thumb-less.
+   */
+  async _thumbnailAlreadyOnDisk(job, outDir) {
+    if (!job || (job.kind !== 'video' && job.kind !== 'audio')) return false;
+    const vid = (job.sourceId && String(job.sourceId))
+      || this._youTubeIdFromUrl(job.url);
+    if (!vid) return false;
+    const existing = this._findByVideoId(outDir, vid, job);
+    if (!existing) return false;
+    const dir = path.dirname(existing);
+    const stem = path.basename(existing).replace(/\.[^.]+$/, '');
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (_) { return false; }
+    return names.some((n) => {
+      if (n === path.basename(existing)) return false;
+      if (!/\.(jpe?g|png|webp)$/i.test(n)) return false;
+      return path.basename(n).replace(/\.[^.]+$/, '') === stem;
+    });
   }
 
   /**

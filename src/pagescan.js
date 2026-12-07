@@ -494,9 +494,30 @@ function hasLoginLink(html, pageUrl) {
     let u;
     try { u = new URL(url); } catch (_) { continue; }
     if (u.host !== host) continue;
-    if (/\/login|\/signin|\/auth\b/i.test(u.pathname)) return true;
+    // Round 13: Vimeo's sign-in lives at /log_in (with an
+    // underscore), not /login - the old pattern missed the header
+    // "Log in" link on every Vimeo page, so a Vimeo scan never
+    // offered the in-app login.
+    if (/\/(login|log_in|signin|auth)\b/i.test(u.pathname)) return true;
   }
   return false;
+}
+
+/**
+ * Does this failure mean "sign in first"? (round 13) The engine
+ * and the fetch path report a login wall in several wordings -
+ * yt-dlp's "The web client only works when logged-in" (Vimeo),
+ * "Account authentication is required" (Reddit), the generic
+ * "login required" / "sign in" / "cookies" refusals - and the
+ * caller offers the in-app login window instead of a bare
+ * failure. The bot wall is NOT one: "Sign in to confirm you're
+ * not a bot" is a challenge, not an account the user can sign
+ * into, so it never earns the login button.
+ */
+function isLoginRequiredError(raw) {
+  const m = String(raw || '');
+  if (/Sign in to confirm|not a bot/i.test(m)) return false;
+  return /only works when logged-in|account authentication is required|login required|sign in|cookies/i.test(m);
 }
 
 /**
@@ -1039,7 +1060,7 @@ const pageScanApi = {
   scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
   mergeFollowItems, webFileRetryDelayMs, webFileShouldRetry, runResumable, webFileResumeAction,
   parseContentRange,
-  hasLoginLink, isTransferPage, scanOutcome,
+  hasLoginLink, isLoginRequiredError, isTransferPage, scanOutcome,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
   probeSignInForm, updateCredBuffer,

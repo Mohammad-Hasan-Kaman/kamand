@@ -1391,6 +1391,18 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
+  // Round 13: a fetch that follows an in-app sign-in rides the
+  // scan session's cookies - the same file the download handler
+  // already attaches to fromScan jobs. Without it the re-fetch
+  // after a Vimeo/Reddit login would meet the same wall again.
+  // The flag is consumed here, never passed on to the engine.
+  if (opts && opts.fromScan) {
+    if (!opts.cookiesFile) {
+      const f = await scanCookiesFile(url).catch(() => null);
+      if (f) opts.cookiesFile = f;
+    }
+    delete opts.fromScan;
+  }
   if (gplay.isPlayUrl(url)) return playInfo(url, proxy);
   if (github.isReleaseUrl(url)) {
     const info = await githubInfo(url);
@@ -1418,6 +1430,16 @@ ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
+  // Round 13: same scan-session cookies as yt:info above - a
+  // playlist behind a sign-in re-fetches on the logged-in
+  // session instead of the wall.
+  if (opts && opts.fromScan) {
+    if (!opts.cookiesFile) {
+      const f = await scanCookiesFile(url).catch(() => null);
+      if (f) opts.cookiesFile = f;
+    }
+    delete opts.fromScan;
+  }
   if (proxy === 'direct-first') return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true }, directFirstAttempts());
   if (proxy) return yt.playlist(url, withProxy(proxy), opts);
   return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true });
@@ -2101,7 +2123,9 @@ async function attemptScan(url, mode, ctl, attemptDeadline) {
   }
   const items = pagescan.mergeFollowItems(parsed.items, followResults);
   let loginPath = false;
-  try { loginPath = /\/login|\/signin|\/auth\b/i.test(new URL(finalUrl).pathname); } catch (_) { /* keep false */ }
+  // Round 13: /log_in joins the set (Vimeo's sign-in path), same
+  // as hasLoginLink in src/pagescan.js.
+  try { loginPath = /\/(login|log_in|signin|auth)\b/i.test(new URL(finalUrl).pathname); } catch (_) { /* keep false */ }
   // A page that merely LINKS to its login page counts too (v5.0):
   // an academy front page with no form and no files of its own
   // used to earn a plain "no downloadable files here", sending

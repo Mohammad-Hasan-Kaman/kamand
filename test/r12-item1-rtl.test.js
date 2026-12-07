@@ -65,11 +65,13 @@ test('r12 item 1: the fix is CSS-only - the DOM order (input, then button) is un
 });
 
 test('r12 item 3: every path that hides the detail status also clears its text', () => {
-  // startFetch hides the line on four paths: direct-file card,
+  // startFetch hides the line on six paths: direct-file card,
   // info came back empty for an unsupported host (twice: the
-  // null-info path and the catch path), and success.
+  // null-info path and the catch path), the login offer (twice:
+  // the swallowed wall in the null-info path and the thrown wall
+  // in the catch path, round 13), and success.
   const cleared = (app.match(/status\.hidden = true; status\.textContent = '';/g) || []).length;
-  assert.equal(cleared, 4, 'four hide sites clear the text');
+  assert.equal(cleared, 6, 'six hide sites clear the text');
   assert.ok(!/status\.hidden = true;\n/.test(app),
     'no bare hide-without-clear remains in the renderer');
 });

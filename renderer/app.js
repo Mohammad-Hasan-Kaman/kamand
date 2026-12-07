@@ -801,7 +801,11 @@ K.onYtEvent((e) => {
   if (e.type === 'done') {
     j.status = 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
-    paintJob(j); pushHistory(j); toast(T.downloadDone);
+    // Round 13, item 2: a run that moved 0 bytes of media - the
+    // file was already on disk at the asked quality - says so.
+    // The old toast called every finish "download finished",
+    // including a re-download that fetched nothing.
+    paintJob(j); pushHistory(j); toast(e.skipped ? T.downloadSkipped : T.downloadDone);
     persistQueue(); pump(); updateOverall();
     return;
   }
@@ -2819,6 +2823,53 @@ function friendlyError(raw, url) {
   return T.fetchFailed + ' — ' + m.slice(0, 160);
 }
 
+/* Hosts whose detail fetch already went through the in-app
+ * sign-in (round 13): the re-fetch after a login rides the
+ * scan session's cookies (opts.fromScan, resolved in the main
+ * process), so the second attempt meets the logged-in site
+ * instead of the same wall. Keyed by host, not URL - one login
+ * covers the site's other pages too. */
+const detailScanHosts = new Set();
+
+/**
+ * The login entry point on the detail page (round 13): a pasted
+ * link whose info call met a login wall used to end in a bare
+ * "fetch failed" with nowhere to go, while the scan page's login
+ * row - the only way in - sat hidden on another page. The card
+ * says what the site needs and opens the same in-app login
+ * window the scan page uses; a completed sign-in re-runs the
+ * fetch on the scan session's cookies. The window itself is the
+ * site's real page, and the actual sign-in stays the user's own
+ * step - this code only offers the door.
+ */
+function mountLoginOffer(mount, url, errText) {
+  mount.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'preview card';
+  wrap.innerHTML = `
+    <div class="preview-main">
+      <p class="page-sub">${esc(errText || T.loginNeededHint || '')}</p>
+      <div class="preview-actions">
+        <button class="btn btn-primary" data-role="login">${esc(T.scanLoginBtn || '')}</button>
+      </div>
+    </div>`;
+  mount.appendChild(wrap);
+  qs('[data-role="login"]', wrap).addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const learned = scanLoginHosts[scanHostOf(url)];
+      const openUrl = learned ? 'https://' + learned + '/' : url;
+      await runScanLogin(openUrl, url, (res) => {
+        if (!res || res.loggedIn) {
+          detailScanHosts.add(scanHostOf(url));
+          startFetch(url, 'detail', detailFrom);
+        }
+      });
+    } finally { btn.disabled = false; }
+  });
+}
+
 /**
  * The not-supported answer (v4.6, owner's order): the engine could
  * not read this link AND its host is not a site the engine knows -
@@ -2900,8 +2951,15 @@ async function startFetch(raw, dest, from) {
   skeletonPreview(mount);
   setFetchRunningUi(true);
   try {
-    const opts = accountOpts(url);
+    // A shallow copy: accountOpts may hand back a stored entry,
+    // and the fromScan flag below must not leak into settings.
+    const opts = { ...(accountOpts(url) || {}) };
+    if (detailScanHosts.has(scanHostOf(url))) opts.fromScan = true;
     const route = routeArgFor(url);
+    // The last info error, kept for the login offer below: both
+    // probes swallow their errors, so without it a login wall
+    // would surface as a bare "fetch failed" with no way in.
+    let lastInfoErr = null;
     // Ask the endpoint that matches the URL shape first: for a playlist
     // URL the info call only fails after its full timeout, and that dead
     // wait used to be paid before the playlist call even started.
@@ -2911,6 +2969,7 @@ async function startFetch(raw, dest, from) {
     const tryInfo = async () => {
       try { return await K.info(url, route, opts); }
       catch (e) {
+        lastInfoErr = e;
         // A bot wall is terminal too: probing the playlist endpoint
         // would hit the same wall and only double the wait, and the
         // user deserves the bot-check hint friendlyError maps this
@@ -2931,12 +2990,20 @@ async function startFetch(raw, dest, from) {
     if (mySeq !== fetchSeq) return; // stale: a newer fetch owns this page (F-01)
     if (!info) {
       // Both probes came back empty (their errors were swallowed
-      // by tryInfo/tryPlaylist). A host the engine does not know
-      // gets the not-supported answer; a known host keeps the
-      // plain localized failure. (Handing a null info to
-      // mountPreview would deref it and leak a raw "Cannot read
-      // properties of null" into the status line - v4.1 bug.)
+      // by tryInfo/tryPlaylist). A login wall is answered with
+      // the login offer, not the bare failure (round 13): the
+      // kept info error is what the wall actually said.
       mount.innerHTML = '';
+      if (PSC.isLoginRequiredError(lastInfoErr && lastInfoErr.message)) {
+        status.hidden = true; status.textContent = '';
+        mountLoginOffer(mount, url, friendlyError(lastInfoErr && lastInfoErr.message, url));
+        return;
+      }
+      // A host the engine does not know gets the not-supported
+      // answer; a known host keeps the plain localized failure.
+      // (Handing a null info to mountPreview would deref it and
+      // leak a raw "Cannot read properties of null" into the
+      // status line - v4.1 bug.)
       if (!SV.isSupportedUrl(url)) {
         // Round 12, item 3: hiding the line must also clear its
         // text - the old "fetching" text lingered in the DOM after
@@ -2962,6 +3029,14 @@ async function startFetch(raw, dest, from) {
     if (!SV.isSupportedUrl(url) && /unsupported url/i.test(String(e && e.message || ''))) {
       status.hidden = true; status.textContent = '';
       mountUnsupported(mount, url);
+      return;
+    }
+    // Round 13: a thrown login wall (a terminal error from
+    // tryInfo) earns the login offer, same as the swallowed one
+    // in the empty-info branch above.
+    if (PSC.isLoginRequiredError(e && e.message)) {
+      status.hidden = true; status.textContent = '';
+      mountLoginOffer(mount, url, friendlyError(e && e.message, url));
       return;
     }
     status.hidden = false; status.className = 'status-line err';
@@ -3042,7 +3117,16 @@ function updateScanLoginAutoNote() {
   const host = scanSignInHostFor(qs('#scan-url').value.trim());
   qs('#scan-login-auto').hidden = !(host && scanLoginCreds[host]);
 }
-async function runScanLogin(openUrl, targetUrl) {
+/* The in-app login window, shared by the scan page and the
+ * detail page (round 13): openUrl is where the window opens
+ * (the scanned address, a learned sign-in host, or a host the
+ * user named), targetUrl is the address the watch waits to
+ * arrive back on. afterLogin, when given, replaces the scan
+ * page's rescan - the detail page re-runs its fetch instead.
+ * It receives the window's answer (null when the window closed
+ * with no form ever seen, which historically counts as "already
+ * signed in" and rescans too). */
+async function runScanLogin(openUrl, targetUrl, afterLogin) {
   const btns = [qs('#scan-login-btn'), qs('#scan-login-other-go')];
   btns.forEach((b) => { b.disabled = true; });
   try {
@@ -3061,15 +3145,18 @@ async function runScanLogin(openUrl, targetUrl) {
     // sign-in; pick up the host list so the next offer can say so.
     scanLoginCreds = await refreshScanCredHosts();
     if (!res || res.loggedIn) {
-      // If the rescan STILL lands on the login screen, the pair
-      // filed for this sign-in evidently does not open the site
-      // (a failed sign-in can look successful to the watcher):
-      // runScan forgets it instead of auto-submitting a wrong
-      // password forever (v5.0.4, team review).
-      pendingLoginCheck = res && res.loggedIn
-        ? { targetUrl, formHost: res.formHost || scanSignInHostFor(targetUrl) }
-        : null;
-      runScan();
+      if (typeof afterLogin === 'function') { afterLogin(res); }
+      else {
+        // If the rescan STILL lands on the login screen, the pair
+        // filed for this sign-in evidently does not open the site
+        // (a failed sign-in can look successful to the watcher):
+        // runScan forgets it instead of auto-submitting a wrong
+        // password forever (v5.0.4, team review).
+        pendingLoginCheck = res && res.loggedIn
+          ? { targetUrl, formHost: res.formHost || scanSignInHostFor(targetUrl) }
+          : null;
+        runScan();
+      }
     }
   } catch (_) { /* window gone */ }
   btns.forEach((b) => { b.disabled = false; });
@@ -3210,6 +3297,15 @@ async function runScan() {
     mountScanResults(mount, r, url);
   } catch (e) {
     if (mySeq !== scanSeq) return; // cancelled: the click already painted
+    // Round 13: a scan that fails on a login wall offers the
+    // login row instead of the bare failure - the wall is the
+    // answer, and the row is the way in.
+    if (PSC.isLoginRequiredError(e && e.message)) {
+      status.hidden = false; status.className = 'status-line'; status.textContent = T.scanLoginNeeded;
+      qs('#scan-login-row').hidden = false;
+      updateScanLoginAutoNote();
+      return;
+    }
     status.hidden = false; status.className = 'status-line err';
     status.textContent = /blocked-by-user-list/.test(String(e && e.message || '')) ? T.blockedMsg : T.scanFailed;
   } finally {

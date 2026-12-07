@@ -635,8 +635,13 @@ fieldset.card legend {
 #site-extra { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 /* Popular-platforms strip on Home (v4.1): the five platforms as large
  * tiles with their real logos, above the full sites directory - they
- * replaced the sidebar Platforms group. */
-.pop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; margin: 2px 0 10px; }
+ * replaced the sidebar Platforms group. Round 13: the 168px minimum
+ * squeezed five columns into a 1008px window, and the longest names
+ * ("Google Play", "Apple Music", "SoundCloud") clipped to ellipses -
+ * the icon (56px) plus gaps leave the name about 75px there. At
+ * 200px the same width holds four columns, each name gets about
+ * 120px, and every service name fits whole. */
+.pop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 2px 0 10px; }
 .pop-tile {
   display: flex; align-items: center; gap: 12px; text-align: start;
   padding: 12px 14px; background: var(--bg-raise); border: 1px solid var(--border);
