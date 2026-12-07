@@ -4,6 +4,28 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.11] - 2026-12-07
+
+Round 11: the default MASQUE server name (www.cloudflare.com) is now
+blocked for MASQUE handshakes on IPv4, so the tunnel starts at
+chatgpt.com instead and rotates over the other names that still pass
+if the first handshake is blocked. IPv6 is untouched (any name works
+there). The rotation is bounded at three names per protocol attempt,
+so a dead network still gives up in bounded time, and the first name
+keeps the full attempt budget that was tuned on real measurements.
+
+### Fixed
+
+- MASQUE over HTTP/2 connects again on IPv4: the handshake server
+  name is now chatgpt.com by default (Aether `--masque-sni`), with
+  scopus.com and sourceforge.net as the next names if the first one
+  fails, then the same rotation on MASQUE over HTTP/3 and WireGuard
+  over MASQUE. Plain WireGuard has no MASQUE handshake and takes no
+  name flag. The full healthy list (chatgpt.com, scopus.com,
+  sourceforge.net, speedtest.net, npmjs.com, tandfonline.com,
+  speedtest.org, qaraati.ir, iranva.ir, yahoo.com) is kept in the
+  source, and the per-attempt cap is one named constant.
+
 ## [6.1.10] - 2026-12-05
 
 Round 10: the owner installed 6.1.9 and tested the real app — six new

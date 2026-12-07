@@ -50,11 +50,37 @@ const MAX_SLOW_TRIES = 5;
 
 /* Protocol attempts, in required order: MASQUE h2 first, then the rest. */
 const ATTEMPTS = [
-  { id: 'masque-h2', args: ['--masque', '--h2'], label: 'MASQUE · HTTP/2' },
-  { id: 'masque-h3', args: ['--masque'], label: 'MASQUE · HTTP/3' },
+  { id: 'masque-h2', args: ['--masque', '--h2'], label: 'MASQUE · HTTP/2', masque: true },
+  { id: 'masque-h3', args: ['--masque'], label: 'MASQUE · HTTP/3', masque: true },
   { id: 'wg', args: ['--wg'], label: 'WireGuard' },
-  { id: 'gool', args: ['--gool'], label: 'WireGuard over MASQUE' },
+  { id: 'gool', args: ['--gool'], label: 'WireGuard over MASQUE', masque: true },
 ];
+
+/* MASQUE server names (v6.1.11, round 11): the Aether default
+ * (www.cloudflare.com) is now blocked for MASQUE handshakes on
+ * IPv4, so on an IPv4 network the first name tried is chatgpt.com,
+ * then the other names that still pass, in order. On IPv6 any name
+ * works, so the Aether default is left alone (no flag is passed).
+ * Aether 2.4.0: --masque-sni sets the server name in the
+ * ClientHello of every MASQUE handshake, and only the TLS name
+ * changes, the HTTP host stays cloudflareaccess.com. */
+const MASQUE_SNI_V4 = [
+  'chatgpt.com',
+  'scopus.com',
+  'sourceforge.net',
+  'speedtest.net',
+  'npmjs.com',
+  'tandfonline.com',
+  'speedtest.org',
+  'qaraati.ir',
+  'iranva.ir',
+  'yahoo.com',
+];
+/* Names tried per protocol attempt: the first name plus two
+ * fallbacks. A dead name costs up to one full attempt budget, so
+ * the list is capped instead of walking all ten names on every
+ * protocol. Raise this to walk further down the list. */
+const MASQUE_SNI_TRIES = 3;
 
 function curlExe() {
   return 'curl.exe';
@@ -97,6 +123,23 @@ class TunnelManager extends EventEmitter {
     this._refreshPromise = null;
     this._rejecting = false;
     this._lastconnNames = null;
+  }
+
+  /** The full MASQUE server-name list (v6.1.11), in try order. */
+  static masqueSniList() {
+    return [...MASQUE_SNI_V4];
+  }
+
+  /**
+   * Server names to try for MASQUE handshakes on this network
+   * (v6.1.11). An IPv6 address means any name works, so the list
+   * holds a single null and the Aether default is used untouched.
+   * Anything else (IPv4, or unknown) gets the first
+   * MASQUE_SNI_TRIES names of the IPv4 list.
+   */
+  static masqueSnisFor(ip) {
+    if (typeof ip === 'string' && ip.includes(':')) return [null];
+    return MASQUE_SNI_V4.slice(0, MASQUE_SNI_TRIES);
   }
 
   dataDir() {
@@ -319,9 +362,10 @@ class TunnelManager extends EventEmitter {
 
   /* ------------------------------------------------------------ scanning */
 
-  buildArgs(attempt, extra) {
+  buildArgs(attempt, extra, sni) {
     return [
       ...attempt.args,
+      ...(sni && attempt.masque ? ['--masque-sni', sni] : []),
       '--noize', 'firewall',
       '--scan', 'balanced',
       '--quick-reconnect',
@@ -332,9 +376,9 @@ class TunnelManager extends EventEmitter {
     ];
   }
 
-  _spawnAttempt(attempt, extra) {
+  _spawnAttempt(attempt, extra, sni) {
     fs.mkdirSync(this.dataDir(), { recursive: true });
-    const args = this.buildArgs(attempt, extra);
+    const args = this.buildArgs(attempt, extra, sni);
     const cwd = this.dataDir();
     this._rejecting = false;
     const proc = spawn(this.binPath, args, { cwd, windowsHide: true });
@@ -381,9 +425,9 @@ class TunnelManager extends EventEmitter {
     } catch (_) { /* best effort */ }
   }
 
-  async runAttempt(attempt, timeoutMs) {
+  async runAttempt(attempt, timeoutMs, sni) {
     this.port = await this.freePort();
-    const proc = this._spawnAttempt(attempt);
+    const proc = this._spawnAttempt(attempt, undefined, sni);
     this.proc = proc;
     // The process this attempt is currently waiting on: the
     // identity-retry below REPLACES it, and the exit check must
@@ -422,7 +466,7 @@ class TunnelManager extends EventEmitter {
         // give the identity check a pass: try this same attempt again with a
         // brand-new key (registers automatically because files are gone)
         this.emit('log', `Retrying ${attempt.label} with a fresh WARP key…`);
-        const proc2 = this._spawnAttempt(attempt);
+        const proc2 = this._spawnAttempt(attempt, undefined, sni);
         this.proc = proc2;
         current = proc2;
         sawPort = false;
@@ -536,16 +580,30 @@ class TunnelManager extends EventEmitter {
       this.emitStatus({ state: 'checking' }); // still direct while trying
 
       for (const attempt of ATTEMPTS) {
-        this.emit('log', `Trying ${attempt.label}…`);
-        const r = await this.runAttempt(attempt, 120000);
-        if (r.ok) {
-          state.set('tunnelRecipe', attempt.id);
-          await this._fetchExitIp();
-          this.emitStatus(); // state: 'tunnel'
-          this.emit('log', `Connected via ${attempt.label}`);
-          return;
+        // MASQUE attempts rotate server names on an IPv4 network
+        // (v6.1.11): the first name is chatgpt.com, then the next
+        // healthy names if the first handshake is blocked. A
+        // non-MASQUE attempt, and any network on IPv6, tries once
+        // with the Aether default and no name flag.
+        const snis = attempt.masque
+          ? TunnelManager.masqueSnisFor(this.lastIp)
+          : [null];
+        let connected = false;
+        for (const sni of snis) {
+          const tag = sni ? ` (${sni})` : '';
+          this.emit('log', `Trying ${attempt.label}${tag}…`);
+          const r = await this.runAttempt(attempt, 120000, sni);
+          if (r.ok) {
+            state.set('tunnelRecipe', attempt.id);
+            await this._fetchExitIp();
+            this.emitStatus(); // state: 'tunnel'
+            this.emit('log', `Connected via ${attempt.label}`);
+            connected = true;
+            break;
+          }
+          this.emit('log', `${attempt.label}${tag} did not work`);
         }
-        this.emit('log', `${attempt.label} did not work`);
+        if (connected) return;
       }
 
       this.emitStatus({ state: 'error' });
