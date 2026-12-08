@@ -12,8 +12,18 @@
  * the asked quality (`Title [id] [144p].mp4`, same folder), so the
  * better file is never touched and the normal filename keeps the
  * round-12 one-video-one-file naming. The round-12 law is
- * re-guarded here end to end: same quality still skips, higher
- * quality still overwrites.
+ * re-guarded here end to end: same quality still skips.
+ *
+ * Round 18, item 1 changed the upward case itself: the owner's
+ * coexistence decision says a lower-quality file is never deleted
+ * when a higher quality is asked for, and the base file was the
+ * hole in it - the only 144p copy died when 1080p was asked for
+ * (round 17, human test). The old base is now moved aside to its
+ * own variant name before the run, so the upgrade lands in the
+ * plain base name with no --force-overwrites flag at all. The
+ * higher-quality test below is updated for that reason, and only
+ * that reason: the run still really downloads, it just no longer
+ * overwrites in place.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -121,13 +131,14 @@ test('r14 item 2: _downloadArgs tags only the variant run', () => {
 // the round-13 skip tests): the canned stdout carries the seeded
 // paths, so the verifier judges real files on disk.
 
-function installFakeYtDlp(vendorDir, stdoutLines, argsFile) {
+function installFakeYtDlp(vendorDir, stdoutLines, argsFile, writeFile, writeSize) {
   const dir = path.join(vendorDir, 'yt-dlp');
   fs.mkdirSync(dir, { recursive: true });
   const fake = path.join(dir, 'yt-dlp.exe');
   const script = '#!/bin/sh\n'
     + `echo "$@" >> ${JSON.stringify(argsFile)}\n`
     + stdoutLines.map((l) => `printf '%s\\n' ${JSON.stringify(l)}`).join('\n')
+    + (writeFile ? `\ntruncate -s ${writeSize} ${JSON.stringify(writeFile)}\n` : '')
     + '\nexit 0\n';
   fs.writeFileSync(fake, script, { mode: 0o755 });
   return fake;
@@ -217,18 +228,22 @@ test('r14 item 2: same-quality re-download still skips (round-12 law, end to end
   }
 });
 
-test('r14 item 2: higher-quality re-download still overwrites (round-12 law, end to end)', async () => {
+test('r14 item 2: higher-quality re-download still downloads, now preserving the old base (round-18 law, end to end)', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r14-lowq-'));
   const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r14-vendor-'));
   try {
-    const { file } = seedDownloaded(outDir, VID);
+    const { folder, file } = seedDownloaded(outDir, VID);
     // The overwritten file, sized to the run's own report.
     fs.writeFileSync(file, Buffer.alloc(23040, 0));
     const argsFile = path.join(outDir, 'argv.txt');
+    // Round 18: the old base moves aside before the run, so the
+    // stand-in must write the fresh file itself (it prints
+    // progress but writes nothing) - the verifier judges a
+    // complete file at the destination.
     installFakeYtDlp(vendor, [
       `[download] Destination: ${file}`,
       '[download] 100% of  22.50KiB at    1.00MiB/s ETA 00:00',
-    ], argsFile);
+    ], argsFile, file, 23040);
     const svc = new YtdlpService(vendor, { jsRuntime: '' });
     svc._probeMedia = async () => ({ streams: 1, duration: 19, hasVideo: true, hasAudio: true, height: 144 });
     const doneP = waitForDone(svc);
@@ -236,8 +251,13 @@ test('r14 item 2: higher-quality re-download still overwrites (round-12 law, end
     const ev = await doneP;
     assert.equal(ev.skipped, false, 'the higher-quality run really downloads');
     const argv = mainArgv(argsFile);
-    assert.ok(argv.includes('--force-overwrites'), 'the overwrite flag is passed');
-    assert.ok(!argv.includes('[144p]'), 'no variant tag on an overwrite');
+    assert.ok(!argv.includes('--force-overwrites'),
+      'round 18: the base name was emptied by the preserve move, so no force flag is needed');
+    assert.ok(!argv.includes('[144p]'), 'no variant tag on the upgrade run itself');
+    const variant = path.join(folder, `Me at the zoo [${VID}] [144p].mp4`);
+    assert.ok(fs.existsSync(variant), 'the old 144p file survives as its own variant');
+    assert.equal(fs.statSync(variant).size, 23040, 'the preserved file keeps its old bytes');
+    assert.equal(fs.statSync(file).size, 23040, 'the base file is the fresh download');
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.rmSync(vendor, { recursive: true, force: true });

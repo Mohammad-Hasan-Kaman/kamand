@@ -25,6 +25,16 @@
  * (77.9 -> 81.8 is the same plateau inside the wider band).
  * The contracts that matter - the denominator never jumps,
  * the final value is the correct one - are unchanged.
+ *
+ * Round 18, item 2: the ceiling above is only as tight as the
+ * yt-dlp estimate it is anchored to, so a big rise (>25%
+ * over the shown total) now needs the same confirmation a
+ * dip needs - three repeats inside ±10% - before it shows.
+ * One expectation below changes for that reason, and only
+ * that one: the clamped 24 is a one-off big rise that never
+ * confirms, so the display holds 12 until the settled 6.18
+ * locks on. The shown peak is lower than before (12, not
+ * 24), and the contracts are unchanged.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -59,7 +69,11 @@ test('r16 item 3: the HLS balloon locks onto the settled total, not the peak', (
   // Round 17: the 47 MB phantom no longer shows at all - the
   // no-cap ceiling (2x the first estimate) clamps it to 24,
   // and the settled 6.18 still wins in the end.
-  assert.deepEqual(out, [12, 24, 24, 24, 6.18]);
+  // Round 18: the clamped 24 is a one-off big rise (>25% over
+  // 12), so it is held pending and never confirms - the
+  // display holds 12 instead of showing 24, and the settled
+  // 6.18 still wins in the end.
+  assert.deepEqual(out, [12, 12, 12, 12, 6.18]);
   assert.equal(out[out.length - 1], 6.18, 'the 47 MB phantom peak is never the final total');
 });
 

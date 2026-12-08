@@ -43,8 +43,13 @@ test('r17 item 2: the observed spike is capped at 1.25x the real total when the 
 });
 
 test('r17 item 2: without a format sum the spike is still bounded at 2x the first estimate', () => {
+  // Round 18, item 2 (updated): a big rise now needs
+  // confirmation before it shows at all, so the 109.0/246.7/
+  // 341.3 spike never confirms and never appears - the peak
+  // is the first estimate itself, which is still inside the
+  // old 2x bound (74.6 < 149.2). The tail still locks on.
   const out = feed(createTotalStabilizer(), OBSERVED);
-  assert.equal(Math.max(...out), 74.6 * 2, 'the no-cap ceiling is 2x the first estimate');
+  assert.equal(Math.max(...out), 74.6, 'the unconfirmed spike never shows; the peak is the first estimate');
   assert.ok(Math.max(...out) < 341.3 / 2, 'the 341.3 peak is gone here too');
   assert.equal(out[out.length - 1], 49.4, 'the wobbling tail still locks onto the settled total');
 });
@@ -63,9 +68,14 @@ test('r17 item 2: the ceiling is fixed by the first estimate and never ratchets 
   const s = createTotalStabilizer();
   // Without the fix, clamping to 2x the *shown* total would let
   // each clamped spike raise the ceiling for the next one.
+  // Round 18, item 2 (updated): the 10 -> 19 jump is a big
+  // rise (>25%), so it now waits for confirmation instead of
+  // applying at once - it lands on its third repeat, and the
+  // ceiling still stays 2x the first estimate (20), however
+  // many plateaus climb.
   const out = feed(s, [10, 19, 19, 19, 38, 38, 38, 76]);
-  assert.deepEqual(out, [10, 19, 19, 19, 20, 20, 20, 20],
-    'the ceiling stays 2x the first estimate (20), however many plateaus climb');
+  assert.deepEqual(out, [10, 10, 10, 19, 20, 20, 20, 20],
+    'the big rise confirms on its third repeat; the ceiling stays 2x the first estimate (20)');
 });
 
 test('r17 item 2: the renderer passes the selected formats size sum to the engine', () => {
