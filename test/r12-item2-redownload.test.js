@@ -225,10 +225,13 @@ test('r12 item 2: _probeMedia reports the video height of a real file', (t) => {
 
 test('r12 item 2: the renderer carries the picked height into the job', () => {
   // Detail-page picker: 'best' carries the top height, an
-  // explicit pick carries its own row's height.
-  assert.ok(app.includes("let chosen = { formatId: 'best', label: bestLabel, height: topHeight };"),
+  // explicit pick carries its own row's height. Round 17, item
+  // 2: chosen also carries the row's size, for the download
+  // total's ceiling (sizeCap) - the height pins below are
+  // unchanged, only the object literal grew one field.
+  assert.ok(app.includes("let chosen = { formatId: 'best', label: bestLabel, height: topHeight, size: 0 };"),
     'best starts with the top height');
-  assert.ok(app.includes('chosen = { formatId, label, height };'), 'a click stores the row height');
+  assert.ok(app.includes('chosen = { formatId, label, height, size };'), 'a click stores the row height');
   assert.ok(app.includes("mkQ('best', bestLabel, 0, false, topHeight);"), 'best row height is topHeight');
   assert.ok(app.includes('requestedHeight: chosen.height || undefined'),
     'the download enqueue passes the picked height');

@@ -11,17 +11,24 @@
  * (1b) the 180 s info budget did not bound the tunnel
  * bring-up between routes, so a slow tunnel start could push
  * the call past the budget without ever producing the bright
- * info-timeout message. (1j) the ladder treated a plain TikTok
- * HTTP 403 as terminal - the same egress problem as the 451
- * that round 6 already made retryable - so it stopped after
- * the first route instead of trying the next one.
+ * info-timeout message.
  *
- * NOTE (honest): item 1j is an engineered guess, not a
- * confirmed diagnosis - the raw extractor error text has not
- * been seen yet (item 1a now surfaces it), so phase 3 must
- * confirm the 403 before this rule is trusted. A truly
- * private TikTok video now burns the whole ladder (bounded
- * by the 180 s info budget) instead of failing at once.
+ * Round 17, item 1d: the TikTok-only 403 rule (1j) is REMOVED,
+ * not kept. Its hypothesis was wrong: the live check on
+ * 2026-12-08 showed the app getting a 451, not a 403, on the
+ * tunnel egress, while the same video worked direct (5.0 s)
+ * and through the 10808 tunnel proxy (4.1 s). No egress has
+ * ever answered a TikTok 403, so the rule only burned the
+ * whole ladder on a genuinely private video. The tests that
+ * pinned the rule are replaced below by tests pinning its
+ * absence: a TikTok 403 is terminal again, and the 451 rule
+ * is the egress refusal that retries.
+ *
+ * Round 17, item 1c: the raw message shown for an unknown
+ * error is capped at 500 chars, not 160, and the Electron IPC
+ * prefix ("Error invoking remote method 'yt:info': ") is
+ * stripped first, so the extractor's own words are no longer
+ * cut mid-word.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,7 +36,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  YtdlpService, isSoftWall, isRetryable, isInfoRetryable, isTikTokHost,
+  YtdlpService, isSoftWall, isRetryable, isInfoRetryable,
 } = require('../src/yt');
 
 const root = path.join(__dirname, '..');
@@ -38,7 +45,6 @@ const app = read('renderer/app.js');
 const ytSrc = read('src/yt.js');
 
 const TIKTOK = 'https://www.tiktok.com/@someone/video/1234567890123456789';
-const YOUTUBE = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
 const TIKTOK_403 = 'ERROR: [TikTok] 1234567890123456789: HTTP Error 403: Forbidden';
 
 test('r16 item 1a: an empty info result shows the kept error, not the bare fetch-failed', () => {
@@ -46,8 +52,12 @@ test('r16 item 1a: an empty info result shows the kept error, not the bare fetch
     'the empty-info branch shows the kept info error through friendlyError');
   assert.ok(!app.includes("? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;"),
     'no regex-gated branch leaves other errors on the bare line');
-  assert.ok(app.includes("return T.fetchFailed + ' — ' + m.slice(0, 160);"),
-    'friendlyError still appends the raw message (capped at 160 chars) for unknown errors');
+  assert.ok(app.includes("return T.fetchFailed + ' — ' + m.slice(0, 500);"),
+    'friendlyError still appends the raw message (capped at 500 chars) for unknown errors');
+  // Round 17, item 1c: the IPC prefix is stripped before any
+  // matching or cutting, so it cannot eat the message budget.
+  assert.ok(app.includes("replace(/^Error invoking remote method '[^']+':\\s*/, '')"),
+    'friendlyError strips the Electron invoke prefix first');
 });
 
 test('r16 item 1b: a never-settling tunnel hook ends the ladder inside the deadline', async () => {
@@ -77,37 +87,27 @@ test('r16 item 1b: without a deadline the hook is awaited as before', async () =
   assert.equal(out, 'ok:socks5h://127.0.0.1:1080', 'the slow hook still serves its route');
 });
 
-test('r16 item 1j: a TikTok 403 is retryable, a 403 elsewhere is not', () => {
-  assert.equal(isTikTokHost(TIKTOK), true, 'tiktok.com is a TikTok host');
-  assert.equal(isTikTokHost('https://www.tiktok.com/@x/video/1'), true);
-  assert.equal(isTikTokHost(YOUTUBE), false, 'youtube.com is not');
-  assert.equal(isTikTokHost('https://example.com/v/1'), false);
-  assert.equal(isSoftWall(TIKTOK_403, false, true), true, 'TikTok 403 is a soft wall');
-  assert.equal(isSoftWall(TIKTOK_403, false, false), false, 'the same 403 without the host gate is not');
-  assert.equal(isSoftWall(TIKTOK_403, true, false), false, 'the YouTube gate does not cover it either');
-  assert.equal(isSoftWall('ERROR: [TikTok] 1: HTTP Error 404: Not Found', false, true), false,
-    'only the 403 code counts, not every TikTok error');
-  assert.equal(isRetryable(TIKTOK_403, false, true), true);
-  assert.equal(isRetryable(TIKTOK_403, false, false), false);
-  assert.equal(isInfoRetryable(TIKTOK_403, false, true), true);
-  assert.equal(isInfoRetryable(TIKTOK_403, false, false), false);
-  assert.ok(ytSrc.includes('isTikTokHost'), 'the host helper exists');
+test('r17 item 1d: the TikTok 403 rule is gone - a 403 is terminal, the 451 still retries', () => {
+  assert.equal(isSoftWall(TIKTOK_403, false), false, 'a TikTok 403 is no longer a soft wall');
+  assert.equal(isSoftWall(TIKTOK_403, true), false, 'the YouTube gate does not cover it either');
+  assert.equal(isRetryable(TIKTOK_403, false), false, 'a TikTok 403 does not retry');
+  assert.equal(isInfoRetryable(TIKTOK_403, false), false, 'a TikTok 403 does not retry on info either');
+  assert.equal(isSoftWall('ERROR: [TikTok] 1: HTTP Error 451: Unavailable For Legal Reasons', false), true,
+    'the observed egress refusal, the 451, still retries');
+  assert.equal(isRetryable('ERROR: [TikTok] 1: HTTP Error 451: Unavailable For Legal Reasons', false), true);
+  assert.ok(!ytSrc.includes('isTikTokHost'), 'the host gate died with the rule it gated');
+  assert.ok(ytSrc.includes('Round 17, item 1d'), 'the removal carries its reason in the code');
 });
 
-test('r16 item 1j: the ladder tries the next route on a TikTok 403 and stops on a foreign 403', async () => {
+test('r17 item 1d: the ladder stops on a TikTok 403 instead of burning the routes', async () => {
   const svc = new YtdlpService('/nonexistent-vendor-dir', { jsRuntime: '' });
   svc._getTunnelProxy = async () => 'socks5h://127.0.0.1:1080';
-  const out = await svc._withTunnelFallback(async (p) => {
-    if (!p) throw new Error(TIKTOK_403);
-    return `ok:${p}`;
-  }, '', false, TIKTOK);
-  assert.equal(out, 'ok:socks5h://127.0.0.1:1080', 'the tunnel route is tried after the TikTok 403');
   await assert.rejects(
     svc._withTunnelFallback(async (p) => {
-      if (!p) throw new Error('ERROR: [generic] 1: HTTP Error 403: Forbidden');
+      if (!p) throw new Error(TIKTOK_403);
       return `ok:${p}`;
-    }, '', true, YOUTUBE),
+    }, '', false, TIKTOK),
     (e) => /HTTP Error 403/.test(e.message),
-    'a non-TikTok 403 still ends the call on the first route',
+    'a TikTok 403 ends the call on the first route, like any other terminal extractor error',
   );
 });
