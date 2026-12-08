@@ -4,6 +4,102 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.18] - 2026-12-08
+
+Round 18: the round-17 human test's five follow-ups - the base
+file lost on a quality upgrade, the total's ceiling anchored
+to an overshooting yt-dlp estimate, a tunnel bring-up that
+once stuck past 34 s after a mode toggle, TikTok still closed
+on the tunnel, and a slow info fetch that looked identical to
+a video with no 1080p.
+
+### Fixed
+
+- A quality upgrade no longer destroys the only lower-quality
+  copy. The owner's coexistence decision (2026-12-08) said a
+  lower-quality file is never deleted when a higher quality is
+  asked for, but round 12's force-overwrite only protected
+  variant files: the BASE file was rewritten in place, so the
+  only 144p copy of Rick Astley died when 1080p was asked for
+  (round 17, human test). Before the run, the old base now
+  moves aside to its own variant name - `Title [id] [144p].mp4`,
+  the same tag the downgrade path uses - and the fresh download
+  takes the plain base name, with no --force-overwrites flag
+  needed anymore. The move is skipped on every doubt: no probe,
+  no real upgrade, a file that already wears a quality tag, a
+  variant of that quality already on disk, or a rename failure
+  all keep the old force-overwrite behaviour. Only the media
+  file moves; the sidecar thumbnail is refreshed for the new
+  file, as before.
+- The download total's ceiling is no longer only as tight as
+  yt-dlp's own estimate. On the PC (round 17, Rick Astley
+  1080p) the formats summed to ~122.3 MB against a real 84.5 MB
+  file, so the cap x 1.25 ceiling let the shown total peak at
+  152.9 MB (1.81x real). A rise of more than 25% over the shown
+  total now needs the same evidence a dip needs - three repeats
+  inside ±10% - before it shows: the one-off 152.9 spike never
+  confirms, and the same sequence now peaks at 107.3 MB (1.27x
+  real). Small rises still apply at once, and a genuine big
+  join (audio landing late on a small video) confirms after
+  three repeats of the new total. A downloaded-bytes anchor was
+  considered and rejected: yt-dlp's percentage is computed from
+  the same estimate, so downloaded / pct just reproduces the
+  estimate instead of bounding it.
+- A tunnel bring-up after a mode toggle can no longer sit in
+  'checking' past the search waiter's 30 s on a stale listener.
+  Toggling to direct leaves an adopted Aether running (stop()
+  never kills a process that is not ours to manage), and the
+  adopt scan used to verify each such port with the full 30 s
+  proxy budget, port after port - a listener whose WARP session
+  died while unused answers TCP but passes no traffic, so the
+  scan burned 30 s before any fresh attempt started. The scan
+  now has one total budget of 15 s and each port gets at most
+  10 s of it; a healthy route verifies on its first try in
+  ~1-4 s, so the margin stays 2.5-10x. A failed port logs its
+  elapsed time, so the next stall leaves a trace instead of a
+  silent 'checking'.
+- The info page now says outright when a video has no 1080p.
+  The human test polled the page for a 1080p button that could
+  never appear ('Me at the zoo'), and a 62.3 s fetch that
+  succeeded looked identical to a missing quality while it
+  ran. When the extractor's top height is below 1080p, a plain
+  line under the quality list states the ceiling
+  ("The highest quality for this video is 144p", in all seven
+  UI languages). The loading side already had its signal - the
+  detail page's elapsed clock ticks while the fetch runs - so
+  nothing was added there.
+
+### Evaluated, not changed
+
+- TikTok in tunnel mode is still fully closed, and no
+  in-app fix remains without breaking the tunnel contract.
+  A fresh draw changes the exit IP (104.28.214.161 to
+  104.28.246.167 in the round-17 human test) but stays inside
+  the same 104.28.0.0/16 block TikTok refuses, and the egress
+  block is a property of the WARP exit pool, not something the
+  app selects. The only route that opens TikTok is a different
+  egress (direct works in ~4 s, the 10808 proxy in ~3.6 s),
+  and falling back to direct for TikTok in tunnel mode would
+  violate the explicit round-17 contract that tunnel mode
+  never falls back to direct - so it was evaluated and NOT
+  applied. The human test to run is the user's own VPN: if
+  TikTok opens through it in ~4 s, the egress block is
+  confirmed and the fix, if any, is egress diversity outside
+  this app, not a fallback inside it.
+
+### Added
+
+- Round-18 tests: the base-preserve move (unit cases plus a
+  full 144p -> 1080p upgrade run against a stand-in yt-dlp),
+  the total anchor (the Rick Astley sequence, a genuine big
+  join, a one-off spike), the adopt-scan budgets (healthy
+  adopt, per-port cap, total budget, timed failure log), and
+  the max-quality note (all seven languages, the render gate,
+  the loading clock). Two round-17 stabilizer tests were
+  updated with a reason in their comments: a big rise now
+  waits for confirmation, so the 10 -> 19 jump lands on its
+  third repeat and the unconfirmed spike never shows at all.
+
 ## [6.1.17] - 2026-12-08
 
 Round 17: the TikTok fetch failure, end to end - a too-early

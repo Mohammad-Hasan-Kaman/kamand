@@ -255,6 +255,26 @@ function isInfoRetryable(msg, youtube) {
  * but it still blocks the 246.7/341.3 plateaus. The repeat
  * band is ±10%, not ±1%: the tail above wobbles ~±10% line to
  * line, so a 1% band never locked onto the settled total.
+ *
+ * Round 18, item 2: the ceiling above is only as tight as the
+ * yt-dlp estimate it is anchored to, and that estimate itself
+ * overshoots: on the PC (round 17, Rick Astley 1080p) the
+ * formats summed to ~122.3 MB against a real 84.5 MB file, so
+ * the cap x 1.25 ceiling let the shown total peak at 152.9 MB
+ * (1.81x real) - the clamp worked, the anchor was loose. A
+ * second anchor now holds big rises to the same evidence a dip
+ * needs: a rise of more than 25% over the shown total does NOT
+ * apply at once, it goes through the pending/repeat gate (3
+ * repeats inside ±10%) first. A one-off spike (152.9, seen
+ * once, followed by 114.9) never confirms and never shows;
+ * the settled tail still locks on, and a genuine big join
+ * (audio landing late on a small video) confirms after three
+ * repeats of the new total, a couple of progress lines late.
+ * Small rises (<=25%) still apply at once, so an ordinary
+ * joining part is not delayed. A downloaded-bytes anchor was
+ * considered and rejected: yt-dlp's percentage is computed
+ * from the same estimate, so downloaded / pct just reproduces
+ * the estimate - it cannot bound it from above.
  */
 function createTotalStabilizer(capBytes) {
   const cap = Number(capBytes) || 0;
@@ -276,9 +296,22 @@ function createTotalStabilizer(capBytes) {
     }
     if (est > ceiling()) est = ceiling();
     if (est >= shown) {
-      shown = est;
-      pending = 0;
-      pendingCount = 0;
+      // Round 18, item 2: a small rise is a joining part and
+      // applies at once; a big one (>25%) is an unconfirmed
+      // spike until it repeats like a dip does.
+      if (est <= shown * 1.25) {
+        shown = est;
+        pending = 0;
+        pendingCount = 0;
+        return shown;
+      }
+      if (pending && Math.abs(est - pending) <= pending * 0.10) pendingCount += 1;
+      else { pending = est; pendingCount = 1; }
+      if (pendingCount >= 3) {
+        shown = est;
+        pending = 0;
+        pendingCount = 0;
+      }
       return shown;
     }
     if (pending && Math.abs(est - pending) <= pending * 0.10) pendingCount += 1;
@@ -2130,8 +2163,21 @@ class YtdlpService extends EventEmitter {
     // download on the check itself.
     // Round 15, item 4: one shared probe feeds both checks
     // below, not two sequential ffprobe spawns of the same file.
-    const preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
-    const forceOverwrite = await this._needsForceOverwrite(job, outDir, preProbe).catch(() => false);
+    let preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
+    let forceOverwrite = await this._needsForceOverwrite(job, outDir, preProbe).catch(() => false);
+    // Round 18, item 1: an upgrade that would rewrite the base
+    // file first moves the old base aside to its own variant
+    // name (see _preserveBaseBeforeUpgrade). When the move
+    // succeeds the destination is empty, so the run needs no
+    // --force-overwrites anymore - and the skip shortcut below
+    // must not verify a file that just moved, so the shared
+    // probe is dropped with the flag. A failed or skipped move
+    // keeps the old behaviour: the flag stays and the run
+    // overwrites in place.
+    if (forceOverwrite) {
+      const preserved = await this._preserveBaseBeforeUpgrade(job, outDir, preProbe).catch(() => null);
+      if (preserved) { forceOverwrite = false; preProbe = null; }
+    }
     // Round 14, item 2: a re-download at a LOWER quality than the
     // file on disk gets its own tagged file instead of a silent
     // skip (see _lowerQualityVariant). Mutually exclusive with
@@ -2407,6 +2453,14 @@ class YtdlpService extends EventEmitter {
         // is computed from that same total.
         tot = totalStabilizer(tot);
         if (!tot) return;
+        // Round 18, item 2: the downloaded figure is computed
+        // from the RAW estimate, so when the stabilizer holds
+        // an old total against a ballooned line (50% of a 47
+        // MiB phantom is 23.5 MiB against a held 12 MiB total)
+        // the event would carry downloaded > total. Clamp the
+        // aggregate downloaded to the stabilized total, like
+        // each part already is to its own display total above.
+        down = Math.min(down, tot);
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
         // Round 15, item 4: the bucket alone swallows a whole part -
         // the audio joins after the video is done, so the total moves
@@ -2945,6 +2999,51 @@ class YtdlpService extends EventEmitter {
     if (!found) return 0;
     const have = Number(found.probe.height) || 0;
     return have > 0 && have > want ? want : 0;
+  }
+
+  /**
+   * Round 18, item 1: preserve the old base file before an
+   * upgrade overwrites it. The owner's coexistence decision
+   * (2026-12-08) says a lower-quality file is never deleted
+   * when a higher quality is asked for - but round 12's
+   * force-overwrite only protected variant files: the BASE
+   * file itself was rewritten in place, so the only 144p copy
+   * of Rick Astley died when 1080p was asked for (round 17,
+   * human test). Before the run, the old base moves aside to
+   * its own variant name - `Title [id] [144p].mp4`, the same
+   * tag the downgrade path uses - and the fresh download takes
+   * the plain base name. Returns the variant path on success,
+   * null on every doubt or skip, in which case the caller
+   * keeps the old force-overwrite behaviour:
+   *   - no probe, no height, or no real upgrade (have >= want)
+   *     means there is nothing to preserve;
+   *   - a file that already wears a [Np] tag IS a variant, so
+   *     the base name is free and the run destroys nothing;
+   *   - a variant of that quality already on disk means the
+   *     quality is already kept, so the old base is not moved
+   *     over it;
+   *   - a rename failure keeps the old behaviour rather than
+   *     blocking the download on the preservation itself.
+   * Only the media file moves: the sidecar thumbnail stays at
+   * the base stem and the run refreshes it for the new file,
+   * exactly as a force-overwrite did before.
+   */
+  async _preserveBaseBeforeUpgrade(job, outDir, shared) {
+    if (!job || job.kind !== 'video') return null;
+    const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
+    if (!found) return null;
+    const have = Number(found.probe.height) || 0;
+    const want = Number(found.want) || 0;
+    if (have <= 0 || have >= want) return null;
+    const existing = found.existing;
+    const dir = path.dirname(existing);
+    const ext = path.extname(existing);
+    const stem = path.basename(existing, ext);
+    if (/\[\d+p\]\s*$/.test(stem)) return null;
+    const target = path.join(dir, `${stem} [${have}p]${ext}`);
+    if (fs.existsSync(target)) return null;
+    try { fs.renameSync(existing, target); } catch (_) { return null; }
+    return target;
   }
 
   /**

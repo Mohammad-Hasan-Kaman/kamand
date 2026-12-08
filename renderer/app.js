@@ -1389,6 +1389,20 @@ function mountPreview(mount, info, sourceUrl) {
     // fallback) is the best available, not "0p".
     for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height);
     qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
+    // Round 18, item 5: when the video simply has no 1080p,
+    // say so outright. The human test (round 17) polled the
+    // page for a 1080p button that could never appear - the
+    // 'Best (144p)' label already names the top height, but
+    // only by implication, and a slow fetch (62.3 s) looks
+    // identical to a missing quality while it runs. The note
+    // states the ceiling in plain words, so "no 1080p" and
+    // "still loading" stop looking alike.
+    if (topHeight > 0 && topHeight < 1080) {
+      const note = document.createElement('div');
+      note.className = 'status-line';
+      note.textContent = (T.maxQualityNote || '').replace('{h}', String(topHeight));
+      qList.after(note);
+    }
   }
 
   const subSel = qs('[data-role="sublang"]', wrap);

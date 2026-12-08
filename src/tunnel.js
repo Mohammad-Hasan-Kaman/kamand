@@ -273,12 +273,32 @@ class TunnelManager extends EventEmitter {
   /**
    * Adopt an already-running Aether (e.g. from a previous app instance or a
    * user-started copy) instead of spawning a competing one.
+   *
+   * Round 18, item 3: the adopt scan used to verify each listening
+   * port with the full 30 s proxy budget, port after port - a
+   * stale listener (an Aether left running by a toggle to direct,
+   * whose WARP session died while it was unused: the port still
+   * answers TCP but passes no traffic) burned 30 s before any
+   * fresh attempt even started, which is how a direct -> tunnel
+   * toggle once sat in 'checking' for over 34 s while the search
+   * waiter gave up at 30 s. The scan now has one total budget
+   * (default 15 s) and each port gets at most 10 s of it: a
+   * healthy route verifies on its first try in ~1-4 s (v6.1.4
+   * measurement), so 10 s still leaves 2.5-10x margin, and a
+   * dead listener costs at most the remaining budget instead of
+   * 30 s per port. A failed port logs its elapsed time, so the
+   * next stall leaves a trace instead of a silent 'checking'.
+   * The budget is a parameter so tests can shrink it.
    */
-  async adoptExisting() {
+  async adoptExisting(budgetMs = 15000) {
+    const deadline = Date.now() + budgetMs;
     for (let port = PORT_BASE; port <= PORT_BASE + 12; port++) {
+      if (Date.now() >= deadline) break;
       if (await this._portInUse(port)) {
+        const startedAt = Date.now();
         const proxy = `socks5h://127.0.0.1:${port}`;
-        if (await this.verifyProxy(proxy, 30000)) {
+        const verifyMs = Math.max(1000, Math.min(10000, deadline - Date.now()));
+        if (await this.verifyProxy(proxy, verifyMs)) {
           this.port = port;
           this.proc = null; // not ours to manage
           this.usingTunnel = true;
@@ -286,6 +306,7 @@ class TunnelManager extends EventEmitter {
           this.protocolLabel = 'existing tunnel';
           return true;
         }
+        this.emit('log', `Port ${port} answers but passes no traffic (${Date.now() - startedAt} ms) - not adopting it`);
       }
     }
     return false;
