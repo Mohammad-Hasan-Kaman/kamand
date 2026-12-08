@@ -92,7 +92,7 @@ function isMedia403(msg) {
  * video fails with those words on any host, and only on YouTube
  * is it also a wall answer.
  */
-function isSoftWall(msg, youtube) {
+function isSoftWall(msg, youtube, tiktok) {
   const m = String(msg || '');
   return isBotWall(m) || isMedia403(m)
     || /the page needs to be reloaded/i.test(m)
@@ -103,6 +103,23 @@ function isSoftWall(msg, youtube) {
     // Before, the ladder stopped at the 451 and the working
     // route was never tried.
     || /HTTP Error 451\b/i.test(m)
+    // HTTP 403 on TikTok only (round 16, item 1j): the same
+    // egress problem in another code - TikTok refusing this
+    // egress, not the video (the phase-1 analysis: the ~20 s
+    // fetch failure matches yt-dlp's 15 s socket timeout plus
+    // its retries, and the ladder stopped after the first
+    // route on a non-retryable extractor error). Gated to the
+    // TikTok host exactly like the YouTube-only rules below:
+    // a 403 elsewhere stays terminal - a genuinely private
+    // video on another host must still fail fast. The risk
+    // is the same as the YouTube "Video unavailable" rule: a
+    // truly private TikTok video now burns the whole ladder
+    // (bounded by the 180 s info budget) instead of failing
+    // at once. Engineered guess, not a confirmed diagnosis:
+    // the raw extractor error text has not been seen yet
+    // (item 1a now surfaces it), so phase 3 must confirm
+    // the 403 before this rule is trusted.
+    || (!!tiktok && /HTTP Error 403\b/i.test(m))
     || (!!youtube && /no video formats found/i.test(m))
     // "Video unavailable" on YouTube (v6.1.3 fix, run E/F): the
     // wall in another form - verified on the PC 2026-12-02, the
@@ -183,8 +200,8 @@ function isTransportError(msg) {
  * fails the call outright. youtube=true lets the YouTube-only
  * "No video formats found!" count (see isSoftWall).
  */
-function isRetryable(msg, youtube) {
-  return isSoftWall(msg, youtube) || isTransportError(msg);
+function isRetryable(msg, youtube, tiktok) {
+  return isSoftWall(msg, youtube, tiktok) || isTransportError(msg);
 }
 
 /**
@@ -211,8 +228,49 @@ function isNoFormats(msg, youtube) {
 
 /** Retryable for an info-style call: a soft block, a transport
  *  break, or a YouTube no-formats answer (see isNoFormats). */
-function isInfoRetryable(msg, youtube) {
-  return isRetryable(msg, youtube) || isNoFormats(msg, youtube);
+function isInfoRetryable(msg, youtube, tiktok) {
+  return isRetryable(msg, youtube, tiktok) || isNoFormats(msg, youtube);
+}
+
+/**
+ * Round 16, item 3: a stabilizer for the queue row's
+ * "downloaded / total". yt-dlp's per-part total estimate jumps
+ * mid-download (observed: 144.7 -> 125.4 -> 94.5 -> 77.9 ->
+ * 81.8 MB, the final value correct), so summing the latest
+ * estimates makes the denominator jump. Keeping the plain
+ * maximum is wrong the other way: HLS/DASH totals balloon
+ * (12 -> 47 MB before settling at 6.18 for a 5.64 MB file),
+ * and the max would keep the phantom peak (round 8, item 5).
+ * So: one instance per run, fed the aggregate estimate on
+ * every progress line. A new estimate at or above the shown
+ * total applies at once (a joining part legitimately raises
+ * it); a lower one applies only once the same value (±1%)
+ * repeats on 3 consecutive lines, then locks onto it. Pure
+ * (no I/O), exported for the unit test.
+ */
+function createTotalStabilizer() {
+  let shown = 0;
+  let pending = 0;
+  let pendingCount = 0;
+  return (estimate) => {
+    const est = Number(estimate) || 0;
+    if (est <= 0) return shown;
+    if (!shown || est >= shown) {
+      shown = est;
+      pending = 0;
+      pendingCount = 0;
+      return shown;
+    }
+    if (pending && Math.abs(est - pending) <= pending * 0.01) pendingCount += 1;
+    else { pending = est; pendingCount = 1; }
+    if (pendingCount >= 3) {
+      // The freshest reading of the repeated value wins.
+      shown = est;
+      pending = 0;
+      pendingCount = 0;
+    }
+    return shown;
+  };
 }
 
 /**
@@ -253,6 +311,17 @@ function isYouTubeHost(url) {
   try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
   catch (_) { return false; }
   return ['youtube.com', 'youtu.be', 'music.youtube.com', 'youtube-nocookie.com']
+    .some((x) => h === x || h.endsWith('.' + x));
+}
+
+/** TikTok host check (round 16, item 1j): the host gate for
+ *  the TikTok-only 403 rule in isSoftWall - same shape as
+ *  isYouTubeHost above. */
+function isTikTokHost(url) {
+  let h = '';
+  try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
+  catch (_) { return false; }
+  return ['tiktok.com', 'vt.tiktok.com', 'vm.tiktok.com']
     .some((x) => h === x || h.endsWith('.' + x));
 }
 
@@ -632,23 +701,47 @@ class YtdlpService extends EventEmitter {
     // deadline (every caller outside info/playlist) keeps the old
     // unbounded ladder exactly.
     const remainingMs = () => (deadline ? deadline - Date.now() : undefined);
+    const tiktok = isTikTokHost(url);
     const attempt = async (p) => {
       const left = remainingMs();
       if (left !== undefined && left <= 0) throw new Error('info-timeout');
       try {
         return { ok: true, value: await fn(p, left) };
       } catch (e) {
-        if (!isInfoRetryable(e && e.message, youtube)) throw e;
+        if (!isInfoRetryable(e && e.message, youtube, tiktok)) throw e;
         if (!firstErr) firstErr = e;
         return { ok: false };
       }
+    };
+    // Round 16, item 1b: a hook between attempts (tunnel
+    // bring-up, up to 300 s in main, or the system-proxy probe)
+    // used to run unbounded against the deadline - a slow tunnel
+    // start between routes could push the whole call past 180 s
+    // without ever producing info-timeout. Each hook now races
+    // the time left; on expiry it yields '' so the ladder moves
+    // on, and a spent budget after the hook ends the ladder with
+    // info-timeout. Without a deadline the race is skipped, so
+    // the old unbounded ladder is untouched.
+    const raceHook = async (hook) => {
+      const left = remainingMs();
+      if (left === undefined) return hook();
+      if (left <= 0) throw new Error('info-timeout');
+      return Promise.race([
+        hook(),
+        new Promise((res) => setTimeout(() => res(''), left)),
+      ]);
+    };
+    const checkLeft = () => {
+      const left = remainingMs();
+      if (left !== undefined && left <= 0) throw new Error('info-timeout');
     };
     let r = await attempt(proxy);
     if (r.ok) return r.value;
     // The tunnel: the app's own connection. Skipped when the
     // call already started on it (its proxy is in `tried`).
     if (this._getTunnelProxy) {
-      const tp = await this._getTunnelProxy().catch(() => '');
+      const tp = await raceHook(() => this._getTunnelProxy()).catch(() => '');
+      checkLeft();
       if (tp && !tried.has(tp)) {
         tried.add(tp);
         r = await attempt(tp);
@@ -659,7 +752,8 @@ class YtdlpService extends EventEmitter {
     // never tried. Only when the destination is known, so the
     // hook can resolve and probe the proxy for that host.
     if (this._getSystemProxy && url) {
-      const sp = await this._getSystemProxy(url).catch(() => '');
+      const sp = await raceHook(() => this._getSystemProxy(url)).catch(() => '');
+      checkLeft();
       if (sp && !tried.has(sp)) {
         tried.add(sp);
         r = await attempt(sp);
@@ -668,7 +762,8 @@ class YtdlpService extends EventEmitter {
     }
     // One fresh tunnel draw: a new egress from the pool.
     if (this._getTunnelProxy) {
-      const fp = await this._getTunnelProxy(true).catch(() => '');
+      const fp = await raceHook(() => this._getTunnelProxy(true)).catch(() => '');
+      checkLeft();
       if (fp && !tried.has(fp)) {
         r = await attempt(fp);
         if (r.ok) return r.value;
@@ -841,6 +936,20 @@ class YtdlpService extends EventEmitter {
     const key = `${url}|${proxy || ''}|${(opts && opts.cookiesFile) || ''}|${(opts && opts.cookiesBrowser) || ''}`;
     const hit = this._infoCache.get(key);
     if (hit && Date.now() - hit.t < 300000) return hit.p;
+    // Round 16, item 7: one controller for the resolver phase
+    // (the pin/X page fetches below) - cancelInfo aborts it, so
+    // a cancel mid-resolver ends the call at once instead of
+    // waiting out the curl timeouts. Registered in _infoCtls
+    // like the rotation controllers; removed when the check
+    // settles, so a later check is unaffected. Created outside
+    // the IIFE so the cleanup below can see it.
+    // REMAINING GAP (documented): tunnel bring-up inside
+    // _getTunnelProxy (up to 300 s in main) has no abort - a
+    // cancel during that phase still waits it out. Closing it
+    // needs an abort at the hook level, outside this fix.
+    const resolverCtl = new AbortController();
+    this._infoCtls.add(resolverCtl);
+    const resolverSignal = resolverCtl.signal;
     const p = (async () => {
       // Round 14, item 3: the whole info fetch - every route the
       // ladder tries - ends inside INFO_TIMEOUT_MS with a plain
@@ -873,7 +982,7 @@ class YtdlpService extends EventEmitter {
         // fails the video.
         if (shape && shape.type === 'video' && pinterest.isPinterestPinUrl(url)) {
           try {
-            const pin = await this._pinterestPin(url, proxy);
+            const pin = await this._pinterestPin(url, proxy, resolverSignal);
             if (pin && pin.imageUrl) {
               return {
                 type: 'pin',
@@ -901,7 +1010,13 @@ class YtdlpService extends EventEmitter {
                 ],
               };
             }
-          } catch (_) { /* plain video shape below */ }
+          } catch (e) {
+            // Round 16, item 7: a cancel is not a missing
+            // picture - rethrow it instead of falling through
+            // to the plain video shape.
+            if (e && e.message === 'info-cancelled') throw e;
+            /* plain video shape below */
+          }
         }
         return shape;
       } catch (e) {
@@ -916,9 +1031,14 @@ class YtdlpService extends EventEmitter {
         // untouched. A resolver miss rethrows the original error.
         if (pinterest.isPinterestPinUrl(url)) {
           try {
-            const resolved = await this._pinterestInfo(url, proxy);
+            const resolved = await this._pinterestInfo(url, proxy, resolverSignal);
             if (resolved) return resolved;
-          } catch (_) { /* fall through to the original error */ }
+          } catch (e) {
+            // Round 16, item 7: a cancel is not a resolver
+            // miss - rethrow it instead of the original error.
+            if (e && e.message === 'info-cancelled') throw e;
+            /* fall through to the original error */
+          }
         }
         // X photo/text posts: yt-dlp only knows video posts, so a
         // photo or text post dies above with "No video could be
@@ -930,10 +1050,13 @@ class YtdlpService extends EventEmitter {
         // specific answer, not the generic fetch error.
         if (x.isXStatusUrl(url)) {
           try {
-            const resolved = await this._xInfo(url, proxy);
+            const resolved = await this._xInfo(url, proxy, resolverSignal);
             if (resolved) return resolved;
           } catch (err) {
             if (err && err.message === 'no-media-found') throw err;
+            // Round 16, item 7: a cancel is not a resolver
+            // miss - rethrow it instead of the original error.
+            if (err && err.message === 'info-cancelled') throw err;
             /* fall through to the original error */
           }
         }
@@ -941,6 +1064,10 @@ class YtdlpService extends EventEmitter {
       }
     })();
     this._infoCache.set(key, { t: Date.now(), p });
+    // The finally chain rejects with the same reason as p -
+    // swallow it here, or the rejection surfaces as an
+    // unhandled one (the p.catch below handles the cache).
+    p.finally(() => this._infoCtls.delete(resolverCtl)).catch(() => {});
     p.catch(() => {
       const c = this._infoCache.get(key);
       if (c && c.p === p) this._infoCache.delete(key);
@@ -1321,17 +1448,17 @@ class YtdlpService extends EventEmitter {
    * next to) the video. Pure parsing lives in src/pinterest.js;
    * this is only the fetch + shape.
    */
-  async _pinterestPin(url, proxy) {
+  async _pinterestPin(url, proxy, signal) {
     if (!pinterest.isPinterestPinUrl(url)) return null;
-    const page = await this._fetchPinPage(url, proxy);
+    const page = await this._fetchPinPage(url, proxy, signal);
     if (!page) return null;
     const pin = pinterest.parsePinterestPin(page.html, page.finalUrl || url);
     if (!pin) return null;
     return { ...pin, pageUrl: page.finalUrl || url };
   }
 
-  async _pinterestInfo(url, proxy) {
-    const pin = await this._pinterestPin(url, proxy);
+  async _pinterestInfo(url, proxy, signal) {
+    const pin = await this._pinterestPin(url, proxy, signal);
     if (!pin) return null;
     return {
       type: 'image',
@@ -1367,15 +1494,22 @@ class YtdlpService extends EventEmitter {
    * post is gone or protected, a 429 says the mirror is limiting
    * this egress.
    */
-  _fetchJsonCurl(url, proxy) {
+  _fetchJsonCurl(url, proxy, signal) {
     const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const args = ['-sS', '-L', '--max-time', '20',
       '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
     if (proxy) args.push('-x', String(proxy));
     args.push('-w', '\n%{http_code}', String(url));
-    return new Promise((resolve) => {
-      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+    return new Promise((resolve, reject) => {
+      // Round 16, item 7: the resolver phase carries the same
+      // cancel as the rotation - an aborted signal rejects with
+      // info-cancelled (never resolve-null: the caller reads
+      // null as "not found" and would surface the original
+      // error instead of the cancel).
+      if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
+      const child = execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024, signal },
         (err, stdout) => {
+          if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
           if (err || stdout === undefined || stdout === null) { resolve(null); return; }
           const text = String(stdout);
           const cut = text.lastIndexOf('\n');
@@ -1384,6 +1518,11 @@ class YtdlpService extends EventEmitter {
           if (!Number.isFinite(status)) { resolve(null); return; }
           resolve({ status, body });
         });
+      if (signal && child) {
+        signal.addEventListener('abort', () => {
+          try { child.kill(); } catch (_) { /* already gone */ }
+        }, { once: true });
+      }
     });
   }
 
@@ -1394,7 +1533,7 @@ class YtdlpService extends EventEmitter {
    * the caller then rethrows the original yt-dlp error. Throws
    * Error('no-media-found') when the post is confirmed text-only.
    */
-  async _xInfo(url, proxy) {
+  async _xInfo(url, proxy, signal) {
     if (!x.isXStatusUrl(url)) return null;
     // Primary: the FxTwitter post API, across the route ladder
     // (a transport failure tries the next route; a 429 stops the
@@ -1403,14 +1542,20 @@ class YtdlpService extends EventEmitter {
     let fx = null;
     try {
       fx = await this._withTunnelFallback(async (routeProxy) => {
-        const r = await this._fetchJsonCurl(x.fxApiUrl(url), routeProxy);
+        const r = await this._fetchJsonCurl(x.fxApiUrl(url), routeProxy, signal);
         if (!r) throw new Error('Connection timed out');
         if (r.status === 404) return { notFound: true };
         if (r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
         if (r.status !== 200) return { notFound: true };
         return { json: r.body };
       }, proxy, false, url);
-    } catch (_) { fx = null; }
+    } catch (e) {
+      // Round 16, item 7: a cancel is not a resolver miss -
+      // rethrow it so info() ends cancelled, not with the
+      // original extractor error.
+      if (e && e.message === 'info-cancelled') throw e;
+      fx = null;
+    }
     if (fx && fx.notFound) return null;
     if (fx && fx.json) {
       const shaped = x.parseFxTweet(fx.json);
@@ -1429,7 +1574,7 @@ class YtdlpService extends EventEmitter {
     // no-media-found - only the API's confirmed text verdict does.
     try {
       const page = await this._withTunnelFallback(async (routeProxy) => {
-        const p = await this._fetchPinPage(x.canonicalXUrl(url), routeProxy);
+        const p = await this._fetchPinPage(x.canonicalXUrl(url), routeProxy, signal);
         if (!p) throw new Error('Connection timed out');
         return p;
       }, proxy, false, url);
@@ -1437,7 +1582,12 @@ class YtdlpService extends EventEmitter {
         const one = x.parseXPagePhoto(page.html, page.finalUrl || url);
         if (one) return this._xSinglePhotoShape(one, url);
       }
-    } catch (_) { /* fall through to null below */ }
+    } catch (e) {
+      // Round 16, item 7: same cancel rethrow as the Fx leg
+      // above - the page fallback must not swallow it either.
+      if (e && e.message === 'info-cancelled') throw e;
+      /* fall through to null below */
+    }
     return null;
   }
 
@@ -1535,15 +1685,20 @@ class YtdlpService extends EventEmitter {
    * redirects, so pin.it short links resolve to the pin page) or
    * null on any fetch failure.
    */
-  _fetchPinPage(url, proxy) {
+  _fetchPinPage(url, proxy, signal) {
     const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const args = ['-sS', '-L', '--max-time', '20',
       '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
     if (proxy) args.push('-x', String(proxy));
     args.push('-w', '\n%{url_effective}', String(url));
-    return new Promise((resolve) => {
-      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+    return new Promise((resolve, reject) => {
+      // Round 16, item 7: same cancel contract as
+      // _fetchJsonCurl above - abort rejects info-cancelled,
+      // never resolve-null.
+      if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
+      const child = execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024, signal },
         (err, stdout) => {
+          if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
           if (err || !stdout) { resolve(null); return; }
           const text = String(stdout);
           const cut = text.lastIndexOf('\n');
@@ -1552,6 +1707,11 @@ class YtdlpService extends EventEmitter {
           if (!html || html.length < 1000) { resolve(null); return; }
           resolve({ html, finalUrl: finalUrl || String(url) });
         });
+      if (signal && child) {
+        signal.addEventListener('abort', () => {
+          try { child.kill(); } catch (_) { /* already gone */ }
+        }, { once: true });
+      }
     });
   }
 
@@ -1930,6 +2090,7 @@ class YtdlpService extends EventEmitter {
     // subtitle failure - classically YouTube's HTTP 429 on the captions
     // endpoint - used to fail the whole download with it.
     const subArgs = this._subArgs(job, subsMode);
+    const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     // Aparat: the stock extractor is broken ("Unable to extract
     // og:title"), so a download needs the direct-URL ladder from
     // Aparat's own JSON API. The renderer and the main process
@@ -2088,6 +2249,47 @@ class YtdlpService extends EventEmitter {
 
     send({ type: 'start', routeIsTunnel });
 
+    // Round 16, item 2: the full shortcut for a skipped row -
+    // the file is already on disk at the asked quality, so no
+    // yt-dlp spawn at all. Video only: _existingMediaProbe
+    // only covers video. The on-disk file is verified with the
+    // same checks as a finished run (_verifyYtOutput); a
+    // rejected verdict falls through to the old path (the
+    // verifier deletes a corrupt already-file, so the run below
+    // re-downloads it). The subtitle step runs only when its
+    // .srt is missing.
+    if (job.kind === 'video' && preProbe && !forceOverwrite && qualityVariant === 0
+      && (thumbMode !== 'separate' || skipThumbnail)) {
+      const existing = preProbe.existing;
+      const verdict = await this._verifyYtOutput({
+        job, outDir, alreadyPath: existing, sawAlready: true,
+        lastDest: existing, parts: [], partDests: [],
+      }).catch(() => ({ ok: false }));
+      if (verdict.ok) {
+        const doneEv = { type: 'done', title: job.title, dir: path.dirname(existing), skipped: true };
+        const stem = path.basename(existing).replace(/\.[^.]+$/, '');
+        const srtMissing = subArgs.length > 0 && job.subLang
+          && !fs.existsSync(path.join(path.dirname(existing), `${stem}.${job.subLang}.srt`));
+        if (srtMissing) {
+          send({ type: 'merging', message: 'subtitles' });
+          let r = await fetchSubsOnce();
+          if (!r.ok && r.rateLimited && !ctl.canceled) {
+            await new Promise((res) => setTimeout(res, 8000));
+            if (!ctl.canceled) r = await fetchSubsOnce();
+          }
+          this._ctls.delete(id);
+          if (ctl.canceled) return id;
+          if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
+          send(doneEv);
+          return id;
+        }
+        this._ctls.delete(id);
+        if (ctl.canceled) return id;
+        send(doneEv);
+        return id;
+      }
+    }
+
     // aria2c acceleration applies on the direct route only (aria2c has
     // no SOCKS support). If an aria2c run fails, the job retries once
     // with the native downloader before it may error out.
@@ -2134,6 +2336,10 @@ class YtdlpService extends EventEmitter {
       const parts = []; // { totalKb, downKb } per Destination file
       let curPart = -1;
       let shownPct = 0;
+      // Round 16, item 3: one stabilizer per run (see
+      // createTotalStabilizer) - the displayed total is the
+      // stabilized one, so pct and "X / Y" never disagree.
+      const totalStabilizer = createTotalStabilizer();
       let lastSentBucket = -1;
       let lastSentTot = 0;
       let lastDest = '';
@@ -2178,6 +2384,11 @@ class YtdlpService extends EventEmitter {
         // for a ~5.5 MB SoundCloud track (round 8, item 5). Each
         // part's downloaded is clamped to its own display total.
         for (const p of parts) { const t = p.finalKb || p.totalKb || 0; tot += t; down += Math.min(p.downKb || 0, t); }
+        if (!tot) return;
+        // Round 16, item 3: the total on screen is the
+        // stabilized one (see createTotalStabilizer), and pct
+        // is computed from that same total.
+        tot = totalStabilizer(tot);
         if (!tot) return;
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
         // Round 15, item 4: the bucket alone swallows a whole part -
@@ -2267,7 +2478,7 @@ class YtdlpService extends EventEmitter {
             lastError = line.trim().slice(0, 240);
             // Remember the wall for the whole job (see sawWall):
             // the final line alone may be its mask.
-            if (isRetryable(line, isYouTubeHost(job.url))) sawWall = true;
+            if (isRetryable(line, isYouTubeHost(job.url), isTikTokHost(job.url))) sawWall = true;
             // Remember an HLS range conflict for the whole job
             // (see sawRangeConflict): the final line alone may be
             // its mask ("The downloaded file is empty").
@@ -2310,7 +2521,7 @@ class YtdlpService extends EventEmitter {
           // from the whole run (sawWall), not just the last line:
           // a mid-download wall ends masked as "Requested format
           // is not available" (run C), which alone is terminal.
-          const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url));
+          const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url), isTikTokHost(job.url));
           // Bot wall: extraction died before any byte moved, so the
           // downloader choice is irrelevant - rotate the player
           // client first (tv -> ios -> web_safari, three attempts).
@@ -3816,4 +4027,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, isTikTokHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer };

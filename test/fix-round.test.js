@@ -42,8 +42,12 @@ test('F2b: startFetch guards a null info before mountPreview', () => {
   assert.match(body.slice(guardAt), /status\.textContent = [\s\S]{0,200}?T\.fetchFailed/,
     'the null branch must show the localized fetch-failed message');
   // Round 14, item 3: a null result after a timed-out fetch shows
-  // the timeout text instead of blaming the link.
-  assert.match(body.slice(guardAt), /info-timeout[\s\S]{0,200}friendlyError\(lastInfoErr/,
+  // the timeout text instead of blaming the link. Round 16,
+  // item 1a generalized the branch: it shows the kept error
+  // through friendlyError for every error (friendlyError maps
+  // info-timeout to the timeout text), and the bare fetch-failed
+  // stays only when no error was kept.
+  assert.match(body.slice(guardAt), /status\.textContent = lastInfoErr[\s\S]{0,80}\? friendlyError\(lastInfoErr\.message, url\) : T\.fetchFailed;/,
     'a timeout behind the null result shows the timeout message');
 });
 

@@ -3037,9 +3037,14 @@ async function startFetch(raw, dest, from) {
       // Round 14, item 3: a fetch that timed out says so - the
       // bare "fetch failed" would blame the link for a dead route.
       // Round 15, item 1: a cancelled fetch says so too.
+      // Round 16, item 1a: any other kept error says what it
+      // actually was - both probes swallowed theirs, so the bare
+      // fetch-failed hid the extractor's own message (a TikTok
+      // 403, a removed video, a dead route all read the same).
+      // Only when no error was kept does the bare line stay.
       status.hidden = false; status.className = 'status-line err';
-      status.textContent = /info-timeout|info-cancelled/.test(String(lastInfoErr && lastInfoErr.message || ''))
-        ? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;
+      status.textContent = lastInfoErr
+        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;
       return;
     }
     // Round 12, item 3 (see above): the line is hidden AND its
@@ -3428,6 +3433,24 @@ function focusSearch() {
   const s = qs('#pf-search-section');
   if (s && s.scrollIntoView) s.scrollIntoView({ block: 'start' });
 }
+// Round 16, item 4: wait until the tunnel status leaves
+// 'checking' (settled to tunnel/direct/offline/error) or the
+// cap runs out. Resolves true when it settled, false on
+// timeout - a search that fired during bring-up then retries
+// once instead of failing at once.
+function waitForTunnelSettle(capMs = 30000) {
+  return new Promise((resolve) => {
+    if (net.state !== 'checking') { resolve(true); return; }
+    const t0 = Date.now();
+    const iv = setInterval(() => {
+      if (net.state !== 'checking' || Date.now() - t0 >= capMs) {
+        clearInterval(iv);
+        resolve(net.state !== 'checking');
+      }
+    }, 500);
+  });
+}
+
 async function runSearch() {
   const q = qs('#search-input').value.trim();
   const status = qs('#search-status');
@@ -3444,15 +3467,31 @@ async function runSearch() {
     grid.appendChild(sk);
   }
   focusSearch();
-  try {
-    const items = await K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
+  const doSearch = () => K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
+  const paint = (items) => {
     grid.innerHTML = '';
     // v4.9: no standing hint sentence under the search box - the
     // line speaks only while searching, with a count, or on error.
     status.textContent = items.length ? `${items.length} ${T.results}` : '';
     status.hidden = !items.length;
     for (const it of items) grid.appendChild(searchCard(it));
+  };
+  try {
+    paint(await doSearch());
   } catch (e) {
+    // Round 16, item 4: a search fired while the tunnel is
+    // still coming up fails on a route that is not ready yet,
+    // not on the query - wait for the tunnel to settle and
+    // retry once. Only a failure after settle is a real
+    // search failure.
+    if (net.state === 'checking') {
+      status.textContent = T.searching;
+      const settled = await waitForTunnelSettle(30000);
+      if (settled) {
+        try { paint(await doSearch()); focusSearch(); return; }
+        catch (_) { /* a real failure: the line below */ }
+      }
+    }
     // Clear the skeleton cards too (v5.0.4, team review): the
     // grid was only emptied on the success path, so a failed
     // search left four pulsing placeholders under the error

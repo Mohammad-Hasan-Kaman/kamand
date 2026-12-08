@@ -9,6 +9,15 @@
  * from v613b), and every emitted progress event must carry the latest
  * estimate as its total, with downloaded <= total.
  *
+ * Round 16, item 3 changed the contract: emissions now carry the
+ * STABILIZED total - a lower estimate applies only once it repeats
+ * on 3 consecutive lines - so the 90% and 95% lines still show the
+ * held 47 MiB and the third 6.18 line locks the display onto the
+ * true size. The fake therefore carries a third 6.18 line (95%):
+ * a real download emits many lines at the settled total, so the
+ * repeat is realistic, and without it the stabilizer could never
+ * lock within this short fixture.
+ *
  * Scratch lives under ~/workspace/kt-r8/test-scratch (not /tmp: the
  * 512 MB tmpfs filled up once this round) and is removed afterwards.
  */
@@ -30,6 +39,7 @@ process.stdout.write('[download] Destination: ' + dest + '\\n');
 process.stdout.write('[download]  10.0% of   12.00MiB at    1.00MiB/s ETA 00:10\\n');
 process.stdout.write('[download]  50.0% of   47.00MiB at    1.00MiB/s ETA 00:05\\n');
 process.stdout.write('[download]  90.0% of    6.18MiB at    1.00MiB/s ETA 00:01\\n');
+process.stdout.write('[download]  95.0% of    6.18MiB at    1.00MiB/s ETA 00:00\\n');
 process.stdout.write('[download] 100.0% of    6.18MiB at    1.00MiB/s ETA 00:00\\n');
 process.exit(0);
 `;
@@ -77,11 +87,12 @@ test('r8 item5: ballooning HLS totals - emitted total is the latest estimate, do
   }
   const progress = events.filter((e) => e.type === 'progress');
   assert.ok(progress.length >= 3, `expected >=3 progress emissions, got ${progress.length}: ${JSON.stringify(events.map((e) => e.type))}`);
-  // Latest estimates, in KiB: 12 MiB, 47 MiB, 6.18 MiB.
+  // Stabilized totals, in KiB: 12 MiB, the held 47 MiB, then the
+  // locked 6.18 MiB once the settled total repeated three times.
   const expectedTotals = [12 * 1024, 47 * 1024, 6.18 * 1024];
   for (let i = 0; i < 3; i++) {
     assert.ok(Math.abs(progress[i].total - expectedTotals[i]) < 2,
-      `emission ${i}: total must be the latest estimate ${expectedTotals[i]} KiB, got ${progress[i].total}`);
+      `emission ${i}: total must be the stabilized estimate ${expectedTotals[i]} KiB, got ${progress[i].total}`);
     assert.ok(progress[i].downloaded <= progress[i].total,
       `emission ${i}: downloaded ${progress[i].downloaded} must be <= total ${progress[i].total}`);
   }

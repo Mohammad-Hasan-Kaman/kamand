@@ -4,6 +4,52 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.16] - 2026-12-08
+
+Round 16: TikTok fetch diagnosis, the skipped row's full shortcut, a
+stable download total, tunnel-flake search retry, and cancel through
+the Pinterest/X resolvers.
+
+### Fixed
+
+- A failed detail fetch now shows what actually failed: both probes
+  used to swallow their errors and the page showed only the bare
+  "fetch failed" line, hiding the extractor's own message (a TikTok
+  403, a removed video, a dead route all read the same). The kept info
+  error is now shown through friendlyError instead.
+- The 180 s info budget now bounds the tunnel bring-up between
+  routes too: a slow tunnel start could previously push the call past
+  the budget without ever producing the bright info-timeout message.
+- A TikTok HTTP 403 is now retryable across the route ladder, like
+  the 451 before it: the ladder tries the next route instead of
+  stopping after the first one. Gated to the TikTok host only, so a
+  403 elsewhere still fails fast. Engineered guess, not a confirmed
+  diagnosis: the raw extractor error text has not been seen yet, so
+  confirm the 403 in live testing before trusting this rule. A truly
+  private TikTok video now burns the whole ladder (bounded by the
+  180 s budget) instead of failing at once.
+- A re-download of a file already on disk at the asked quality no
+  longer spawns yt-dlp at all: the on-disk file is verified with the
+  same checks as a finished run (readable media, duration, no HLS
+  leftovers) and the subtitle step runs only when its .srt is missing.
+  Thumbnail and quality-variant rules are unchanged.
+- The queue row's "downloaded / total" no longer jumps mid-download:
+  the total keeps the largest estimate until a lower one repeats three
+  times running, then locks onto it; the final value is unchanged.
+- A search fired while the tunnel is still coming up waits for it to
+  settle and retries once instead of failing at once.
+- Cancelling a detail check now reaches the Pinterest/X resolver
+  fetches too (they previously ran on for seconds after "cancelled").
+
+### Diagnosed (environmental)
+
+- TikTok serves its video pages fine from a non-blocked egress (200 in
+  ~3.7 s with full video data), so the ~20 s fetch failure is the
+  egress/IP, not the page: yt-dlp's own 15 s socket timeout fires and
+  the ladder stops after the first route on a non-retryable extractor
+  error. Test with your own VPN and record the verbatim error text
+  (now visible) to confirm.
+
 ## [6.1.15] - 2026-12-08
 
 Round 15: five items from the owner's live test of 6.1.14 on his own
