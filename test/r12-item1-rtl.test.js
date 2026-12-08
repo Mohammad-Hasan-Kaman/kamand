@@ -6,11 +6,20 @@
  * box (live test of 6.1.11: button centre x=59, input centre
  * x=506, direction rtl). The cause is the rows' flex: in RTL the
  * DOM-first input takes the right (start) side and the button
- * lands left. This round REVERSES the owner's 2026-11-19 call
+ * lands left. This round REVERSED the owner's 2026-11-19 call
  * that wanted the button left (and removed the v4.2-v4.7
  * row-reverse rule): the button now sits at the reading start,
  * on the RIGHT, in RTL, and LTR is untouched (no rule under
  * dir=ltr, so its natural flow keeps input left, button right).
+ *
+ * ROUND 20 (2026-12-08) REVERSES round 12 again, by the owner's
+ * direct order, and GENERALIZES it: EVERY button that confirms
+ * a link or text typed into an input box sits on the LEFT in
+ * RTL - «برو» was only the example. The row-reverse rule is
+ * gone; an explicit flex-direction: row rule records the
+ * natural flow for .paste-box, .search-row and .scan-login-other.
+ * The item-1 tests below assert the round-20 rule; the item-3
+ * tests are untouched.
  *
  * Item 3 - the "fetching info" status text on the detail page
  * never cleared after a Pinterest pin card completed: the line
@@ -36,23 +45,23 @@ const html = read('renderer/index.html');
 // real declarations are counted.
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
-test('r12 item 1: RTL input rows reverse, so the action button sits on the right', () => {
+test('r12 item 1: RTL input rows keep natural flow, so the action button sits on the left (round 20 reverses round 12)', () => {
   assert.match(cssNoComments,
-    /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row \{ flex-direction: row-reverse; \}/,
-    'one RTL-scoped row-reverse rule covers .paste-box and .search-row');
-  assert.equal((cssNoComments.match(/row-reverse/g) || []).length, 1,
-    'exactly one row-reverse declaration in the stylesheet');
-  assert.ok(!/html\[dir="ltr"\][^{]*row-reverse/.test(cssNoComments),
+    /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row,\s*html\[dir="rtl"\] \.scan-login-other \{ flex-direction: row; \}/,
+    'one RTL-scoped row rule covers .paste-box, .search-row and .scan-login-other');
+  assert.equal((cssNoComments.match(/row-reverse/g) || []).length, 0,
+    'no row-reverse declaration remains in the stylesheet');
+  assert.ok(!/html\[dir="ltr"\][^{]*flex-direction/.test(cssNoComments),
     'no LTR rule touches the row direction');
 });
 
-test('r12 item 1: the 2026-11-19 "button on the left" call is gone, not left to contradict', () => {
-  assert.ok(!css.includes('must\n * sit on the LEFT of the box'),
-    'the old left-side instruction is removed');
-  assert.ok(css.includes('round 12, 2026-12-07'),
+test('r12 item 1: the round-20 general rule is recorded, naming the reversal of round 12', () => {
+  assert.ok(css.includes('round 20, 2026-12-08'),
     'the reversal is recorded with its date');
-  assert.ok(css.includes('REVERSES the'),
+  assert.ok(css.includes('REVERSES round 12 (2026-12-07)'),
     'the comment names the reversal explicitly');
+  assert.ok(css.includes('GENERAL rule'),
+    'the comment states the rule covers every input-box button, not just «برو»');
 });
 
 test('r12 item 1: the fix is CSS-only - the DOM order (input, then button) is untouched', () => {

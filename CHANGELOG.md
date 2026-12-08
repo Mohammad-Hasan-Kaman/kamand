@@ -125,6 +125,20 @@ through yt-dlp.
   first - Aparat titles carry double spaces, and the round-19
   folder fix only covers app-built names, not yt-dlp's
   template.
+- Every button that confirms a link or text typed into an
+  input box sits on the LEFT in RTL (owner's direct order,
+  2026-12-08, generalized the same evening: «برو» was only
+  the example). Round 12 had put them on the right via
+  row-reverse; that rule is gone and an explicit
+  flex-direction: row rule records the natural flow for all
+  three input-row classes (.paste-box, .search-row,
+  .scan-login-other) - 8 buttons in total: the Home «برو»,
+  Scan, Platform and Site fetch buttons, the platform search
+  button, the dynamic YouTube site-search button, the library
+  refresh button, and the scan "other site" login button.
+  The folder-picker buttons are not covered: they sit next to
+  a read-only path label, not a text input. LTR is untouched
+  (input left, button right).
 
 ## [6.1.19] - 2026-12-08
 

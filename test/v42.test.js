@@ -75,10 +75,17 @@ test('v42 item3: input direction is one central CSS rule keyed on html[dir=rtl]'
  * test of 6.1.11 calls the left-side button a bug - the action
  * belongs at the reading start, on the RIGHT, in RTL - so the
  * row-reverse rule is back, scoped to html[dir="rtl"], and LTR
- * keeps its natural flow. */
-test('v48: RTL input rows reverse so buttons land on the right (round 12)', () => {
-  assert.match(styles, /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row \{\s*flex-direction: row-reverse;/,
-    'paste-box and search-row MUST reverse under RTL (round 12 owner report)');
+ * keeps its natural flow. SUPERSEDED AGAIN in round 20
+ * (2026-12-08): the owner's direct order, generalized - EVERY
+ * button that confirms a link or text typed into an input box
+ * sits on the LEFT in RTL («برو» was only the example) - so the
+ * row-reverse rule is gone and an explicit flex-direction: row
+ * rule records the natural flow for all three input-row classes. */
+test('v48: RTL input rows keep natural flow so buttons land on the left (round 20 reverses round 12)', () => {
+  assert.match(styles, /html\[dir="rtl"\] \.paste-box,\s*html\[dir="rtl"\] \.search-row,\s*html\[dir="rtl"\] \.scan-login-other \{\s*flex-direction: row;/,
+    'paste-box, search-row and scan-login-other MUST keep natural row flow under RTL (round 20 owner order)');
+  assert.ok(!/row-reverse/.test(styles.replace(/\/\*[\s\S]*?\*\//g, '')),
+    'no row-reverse declaration may remain in the stylesheet');
   assert.match(styles, /\.lib-toolbar \{ flex-wrap: wrap;/,
     'the library toolbar wraps instead of sliding behind the search box');
 });

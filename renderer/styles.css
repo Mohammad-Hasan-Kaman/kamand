@@ -724,21 +724,25 @@ html[dir="rtl"] .url-input:placeholder-shown {
   text-align: right;
 }
 
-/* Button side in RTL (round 12, 2026-12-07 — REVERSES the
- * 2026-11-19 call recorded here before, which put the action
- * button on the LEFT in RTL and removed the v4.2-v4.7
- * row-reverse rule): the owner's live test of 6.1.11 found the
- * Go button sitting at the left edge in Persian while the link
- * box fills the rest of the row, and calls that a bug - the
- * action belongs at the reading start, on the RIGHT, in RTL.
- * row-reverse puts the DOM-last button first in the RTL main
- * direction (right) and leaves the input on the left; LTR has
- * no rule here, so its natural flow (input left, button right)
- * is untouched. Applies to every input row with an action
- * button: the Home/Scan/Site paste boxes (.paste-box) and the
- * platform search + library toolbar rows (.search-row). */
+/* Button side in RTL (round 20, 2026-12-08 — the owner's direct
+ * order, a GENERAL rule: every button that confirms a link or
+ * text typed into an input box sits on the LEFT in RTL, and
+ * «برو» was only the example. REVERSES round 12 (2026-12-07),
+ * which had put these buttons on the right via row-reverse, and
+ * restores the owner's 2026-11-19 call, now generalized to every
+ * input row: the Home/Scan/Platform/Site paste boxes
+ * (.paste-box), the platform search + YouTube site search +
+ * library toolbar rows (.search-row), and the scan "other site"
+ * login row (.scan-login-other). Natural flex flow does it: the
+ * DOM-last button lands left in RTL, the DOM-first input takes
+ * the right (reading start). LTR has no rule here, so its
+ * natural flow (input left, button right) is untouched. The
+ * folder-picker buttons (#pf-dir-pick, #s-dir-pick) are NOT
+ * covered: they sit next to a read-only path label, not a text
+ * input, so no typed text is confirmed there. */
 html[dir="rtl"] .paste-box,
-html[dir="rtl"] .search-row { flex-direction: row-reverse; }
+html[dir="rtl"] .search-row,
+html[dir="rtl"] .scan-login-other { flex-direction: row; }
 /* Library toolbar (v4.8): the filter segment and the refresh button
  * wrap as one group under the search box on narrow windows instead
  * of sliding behind it, and every control shares the field height. */
