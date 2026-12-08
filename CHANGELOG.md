@@ -99,6 +99,16 @@ through yt-dlp.
   شد" there was no discoverable way to continue.
 - A fresh Aparat video gets its own folder, but the file
   inside it lost its [id]: it landed as "Title [.mp4".
+  (Phase-3 follow-up, same item: the finished row for a fresh
+  Aparat 240p download showed the old 144p file's 18.7 MB
+  instead of the fresh 40.4 MB. The run's own Destination path
+  could not be read back - a non-ASCII title mangles in yt-dlp's
+  console-codepage stdout - so the verifier fell back to the
+  first folder carrying the id, and the video owns two (the
+  title fix moved later downloads to a single-space folder).
+  The verifier's fallback now takes the newest file across
+  every matching folder: the file a run just landed has the
+  freshest mtime. Every other caller keeps the old lookup.)
   --trim-filenames 200 cuts the whole path-minus-extension
   to 200 chars from the end, and the title rides the output
   template twice (folder + file), so a long title eats the

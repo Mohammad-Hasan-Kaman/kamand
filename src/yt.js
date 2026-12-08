@@ -3109,6 +3109,48 @@ class YtdlpService extends EventEmitter {
     return '';
   }
 
+  // Round 20, item 2 follow-up: the verifier's fallback when a
+  // run's own Destination path cannot be read back (a non-ASCII
+  // title can mangle it in yt-dlp's console-codepage stdout).
+  // _findByVideoId takes the FIRST folder carrying the id, but
+  // one video can own two (an Aparat title fix moved later
+  // downloads to a single-space folder while the old
+  // double-space folder keeps the earlier files) - and the first
+  // folder's file is the OLD one, so the finished row showed
+  // the old 144p file's 18.7 MB for a fresh 240p download of
+  // 40.4 MB. The file a run just landed has the freshest mtime
+  // of all the id's files, so the newest file across every
+  // matching folder is the run's own. Used only by the verifier
+  // fallbacks; every other caller keeps _findByVideoId.
+  _findNewestByVideoId(outDir, vid, job) {
+    if (!outDir || !vid) return '';
+    let entries = [];
+    try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return ''; }
+    const needle = `[${vid}]`;
+    const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
+    const wantMedia = job && (job.kind === 'video' || job.kind === 'audio');
+    let newest = -1; let newestPath = ''; let newestSize = -1;
+    let newestMedia = -1; let newestMediaPath = ''; let newestMediaSize = -1;
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.includes(needle)) continue;
+      const dir = path.join(outDir, e.name);
+      let files = [];
+      try { files = fs.readdirSync(dir); } catch (_) { continue; }
+      for (const name of files) {
+        if (/\.part$/i.test(name)) continue;
+        const p = path.join(dir, name);
+        let st = null;
+        try { st = fs.statSync(p); } catch (_) { st = null; }
+        if (!st || !st.isFile()) continue;
+        const mtime = st.mtimeMs || 0;
+        if (mtime > newest || (mtime === newest && st.size > newestSize)) { newest = mtime; newestPath = p; newestSize = st.size; }
+        if (mediaRe.test(name) && (mtime > newestMedia || (mtime === newestMedia && st.size > newestMediaSize))) { newestMedia = mtime; newestMediaPath = p; newestMediaSize = st.size; }
+      }
+    }
+    if (wantMedia && newestMediaPath) return newestMediaPath;
+    return newestPath;
+  }
+
   /**
    * The video id to look a landed file up by: the job's own
    * sourceId first (the renderer sets it from info.id), else the
@@ -3468,8 +3510,10 @@ class YtdlpService extends EventEmitter {
       let mergedFile = v.mergedPath;
       if (size < 0) {
         // The merge line came from stdout too - the same mangling
-        // can hide it. Recover the file by video id instead.
-        mergedFile = this._findByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
+        // can hide it. Recover the file by video id instead - the
+        // newest file, so a second folder for the same id cannot
+        // hand back an older quality's file (round 20, item 2).
+        mergedFile = this._findNewestByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
         size = mergedFile ? stat(mergedFile) : -1;
         if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
       }
@@ -3534,8 +3578,12 @@ class YtdlpService extends EventEmitter {
         }
         if (best < 0) {
           // The folder itself is unnameable from stdout (its title
-          // mangled past recovery) - find it by video id instead.
-          bestPath = this._findByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
+          // mangled past recovery) - find it by video id instead,
+          // newest first, so a second folder for the same id
+          // cannot hand back an older quality's file (round 20,
+          // item 2 follow-up: the Aparat 240p row showed the old
+          // 144p file's 18.7 MB instead of the fresh 40.4 MB).
+          bestPath = this._findNewestByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
           best = bestPath ? stat(bestPath) : -1;
         }
         if (best < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
