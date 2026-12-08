@@ -238,13 +238,37 @@ function isInfoRetryable(msg, youtube) {
  * biggest (totalKb): HLS/DASH totals balloon mid-download.
  * Pure (no I/O), exported for the unit test.
  */
-function sumPartTotals(parts, partDests) {
+/**
+ * Round 21, item 2: a thumbnail sidecar is not media. yt-dlp
+ * fetches it as its own Destination part (--write-thumbnail),
+ * so its bytes ride the same parts aggregation as the video
+ * and audio - and when the media part has no total yet (an
+ * HLS/DASH total still unknown) the thumbnail's 21 KB is the
+ * ONLY total, so the row reads "99% | 21 KB / 21 KB" for the
+ * ~18 s the media takes to start reporting. The same rule
+ * guards the verifier's merged-size sum below: a thumbnail
+ * part counted there inflates the expected total, which can
+ * condemn a genuinely complete (but small) merged file.
+ * An image job's own file IS its media, so the rule never
+ * applies to it - callers pass the job kind through.
+ */
+const THUMB_EXT_RE = /\.(jpe?g|png|webp)$/i;
+function isThumbnailDest(dest, kind) {
+  return kind !== 'image' && THUMB_EXT_RE.test(String(dest || ''));
+}
+
+function sumPartTotals(parts, partDests, excludeThumb) {
   const seen = new Set();
   let tot = 0;
   let down = 0;
   for (let i = (parts || []).length - 1; i >= 0; i--) {
     const d = partDests ? partDests[i] : '';
     if (d) { if (seen.has(d)) continue; seen.add(d); }
+    // Round 21, item 2: a thumbnail part's total must not
+    // become (or inflate) the progress denominator - see
+    // THUMB_EXT_RE above. excludeThumb is false for image
+    // jobs, whose own file is the thumbnail extension.
+    if (excludeThumb && d && THUMB_EXT_RE.test(String(d))) continue;
     const p = parts[i] || {};
     const t = p.finalKb || p.totalKb || 0;
     tot += t;
@@ -325,7 +349,7 @@ function createTotalStabilizer(capBytes) {
   let shown = 0;
   let pending = 0;
   let pendingCount = 0;
-  return (estimate) => {
+  const fn = (estimate) => {
     let est = Number(estimate) || 0;
     if (est <= 0) return shown;
     // Round 19, item 2: the first estimate no longer shows at
@@ -362,6 +386,17 @@ function createTotalStabilizer(capBytes) {
     }
     return shown;
   };
+  // Round 21, N1 (b): a media part joined after progress was
+  // already shown - the scope grew, so the ceiling anchored on
+  // the first (video-only) estimate no longer bounds the new
+  // total: without a cap it would clamp the true total to 2x
+  // the video part. The next estimate re-anchors the ceiling
+  // (2x the new first value when no cap is known); the repeat
+  // gate still has to confirm the new total before it shows,
+  // so a spike still cannot jump the display. With a cap the
+  // ceiling comes from the cap and the re-anchor is a no-op.
+  fn.notePartJoined = () => { first = 0; pending = 0; pendingCount = 0; };
+  return fn;
 }
 
 /**
@@ -2016,7 +2051,7 @@ class YtdlpService extends EventEmitter {
       args.push('--extractor-args', `youtube:player_client=${client}`);
     }
 
-    if (dlUrl || isStreamUrl) {
+    if (dlUrl || isStreamUrl || isYouTubeHost(job.url)) {
       // The generic extractor names a direct file from its CDN URL
       // (hash + signed-token junk). Pin title/id to the resolved
       // page's own values so the per-video folder and file carry the
@@ -2032,19 +2067,46 @@ class YtdlpService extends EventEmitter {
       // and collapse whitespace runs first - Aparat titles carry
       // double spaces, and the round-19 folder fix only covers
       // app-built names, not yt-dlp's template.
-      const vid = (job.sourceId && String(job.sourceId))
-        || aparat.aparatHash(job.url)
-        || reddit.redditVideoId(job.url)
-        || (isStreamUrl ? 'stream' : 'aparat');
-      const cleanTitle = String(job.title || 'video').replace(/\s+/g, ' ').trim();
-      const tailLen = 3 + String(vid).length + (qualityVariant ? String(qualityVariant).length + 4 : 0);
-      const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
-      const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
-      const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
-      // The resolved page's own id (Pinterest pin id; Aparat hash
-      // below). Without it a Pinterest image landed as "[aparat]".
-      args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
-        '--replace-in-metadata', 'id', '^.*$', String(vid));
+      // Round 21, item 4 (candidate 4): the SAME hazard applies
+      // to a plain YouTube page URL - its title also rides the
+      // template twice and nothing pinned it, so a long title
+      // eats the [id] there too. A YouTube job pins its own
+      // title (the info fetch's title, which is what the
+      // template would have used anyway) and its video id
+      // (sourceId first, else the id in the watch/shorts/live/
+      // embed/youtu.be URL). Two guards: without a title there
+      // is nothing safe to pin (a 'video' fallback would rename
+      // the folder), and without an id the pin must not fall
+      // back to the direct-file 'aparat'/'stream' stand-ins -
+      // the job then keeps the old unpinned behaviour instead
+      // of a wrong id.
+      let vid = (job.sourceId && String(job.sourceId)) || '';
+      if (!vid) {
+        vid = aparat.aparatHash(job.url)
+          || reddit.redditVideoId(job.url)
+          || this._youTubeIdFromUrl(job.url)
+          || '';
+      }
+      if (!vid && (dlUrl || isStreamUrl)) vid = isStreamUrl ? 'stream' : 'aparat';
+      // A direct/stream job without a title keeps the old
+      // 'video' fallback (its natural title is CDN junk, so
+      // the pin is still the sane name); a plain YouTube job
+      // without one pins nothing - its natural title IS the
+      // video title, and a 'video' fallback would rename the
+      // folder for no gain.
+      const hasTitle = typeof job.title === 'string' && job.title.trim().length > 0;
+      const pinTitle = hasTitle ? String(job.title) : ((dlUrl || isStreamUrl) ? 'video' : '');
+      if (vid && pinTitle) {
+        const cleanTitle = pinTitle.replace(/\s+/g, ' ').trim();
+        const tailLen = 3 + String(vid).length + (qualityVariant ? String(qualityVariant).length + 4 : 0);
+        const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
+        const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
+        const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
+        // The resolved page's own id (Pinterest pin id; Aparat hash
+        // below). Without it a Pinterest image landed as "[aparat]".
+        args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
+          '--replace-in-metadata', 'id', '^.*$', String(vid));
+      }
     }
 
     if (dlUrl) {
@@ -2588,6 +2650,25 @@ class YtdlpService extends EventEmitter {
       // ceiling falls back to 2x the first estimate.
       const totalStabilizer = createTotalStabilizer(
         job && job.sizeCap ? Number(job.sizeCap) / 1024 : 0);
+      // Round 21, N1 (a): the full expected total (video+audio,
+      // bytes) the renderer knew from the button it showed - the
+      // promised file size, muxed-aware, exact sizes only. It
+      // floors the progress denominator from the first line; 0
+      // when the sizes were unknown or guessed, and the honest
+      // join path below takes over instead.
+      const expectedTotalKb = job && job.expectedTotal ? Number(job.expectedTotal) / 1024 : 0;
+      // Round 21, N1 (b): a media part joined after progress was
+      // already shown (its Destination line arrived while the row
+      // already had numbers). The stabilizer needs a couple of
+      // lines to confirm the bigger total, so the flag waits
+      // until the total actually grows, then pushProgress
+      // consumes it with an honest rescale. pctPeakBeforeJoin is
+      // the peak the old scope reached; while pct stays below it
+      // and the audio part is the active one, the event carries
+      // phase 'audio' so the row can say what it is doing.
+      let joinPending = false;
+      let progressSent = false;
+      let pctPeakBeforeJoin = 0;
       let lastSentBucket = -1;
       let lastSentTot = 0;
       // Round 20, item 6: the values the row shows, and when
@@ -2618,7 +2699,20 @@ class YtdlpService extends EventEmitter {
       // its media, so the thumbnail rule does not apply to it.
       let mediaAlready = false;
       let mediaDownloaded = false;
-      const isThumbDest = (p) => job.kind !== 'image' && /\.(jpe?g|png|webp)$/i.test(String(p || ''));
+      const isThumbDest = (p) => isThumbnailDest(p, job.kind);
+      // Round 21, N1 (b): is the part currently downloading an
+      // audio track of a multi-part job? The audio extensions
+      // are the verifier's own set (see _verifyYtOutput) - a
+      // webm audio track (opus in webm) is not recognised here,
+      // so it rescales honestly without the label, never with a
+      // wrong one. A single-part job is never "the audio phase".
+      const AUDIO_EXT_RE = /\.(m4a|opus|weba|mp3|aac|ogg|wma)$/i;
+      const activeIsAudioPart = () => {
+        if (curPart < 0) return false;
+        let mediaParts = 0;
+        for (const d of partDests) if (d && !isThumbDest(d)) mediaParts += 1;
+        return mediaParts > 1 && AUDIO_EXT_RE.test(String(partDests[curPart] || ''));
+      };
       const ensurePart = () => {
         if (curPart < 0) { curPart = 0; parts.push({ totalKb: 0, downKb: 0 }); }
         return parts[curPart];
@@ -2631,10 +2725,23 @@ class YtdlpService extends EventEmitter {
         // Round 19, item 2 remainder: one total per destination
         // (see sumPartTotals) - a re-printed Destination line
         // used to double-count the restarted file's total.
-        const summed = sumPartTotals(parts, partDests);
+        // Round 21, item 2: thumbnail parts are excluded from
+        // the total (job.kind !== 'image') - a finished 21 KB
+        // thumbnail must not become the whole denominator while
+        // the media part still has no total.
+        const summed = sumPartTotals(parts, partDests, job.kind !== 'image');
         let tot = summed.tot;
         let down = summed.down;
+        // Round 21, item 2 (unchanged): with no media total yet
+        // (a thumbnail alone) there is no honest progress to
+        // show - the floor below must not resurrect the fake
+        // event for a thumbnail-only line.
         if (!tot) return;
+        // Round 21, N1 (a): the denominator is the full expected
+        // total from the first line, when the renderer knew it -
+        // the video-only scope never shows, so the audio phase
+        // is ordinary progress instead of a pinned 99%.
+        tot = Math.max(tot, expectedTotalKb);
         // Round 16, item 3: the total on screen is the
         // stabilized one (see createTotalStabilizer), and pct
         // is computed from that same total.
@@ -2648,7 +2755,32 @@ class YtdlpService extends EventEmitter {
         // aggregate downloaded to the stabilized total, like
         // each part already is to its own display total above.
         down = Math.min(down, tot);
-        shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+        // Round 21, N1 (b): a part joined after progress was
+        // shown, and the total has now caught up with the bigger
+        // scope - consume the join. pct rescales honestly even
+        // below the peak the old scope reached (the 99% the
+        // video-only total earned), instead of wearing that 99%
+        // through the whole new part. The rescale is flagged so
+        // the renderer may let the bar fall - a late event from
+        // a previous attempt still cannot move it. The update
+        // below is the single place pct otherwise moves (round
+        // 16, item 3 wiring - keep its shape).
+        const honestPct = (down / tot) * 100;
+        let phase = '';
+        let rescaled = false;
+        if (joinPending && tot > lastSentTot * 1.05) {
+          joinPending = false;
+          if (honestPct < shownPct) {
+            pctPeakBeforeJoin = shownPct;
+            shownPct = Math.min(99, honestPct);
+            rescaled = true;
+          }
+        }
+        if (!rescaled) shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+        if (pctPeakBeforeJoin > 0) {
+          if (shownPct >= pctPeakBeforeJoin) pctPeakBeforeJoin = 0;
+          else if (activeIsAudioPart()) phase = 'audio';
+        }
         // Round 20, item 6: the 99% freeze - yt-dlp keeps
         // printing the SAME progress line (same pct, sizes,
         // speed, ETA) for seconds while the last fragment or
@@ -2670,7 +2802,8 @@ class YtdlpService extends EventEmitter {
         if (same) {
           if (!frozenSent && now - shownSince >= 5000) {
             frozenSent = true;
-            send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true });
+            progressSent = true;
+            send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true, ...(phase ? { phase } : {}) });
           }
         } else {
           lastShown = values;
@@ -2684,7 +2817,8 @@ class YtdlpService extends EventEmitter {
         if (bucket === lastSentBucket && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
         lastSentBucket = bucket;
         lastSentTot = tot;
-        send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
+        progressSent = true;
+        send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
       child.stdout.on('data', (chunk) => {
         lastProgress = Date.now(); // extraction-phase activity (F4)
@@ -2698,6 +2832,16 @@ class YtdlpService extends EventEmitter {
             parts.push({ totalKb: 0, downKb: 0 });
             lastDest = dest[1].trim();
             partDests[curPart] = lastDest;
+            // Round 21, N1 (b): a media part joining after the row
+            // already has numbers grows the scope - re-anchor the
+            // stabilizer's ceiling (see notePartJoined) and arm
+            // the honest rescale in pushProgress. A thumbnail
+            // sidecar is not media and never arms it; the first
+            // part never arms it either (nothing was shown yet).
+            if (progressSent && !isThumbDest(lastDest)) {
+              joinPending = true;
+              if (typeof totalStabilizer.notePartJoined === 'function') totalStabilizer.notePartJoined();
+            }
             continue;
           }
           const already = /\[download\] (.+) has already been downloaded/.exec(line);
@@ -3556,6 +3700,12 @@ class YtdlpService extends EventEmitter {
           if (seenDests.has(d)) return;
           seenDests.add(d);
         }
+        // Round 21, item 2: a thumbnail sidecar is not media -
+        // its bytes must not inflate the expected merged size
+        // (a small merged file plus its thumbnail would read as
+        // incomplete). An image job's own file is exempt, as in
+        // the progress sum above.
+        if (isThumbnailDest(d, job.kind)) return;
         expected += reportedKb(p) * 1024;
       });
       if (expected > 0 && size < expected * 0.75) {

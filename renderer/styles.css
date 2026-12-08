@@ -739,7 +739,15 @@ html[dir="rtl"] .url-input:placeholder-shown {
  * natural flow (input left, button right) is untouched. The
  * folder-picker buttons (#pf-dir-pick, #s-dir-pick) are NOT
  * covered: they sit next to a read-only path label, not a text
- * input, so no typed text is confirmed there. */
+ * input, so no typed text is confirmed there. RE-DECIDED round
+ * 21, item 6 (candidate 6): the rule is about buttons that
+ * confirm a link or text typed into an input box - a folder
+ * picker confirms nothing typed, it opens the native folder
+ * dialog and the path label only displays the choice. And no
+ * move is needed anyway: both picker rows (.pf-dir-row,
+ * .set-control-path) are plain flex with no direction rule,
+ * so in RTL the natural flow already puts the DOM-last button
+ * on the LEFT, the same side the input buttons were moved to. */
 html[dir="rtl"] .paste-box,
 html[dir="rtl"] .search-row,
 html[dir="rtl"] .scan-login-other { flex-direction: row; }

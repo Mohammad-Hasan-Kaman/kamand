@@ -292,8 +292,16 @@ async function persistQueue() {
   // it and every engine resumes the partial. Failed jobs are
   // saved as failed: their record (and the retry button on
   // their row) survives the restart the same way.
+  // Round 21, item 5 (candidate 5): a CANCELED job is saved
+  // the same way - before, the filter dropped it, so the row
+  // vanished on relaunch and the .part it left behind could
+  // only be resumed by pasting the link again. A restored
+  // canceled row sits idle (the boot pump only starts
+  // 'queued' jobs) with its «تلاش دوباره» button, and
+  // resumeJob() re-queues it onto the same .part via
+  // --continue, exactly like a same-session retry.
   const snap = [...jobs.values()]
-    .filter((j) => ['queued', 'paused', 'downloading', 'merging', 'failed'].includes(j.status))
+    .filter((j) => ['queued', 'paused', 'downloading', 'merging', 'failed', 'canceled'].includes(j.status))
     .map((j) => ({
       ...j,
       status: (j.status === 'downloading' || j.status === 'merging') ? 'queued' : j.status,
@@ -483,6 +491,12 @@ function enqueue(input) {
     // know it (playlist/scan/file jobs), and the engine falls
     // back to 2x the first estimate.
     sizeCap: input.sizeCap || 0,
+    // Round 21, N1 (a): the button-promised file size (bytes),
+    // video+audio for video-only rows, as-is for muxed rows,
+    // exact sizes only - the engine's progress denominator from
+    // the first line. 0 when unknown or guessed; the engine
+    // then takes the honest join path instead.
+    expectedTotal: input.expectedTotal || 0,
     // Page-scan picks carry this flag so the engine downloads them
     // through the scan session (v4.9) - without it the flag the
     // scan card sets never reaches the main process.
@@ -719,6 +733,7 @@ async function pump() {
             duration: j.duration || undefined,
             expectedSize: j.expectedSize || undefined,
             sizeCap: j.sizeCap || undefined,
+            expectedTotal: j.expectedTotal || undefined,
             // Round 10 (Agent A finding, fixed here): the engine
             // reads these four fields, but the pump dropped them.
             // A Play bundle reached the engine with no parts, so
@@ -749,12 +764,50 @@ async function pump() {
   updateQueueChrome();
 }
 
+// Round 21, N3: one pin, two jobs, one history entry. A
+// Pinterest pin enqueues a video job AND an image job with the
+// SAME url, and each terminal event writes its own entry - the
+// Dyson pin showed as "skipped" 21:52:51 and "done" 21:52:58,
+// which reads as a duplicate. An entry for the same URL that
+// lands inside a short window merges into the newest entry
+// instead: the history records the pin once, not once per
+// medium. The window is 120 s - the pin's two rows finish
+// seconds apart, while a genuine re-download minutes later
+// stays its own entry. Status precedence: a completed download
+// is the record that matters, so 'done' survives a later
+// 'skipped' for the same URL (the image finishing after the
+// video must not demote the pin to "already downloaded");
+// 'failed' outranks 'skipped' the same way. Pure (no DOM) and
+// self-contained (its numbers live inside it), revived by the
+// test - keep it that way.
+function mergeHistoryEntry(list, entry, nowMs) {
+  const WINDOW_MS = 120000;
+  const rank = (s) => ({ done: 3, failed: 2, skipped: 1 }[s] || 0);
+  const items = Array.isArray(list) ? list.slice() : [];
+  const now = Number(nowMs) || Date.now();
+  const top = items[0];
+  if (top && top.url && entry && top.url === entry.url
+    && (now - Number(top.when || 0)) <= WINDOW_MS) {
+    items[0] = {
+      ...top,
+      ...entry,
+      status: rank(entry.status) >= rank(top.status) ? entry.status : top.status,
+      when: entry.when || now,
+    };
+    return items;
+  }
+  items.unshift(entry);
+  return items.slice(0, 200);
+}
+
 function pushHistory(j) {
-  history.unshift({
+  const merged = mergeHistoryEntry(history, {
     title: j.title, url: j.url, platform: j.platform, thumb: j.thumb,
     status: j.status, when: Date.now(), outDir: j.fileDir || j.outDir || downloadsDir,
     scKind: j.scKind || null,
-  });
+  }, Date.now());
+  history.length = 0;
+  history.push(...merged);
   persistHistory();
   renderHistory();
 }
@@ -829,6 +882,14 @@ K.onYtEvent((e) => {
     // on screen even after the engine's total converged. The bar
     // itself (pct) still never goes backwards - see the line above.
     j.downloadedKb = e.total > 0 ? Math.min(e.downloaded || 0, e.total) : (e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
+    // Round 21, N1 (b): a rescaled event is the one exception to
+    // the clamp above - a part joined late and the scope grew, so
+    // the honest pct sits below the peak the old scope earned and
+    // the bar may fall to it. The event is flagged by the engine;
+    // anything else still never moves backwards. The phase names
+    // the audio part; a plain event clears it.
+    if (e.rescaled) j.pct = e.pct || 0;
+    j.phase = e.phase || '';
     // Round 15, item 4: one progress line's speed is one sample,
     // so a quiet line reads "17 KB/s" next to a ~450 KB/s average -
     // the row shows an exponential moving average instead.
@@ -1031,7 +1092,12 @@ function paintJob(j) {
   act.innerHTML = '';
   const mk = (ico, fn, title) => {
     const b = document.createElement('button');
-    b.className = 'icon-btn'; b.innerHTML = icon(ico); if (title) b.title = title;
+    // Round 21, N6: an icon-only button has no visible text, so
+    // the title tooltip alone leaves it without an accessible
+    // name (a screen reader - and any textContent read, like the
+    // hunt's ["", "", "لغو", ""] - sees nothing). The same title
+    // rides as aria-label, so the button is named.
+    b.className = 'icon-btn'; b.innerHTML = icon(ico); if (title) { b.title = title; b.setAttribute('aria-label', title); }
     b.addEventListener('click', fn);
     act.appendChild(b);
   };
@@ -1124,6 +1190,13 @@ function paintJobProgress(j) {
   const stale = j.status === 'downloading' && j.lastProgressAt && (Date.now() - j.lastProgressAt > 15000);
   const frozen = j.status === 'downloading' && j.frozen;
   qs('[data-f="pct"]', el).textContent = running ? Math.floor(j.pct || 0) + '%' : '';
+  // Round 21, N1 (b): while the audio part downloads after a
+  // late join, the row names the phase instead of a bare pct -
+  // the number just dropped honestly off its old peak, and a
+  // bare "55%" next to it would read as the bar running
+  // backwards. The sizes beside it keep updating, so the
+  // download is visibly moving.
+  if (running && j.phase === 'audio') qs('[data-f="pct"]', el).textContent = (T.downloadingAudio || 'در حال دریافت صدا…');
   qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : '';
   qs('[data-f="speed"]', el).textContent = running && !stale && !frozen && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
   qs('[data-f="eta"]', el).textContent = running && !stale && !frozen && j.eta ? `${T.eta}: ${j.eta}` : '';
@@ -1163,7 +1236,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false;
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false; j.phase = '';
   j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
   paintJob(j); persistQueue(); pump();
 }
@@ -1323,7 +1396,9 @@ function historyRow(h) {
     <div class="row-actions"></div>`;
   const act = qs('.row-actions', el);
   const b = document.createElement('button');
-  b.className = 'icon-btn'; b.innerHTML = icon('folder'); b.title = T.openFolder || '';
+  // Round 21, N6: icon-only - the title rides as aria-label too
+  // (see paintJob's mk), or the button has no accessible name.
+  b.className = 'icon-btn'; b.innerHTML = icon('folder'); b.title = T.openFolder || ''; if (T.openFolder) b.setAttribute('aria-label', T.openFolder);
   b.addEventListener('click', () => K.openFolder(h.outDir || downloadsDir));
   act.appendChild(b);
   // Prefer the thumbnail file inside the video's own folder: the
@@ -1595,12 +1670,37 @@ function mountPreview(mount, info, sourceUrl) {
     if (!v) v = (quals[0] && quals[0].size) || 0;
     return v + ((info.audio && info.audio.size) || 0);
   };
+  // Round 21, N1 (a): the size the button promised for the FILE
+  // the user will get - video plus audio for video-only rows,
+  // as-is for a muxed row - but only when the sizes are exact.
+  // A bitrate x duration guess ('~' on the button) is not a
+  // promise, and a video-only row with an unknown audio size
+  // cannot promise the file either: in both cases the expected
+  // total is 0 and the engine falls back to the honest join +
+  // audio-phase path instead of flooring on a guess. The row is
+  // read off the quality list (no extra state on chosen):
+  // 'best' is the top row, an explicit pick is its own row.
+  // This is deliberately separate from videoSizeCap above: the
+  // cap is the stabilizer's ceiling and may stay loose (a muxed
+  // row double-counts the audio there); only this floor must be
+  // exact, because the row shows it as the denominator.
+  const videoExpectedTotal = () => {
+    const row = chosen.formatId === 'best'
+      ? quals[0]
+      : quals.find((q) => q.formatId === chosen.formatId);
+    let v = chosen.size || 0;
+    if (!v) v = (row && row.size) || 0;
+    if (!v || (row && row.sizeEstimated)) return 0;
+    const a = (info.audio && info.audio.size) || 0;
+    if (!(row && row.muxed) && !a) return 0;
+    return v + ((row && row.muxed) ? 0 : a);
+  };
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined, sizeCap: videoSizeCap() || undefined }));
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined, sizeCap: videoSizeCap() || undefined, expectedTotal: videoExpectedTotal() || undefined }));
     go('queue');
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly, sizeCap: (info.audio && info.audio.size) || undefined }));
+    toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly, sizeCap: (info.audio && info.audio.size) || undefined, expectedTotal: (info.audio && info.audio.size) || undefined }));
     go('queue');
   });
   // Copy direct link (v4.1): resolves the signed stream URL of the
@@ -3807,7 +3907,9 @@ function renderLibrary() {
     const act = qs('.row-actions', el);
     const mk = (ico, title, fn) => {
       const b = document.createElement('button');
-      b.className = 'icon-btn'; b.innerHTML = icon(ico); b.title = title || '';
+      // Round 21, N6: icon-only - the title rides as aria-label
+      // too (see paintJob's mk), or the button has no name.
+      b.className = 'icon-btn'; b.innerHTML = icon(ico); b.title = title || ''; if (title) b.setAttribute('aria-label', title);
       b.addEventListener('click', fn); act.appendChild(b);
     };
     mk('play', T.openFile, () => K.openFolder(f.path));

@@ -4,6 +4,110 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.21] - 2026-12-08
+
+Round 21: the five carried-forward candidates from the round-20
+human test, fixed in the VM tree. Nothing is published or
+released; the public flip still needs the user's fresh explicit
+order.
+
+### Fixed
+
+- A long regular-YouTube title can no longer eat the file's
+  [id]. The title rides the output template twice (folder +
+  file) and --trim-filenames 200 cuts the path-minus-extension
+  from the end; Aparat was pinned in round 20 but plain
+  YouTube was not. A YouTube job now pins its own title
+  (capped so folder + file + outDir fit under the trim, never
+  the identifier) and its video id (sourceId first, else the
+  id in the watch/shorts/live/embed/youtu.be URL). A job
+  with no title pins nothing - its natural title IS the video
+  title - and a job with no id never falls back to the
+  direct-file stand-ins. Direct/stream jobs keep the old
+  'video' fallback pin.
+- A finished thumbnail no longer becomes the whole progress
+  denominator. The 21 KB thumbnail part was summed into the
+  progress total, so while the media part had no total yet
+  the Pinterest video row sat at "99% | 21 KB / 21 KB" for
+  ~18 s mid-flight. Thumbnail parts are excluded from the
+  progress total (and from the verifier's merged-size sum)
+  for non-image jobs; an image job's own file is its media
+  and is never excluded. With only the thumbnail done, no
+  denominator exists and no progress event fires instead of
+  a fake 99%.
+- A canceled row now survives a relaunch. persistQueue()
+  dropped 'canceled' jobs, so the row vanished and the
+  .part it left behind could only be resumed by pasting the
+  link again. Canceled jobs persist like failed ones; the
+  restored row sits idle with its retry button, and retry
+  re-queues it onto the same .part via --continue.
+- Folder-picker buttons (#pf-dir-pick, #s-dir-pick): re-decided
+  and NOT moved. They confirm no typed text - they open the
+  native folder dialog next to a read-only path label - so
+  the owner's input-button rule does not cover them, and the
+  natural RTL flow already puts them on the left (the
+  DOM-last button in a plain flex row). The reasoning is
+  recorded in the stylesheet comment and locked by test.
+- The 99% stall in the YouTube audio/merge phase is gone
+  (fresh hunt finding N1: BBB 240p sat at "99% | 10.0 MB /
+  39.4 MB" ~18 s, Mario 144p the same shape at 46.3/104.0 MB
+  ~19 s - the denominator was the video part alone until the
+  audio joined, and the monotonic pct pinned at 99% while
+  the audio downloaded). When the button knew the exact
+  sizes, the engine now floors the denominator on the full
+  expected total (video+audio, muxed-aware) from the first
+  progress line, so pct climbs smoothly across both parts.
+  When the sizes were unknown or guessed, a late-joining
+  part re-anchors the stabilizer's ceiling and rescales pct
+  honestly instead of wearing 99%, and the row names the
+  phase ("Fetching audio…") while pct sits below its old
+  peak. The video phase's own "99% | 10.0/10.0" is the honest
+  end of the known scope, not a stall.
+- One Pinterest pin no longer writes two history entries
+  (fresh hunt finding N3: the Dyson pin showed as "skipped"
+  21:52:51 and "done" 21:52:58). A pin enqueues a video job
+  and an image job with the same URL, and each terminal
+  event wrote its own entry. Entries for the same URL inside
+  120 s now merge into one, with 'done' outranking a later
+  'skipped'; a genuine re-download minutes later stays its
+  own entry.
+- Icon-only queue-row buttons (priority up/down, open folder)
+  now carry an aria-label from the same title their tooltip
+  already had (fresh hunt finding N6: the row read ["", "",
+  "لغو", ""] by text). The history-row and library file-row
+  icon buttons got the same treatment.
+
+### Investigated, not a bug
+
+- navHistory "dead" (fresh hunt finding N5) is a hunt-script
+  artifact, not an app bug. navHistory is only the i18n key
+  of the Library page's history segment button, not a nav
+  item - the real nav is home/queue/library/settings/about.
+  The script collected every [data-i18n^="nav"] in the
+  document and clicked that button while Queue was active, so
+  the tab switch ran inside the hidden Library panel and the
+  visible page stayed Queue. The real history tab works (the
+  hunt itself confirmed it via Library -> History). Locked
+  by a structural test.
+
+### Investigated, not a bug
+
+- Big Buck Bunny 240p/144p buttons bigger than 360p (240p
+  39.4 MiB, 144p 34.6 MiB vs 360p 28.7 MiB) is the faithful
+  display of the format list yt-dlp returned, not a
+  miscalculation. The list behind the live numbers carries
+  muxed format 18 (360p, low-bitrate audio inside, 28.7 MiB
+  total) plus video-only 144p/240p merged with the 30.7 MB
+  opus 258 track (abr 387.9 x 634 s), so the low-height
+  downloads genuinely land bigger files than the muxed 360p
+  one. A fresh complete-list fetch on the VM (yt-dlp -J,
+  2026-12-08) has no muxed format and no 258 - best audio
+  is the 10.3 MB m4a 140 - and the buttons are monotonic
+  there (144p 15.0 < 240p 19.8 < 360p 34.2 MiB). Both lists
+  are locked by test. Shrinking the low-height files would
+  mean capping the merged audio quality, a product decision
+  for the owner, not a bug fix.
+
 ## [6.1.20] - 2026-12-08
 
 Round 20: the round-19 human test's four FAILs and the fresh
