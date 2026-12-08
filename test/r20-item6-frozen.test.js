@@ -106,9 +106,11 @@ test('item 6 follow-up: _killChild never spawns taskkill off Windows', async () 
   // outright (this file hung for 20 minutes before the cause was
   // found). Tree-kill is Windows-only now; elsewhere the child
   // gets a plain SIGTERM and dies without any taskkill spawn.
+  // The sleeper is node itself, not the `sleep` binary: this
+  // test runs on the PC suite too, and Windows has no sleep.
   const { spawn } = require('node:child_process');
   const svc = makeSvc([]);
-  const child = spawn('sleep', ['30']);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)']);
   let crashed = false;
   const onErr = () => { crashed = true; };
   child.on('error', onErr);
