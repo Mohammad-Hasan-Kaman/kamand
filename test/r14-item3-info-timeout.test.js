@@ -127,15 +127,19 @@ test('r14 item 3: infoTimeout exists in every language and differs from fetchFai
 test('r14 item 3: the renderer shows the timeout instead of probing on or blaming the link', () => {
   assert.ok(app.includes("if (/info-timeout/.test(m)) return T.infoTimeout || m;"),
     'friendlyError maps the timeout to its own message');
-  assert.ok(app.includes('aparat-channel-not-found|no-media-found|info-timeout|Sign in to confirm'),
+  // Round 15, item 1: a cancelled probe is terminal the same
+  // way, so the literal now carries info-cancelled as well.
+  assert.ok(app.includes('aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm'),
     'a timed-out info probe is terminal, the playlist probe does not run after it');
-  assert.ok(app.includes("if (e && /info-timeout/.test(String(e.message || e))) throw e; return null;"),
+  assert.ok(app.includes("if (e && /info-timeout|info-cancelled/.test(String(e.message || e))) throw e; return null;"),
     'a timed-out playlist probe is terminal too');
-  assert.ok(app.includes("/info-timeout/.test(String(lastInfoErr && lastInfoErr.message || ''))"),
+  assert.ok(app.includes("/info-timeout|info-cancelled/.test(String(lastInfoErr && lastInfoErr.message || ''))"),
     'an empty result after a timeout shows the timeout text, not bare fetch-failed');
 });
 
 test('r14 item 3: the main process spends no second budget after a timeout', () => {
-  assert.ok(main.includes("if (/info-timeout/.test(String(e && e.message || ''))) throw e;"),
+  // Round 15, item 1: a cancelled check ends the wait the same
+  // way, so the literal now carries info-cancelled as well.
+  assert.ok(main.includes("if (/info-timeout|info-cancelled/.test(String(e && e.message || ''))) throw e;"),
     'withRouteFallback stops on info-timeout instead of retrying the other route');
 });

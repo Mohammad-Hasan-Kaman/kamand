@@ -677,7 +677,8 @@ async function withRouteFallback(fn, opts, attempts) {
       // Round 14, item 3: an info timeout already spent the whole
       // time budget inside - the other route would burn a second
       // budget on the same dead network, so the wait ends here.
-      if (/info-timeout/.test(String(e && e.message || ''))) throw e;
+      // Round 15, item 1: a cancelled check is over too.
+      if (/info-timeout|info-cancelled/.test(String(e && e.message || ''))) throw e;
     }
   }
   throw lastErr || new Error('request failed');
@@ -1532,6 +1533,9 @@ ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
+// Round 15, item 1: the detail page's cancel ends the in-flight
+// info/playlist check in the engine (yt.cancelInfo).
+ipcMain.handle('yt:info-cancel', () => yt.cancelInfo());
 
 /**
  * Web-page file scan (v4.6): fetch a page's HTML through the app

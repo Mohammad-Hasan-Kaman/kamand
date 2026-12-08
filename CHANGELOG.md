@@ -4,6 +4,77 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.15] - 2026-12-08
+
+Round 15: five items from the owner's live test of 6.1.14 on his own
+machine - a cancelled TikTok check that left the detail row frozen
+on "fetching info", a TikTok timeout that arrived at ~90 s with the
+generic error instead of the bright timeout message, a repeat
+lower-quality re-download that rewrote the [144p] thumbnail, and
+four small cleanups (queue sizes, About concurrency, noisy speed,
+duplicate keys, the skipped row's slow verdict).
+
+### Fixed
+
+- Cancelling the detail-page check now ends the check and says so:
+  the button stays on the detail page and paints the new
+  "cancelled" state in all seven languages (distinct from the
+  scan-cancelled and queue-row cancelled texts), stops the elapsed
+  clock, clears the skeleton, and stops the engine call itself
+  through a new yt:info-cancel channel (the rotation's yt-dlp
+  processes are aborted, including the playlist probe). Before,
+  the button only left the page while the status line kept its
+  frozen "fetching info" text and the engine call ran on for up
+  to 180 s with no way to stop it.
+- A real info timeout now surfaces the bright `info-timeout`
+  message. Root cause: the 90 s kill is Node-side, not a yt-dlp
+  line - execFile's timeout reports only "Command failed: ..."
+  with killed=true, so no retryable pattern matched it and the
+  route ladder stopped after the first route at ~90 s, while the
+  main process spent a second call whose ladder failed fast on
+  the remaining routes and the renderer swallowed the result as
+  generic "fetch failed". The timeout kill is now named
+  `exec-timeout` at its source, retryable so the ladder tries
+  the next route inside the 180 s budget, and a ladder exhausted
+  on timeouts reports `info-timeout`.
+- A repeat lower-quality re-download no longer rewrites its
+  thumbnail: the thumbnail probe matched the sidecar against
+  the largest media file's stem (usually the 1080p file), while
+  a variant's thumbnail wears the variant tag
+  (`Title [id] [144p].webp`), so the [144p] sidecar was rewritten
+  on every repeat run. The probe now matches the variant file
+  itself for variant runs; a fresh variant still fetches its
+  thumbnail.
+- The queue row's "X / X" sizes now count video + audio: progress
+  was only sent per 10% bucket, and the audio part joins after
+  the video is done, so the total moved ~10.7 MB to ~11.5 MB
+  inside one bucket and the row never learned the audio exists.
+  A total that moved by more than 2% earns a send too.
+- About no longer says "up to 3 at once": the code truth is
+  default 3, Automatic 2-5 by measured solo speed, manual 1-6
+  in Settings, and About now says so in all seven languages.
+- The row speed is an exponential moving average instead of one
+  raw per-line sample, so a quiet line no longer reads "17 KB/s"
+  next to a ~450 KB/s average for the same file. The Automatic
+  concurrency sampler still reads the raw sample.
+- The duplicate `searchFailed` keys in the de/ar/es/ru/zh blocks
+  are gone (ru keeps the winning second value, so behaviour is
+  unchanged).
+- A video re-download now probes the file on disk once, not
+  twice: one shared ffprobe spawn feeds both the overwrite and
+  the variant checks. The rest of the skipped row's wait is the
+  extraction, merge and verification the engine still runs, so
+  skipping yt-dlp entirely was left alone - it would bypass the
+  verifier's duration and track checks.
+
+### Tests
+
+- 32 new tests (r15-item1 to r15-item5); no behaviour change for
+  quality coexistence, pinned by tests: a 144p request over a
+  1080p file lands in its own [144p] file with the 1080p file
+  byte- and mtime-identical, and a 1080p request with both files
+  present returns the original file with the [144p] file untouched.
+
 ## [6.1.14] - 2026-12-07
 
 Round 14: three items from the owner's live test of 6.1.13 on his own

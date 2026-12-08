@@ -169,7 +169,11 @@ function isTransportError(msg) {
     || /self-signed certificate/i.test(m)
     || /WRONG_VERSION_NUMBER/i.test(m)
     || /SSL routines/i.test(m)
-    || /SSL connect error/i.test(m);
+    || /SSL connect error/i.test(m)
+    // Round 15, item 2: the _exec timeout kill (see _exec) -
+    // yt-dlp never answered inside its per-attempt budget, so
+    // the next route earns its turn instead of the call dying.
+    || /^exec-timeout$/.test(m);
 }
 
 /**
@@ -333,6 +337,10 @@ class YtdlpService extends EventEmitter {
     // same job id - which creates a new object - is unaffected.
     this._ctls = new Map(); // id -> { canceled: boolean }
     this._subJobs = new Map(); // id -> subtitle-pass child process
+    // Round 15, item 1: AbortControllers of the in-flight info /
+    // playlist rotations - cancelInfo aborts them, so the detail
+    // page's cancel ends the engine call, not just the wait.
+    this._infoCtls = new Set();
     this._destClaims = new Map(); // id -> landing path claimed in _activeDests
     // Optional main-process hook (v4.9): fetch a page-scan file
     // through the scan session itself - see _downloadFile.
@@ -446,6 +454,13 @@ class YtdlpService extends EventEmitter {
           try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { /* ignore */ }
         }
         const out = String(stdout || '').trim();
+        // Round 15, item 2: a timeout kill is Node-side - the error
+        // only says "Command failed:" with killed=true, so the ladder
+        // stopped after one route at ~90 s. Name it plainly.
+        if (err && (err.code === 'ABORT_ERR' || /the operation was aborted/i.test(err.message || ''))) {
+          return reject(new Error('info-cancelled'));
+        }
+        if (err && err.killed) return reject(new Error('exec-timeout'));
         // yt-dlp prints a literal `null` on some failures
         if (err || !out || out === 'null' || out.toLowerCase().startsWith('error:')) {
           // A literal `null` answer means the extractor found no
@@ -509,6 +524,9 @@ class YtdlpService extends EventEmitter {
     // reason.
     const deadline = budgetMs ? Date.now() + budgetMs : Infinity;
     const controllers = sequence.map(() => new AbortController());
+    // Round 15, item 1: the rotation's controllers are the cancel
+    // handle for this check - cancelInfo aborts them all.
+    for (const c of controllers) this._infoCtls.add(c);
     let done = false;
     let failures = 0;
     let firstErr = null;
@@ -516,7 +534,10 @@ class YtdlpService extends EventEmitter {
     const abortRest = () => {
       for (const c of controllers) { try { c.abort(); } catch (_) { /* ignore */ } }
     };
-    return await new Promise((resolve, reject) => {
+    // Round 15, item 1: the controllers leave the registry
+    // however the race settles, so a later check is unaffected.
+    try {
+      return await new Promise((resolve, reject) => {
       sequence.forEach((client, i) => {
         attemptFn(client, attemptTimeout, controllers[i].signal).then((value) => {
           if (done) return;
@@ -556,7 +577,10 @@ class YtdlpService extends EventEmitter {
           }
         });
       });
-    });
+      });
+    } finally {
+      for (const c of controllers) this._infoCtls.delete(c);
+    }
   }
 
   /**
@@ -650,6 +674,10 @@ class YtdlpService extends EventEmitter {
         if (r.ok) return r.value;
       }
     }
+    // Round 15, item 2: every route timed out inside a deadline
+    // (exec-timeout as firstErr) - the fetch timed out, so the
+    // caller reports the bright timeout, not the generic error.
+    if (deadline && firstErr && firstErr.message === 'exec-timeout') throw new Error('info-timeout');
     throw firstErr || new Error('request failed');
   }
 
@@ -878,9 +906,9 @@ class YtdlpService extends EventEmitter {
         return shape;
       } catch (e) {
         // Round 14, item 3: a timed-out fetch is the answer, not
-        // a cue to try the pin/X resolvers on the same dead route
-        // (they would burn their own ladders first).
-        if (e && e.message === 'info-timeout') throw e;
+        // a cue to try the pin/X resolvers on the same dead route.
+        // A cancelled fetch is the same: the user already stopped it.
+        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) throw e;
         // Pinterest image pins: yt-dlp only knows video pins, so an
         // image pin dies above with "No video formats found!". Resolve
         // the pin page itself instead - video pins never reach this
@@ -940,12 +968,20 @@ class YtdlpService extends EventEmitter {
     // fetch on a dead route hung across the ladder's routes the
     // same way, and the detail page probes it right after info.
     const deadline = Date.now() + INFO_TIMEOUT_MS;
-    return this._withTunnelFallback(async (routeProxy, remainingMs) => {
-      const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
-      const stdout = await this._exec(args, remainingMs == null ? 120000 : Math.min(120000, remainingMs));
-      const o = JSON.parse(stdout);
-      return this._playlistShape(o);
-    }, proxy, isYouTubeHost(url), url, deadline);
+    // Round 15, item 1: the playlist probe is part of the same
+    // check, so the same cancel reaches it.
+    const ctl = new AbortController();
+    this._infoCtls.add(ctl);
+    try {
+      return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
+        const stdout = await this._exec(args, remainingMs == null ? 120000 : Math.min(120000, remainingMs), ctl.signal);
+        const o = JSON.parse(stdout);
+        return this._playlistShape(o);
+      }, proxy, isYouTubeHost(url), url, deadline);
+    } finally {
+      this._infoCtls.delete(ctl);
+    }
   }
 
   _playlistShape(o) {
@@ -1919,7 +1955,10 @@ class YtdlpService extends EventEmitter {
     // per job, before the first run - every retry reuses it, and
     // a probe that cannot run resolves false, never blocking the
     // download on the check itself.
-    const forceOverwrite = await this._needsForceOverwrite(job, outDir).catch(() => false);
+    // Round 15, item 4: one shared probe feeds both checks
+    // below, not two sequential ffprobe spawns of the same file.
+    const preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
+    const forceOverwrite = await this._needsForceOverwrite(job, outDir, preProbe).catch(() => false);
     // Round 14, item 2: a re-download at a LOWER quality than the
     // file on disk gets its own tagged file instead of a silent
     // skip (see _lowerQualityVariant). Mutually exclusive with
@@ -1927,15 +1966,14 @@ class YtdlpService extends EventEmitter {
     // the other higher - and decided once per job like it, so
     // every retry reuses the same destination.
     const qualityVariant = !forceOverwrite
-      ? await this._lowerQualityVariant(job, outDir).catch(() => 0)
+      ? await this._lowerQualityVariant(job, outDir, preProbe).catch(() => 0)
       : 0;
-    // Round 13, item 2: a run that will skip the media (same
-    // quality already on disk) must not rewrite the thumbnail
-    // either - but a forced overwrite re-downloads the media,
-    // so its thumbnail is refreshed with it. A quality variant
-    // is a fresh file too, so its thumbnail is fetched with it.
-    const skipThumbnail = !forceOverwrite && !qualityVariant
-      && await this._thumbnailAlreadyOnDisk(job, outDir).catch(() => false);
+    // Round 13, item 2: a run that will skip the media must not
+    // rewrite the thumbnail either. A forced overwrite refreshes
+    // it with the media; a fresh variant fetches its own, a repeat
+    // variant skips it too (round 15, item 3).
+    const skipThumbnail = !forceOverwrite
+      && await this._thumbnailAlreadyOnDisk(job, outDir, qualityVariant).catch(() => false);
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     // Never run the same job twice at once: the renderer's pump can be
@@ -2097,6 +2135,7 @@ class YtdlpService extends EventEmitter {
       let curPart = -1;
       let shownPct = 0;
       let lastSentBucket = -1;
+      let lastSentTot = 0;
       let lastDest = '';
       // Completion evidence (v6.1.0): where the run's output
       // actually landed. lastDest is the last part yt-dlp wrote;
@@ -2141,9 +2180,13 @@ class YtdlpService extends EventEmitter {
         for (const p of parts) { const t = p.finalKb || p.totalKb || 0; tot += t; down += Math.min(p.downKb || 0, t); }
         if (!tot) return;
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+        // Round 15, item 4: the bucket alone swallows a whole part -
+        // the audio joins after the video is done, so the total moves
+        // ~10.7 MB to ~11.5 MB inside one bucket. A total moved >2% earns a send too.
         const bucket = Math.floor(shownPct * 10);
-        if (bucket === lastSentBucket) return;
+        if (bucket === lastSentBucket && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
         lastSentBucket = bucket;
+        lastSentTot = tot;
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '' });
       };
       child.stdout.on('data', (chunk) => {
@@ -2600,7 +2643,27 @@ class YtdlpService extends EventEmitter {
    * a missed re-download is the old bug, a wrong overwrite
    * would destroy a good file.
    */
-  async _needsForceOverwrite(job, outDir) {
+  /**
+   * Round 15, item 4: the two re-download checks probed the
+   * same file with two sequential ffprobe spawns. One shared
+   * probe answers both - { existing, probe, want }, or null on doubt.
+   */
+  async _existingMediaProbe(job, outDir) {
+    if (!job || job.kind !== 'video') return null;
+    const want = parseInt(job.requestedHeight, 10)
+      || parseInt(job.maxHeight, 10) || 0;
+    if (want <= 0) return null;
+    const vid = (job.sourceId && String(job.sourceId))
+      || this._youTubeIdFromUrl(job.url);
+    if (!vid) return null;
+    const existing = this._findByVideoId(outDir, vid, job);
+    if (!existing) return null;
+    const probe = await this._probeMedia(existing).catch(() => null);
+    if (!probe) return null;
+    return { existing, probe, want };
+  }
+
+  async _needsForceOverwrite(job, outDir, shared) {
     if (!job || job.kind !== 'video') return false;
     // The height this job asked for: the picker's own field
     // (requestedHeight), else the playlist height cap the job
@@ -2613,14 +2676,9 @@ class YtdlpService extends EventEmitter {
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return false;
-    const vid = (job.sourceId && String(job.sourceId))
-      || this._youTubeIdFromUrl(job.url);
-    if (!vid) return false;
-    const existing = this._findByVideoId(outDir, vid, job);
-    if (!existing) return false;
-    const probe = await this._probeMedia(existing).catch(() => null);
-    if (!probe) return false;
-    const have = Number(probe.height) || 0;
+    const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
+    if (!found) return false;
+    const have = Number(found.probe.height) || 0;
     return have > 0 && have < want;
   }
 
@@ -2643,19 +2701,14 @@ class YtdlpService extends EventEmitter {
    * The height asked for is read exactly like the overwrite
    * check's (requestedHeight, else the playlist maxHeight cap).
    */
-  async _lowerQualityVariant(job, outDir) {
+  async _lowerQualityVariant(job, outDir, shared) {
     if (!job || job.kind !== 'video') return 0;
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return 0;
-    const vid = (job.sourceId && String(job.sourceId))
-      || this._youTubeIdFromUrl(job.url);
-    if (!vid) return 0;
-    const existing = this._findByVideoId(outDir, vid, job);
-    if (!existing) return 0;
-    const probe = await this._probeMedia(existing).catch(() => null);
-    if (!probe) return 0;
-    const have = Number(probe.height) || 0;
+    const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
+    if (!found) return 0;
+    const have = Number(found.probe.height) || 0;
     return have > 0 && have > want ? want : 0;
   }
 
@@ -2671,7 +2724,7 @@ class YtdlpService extends EventEmitter {
    * missed skip is the old behaviour, a wrong skip would
    * leave a fresh download thumb-less.
    */
-  async _thumbnailAlreadyOnDisk(job, outDir) {
+  async _thumbnailAlreadyOnDisk(job, outDir, qualityVariant) {
     if (!job || (job.kind !== 'video' && job.kind !== 'audio')) return false;
     const vid = (job.sourceId && String(job.sourceId))
       || this._youTubeIdFromUrl(job.url);
@@ -2679,7 +2732,21 @@ class YtdlpService extends EventEmitter {
     const existing = this._findByVideoId(outDir, vid, job);
     if (!existing) return false;
     const dir = path.dirname(existing);
-    const stem = path.basename(existing).replace(/\.[^.]+$/, '');
+    // Round 15, item 3: a variant's thumbnail wears the variant
+    // tag too (`Title [id] [144p].webp`), so its stem never matches
+    // the largest file's stem. For a variant run, match the variant file itself.
+    // A variant file not yet on disk is a fresh variant: its
+    // thumbnail is still fetched, as before.
+    let stem = path.basename(existing).replace(/\.[^.]+$/, '');
+    if (qualityVariant) {
+      const q = parseInt(qualityVariant, 10);
+      const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch (_) { return false; }
+      const variant = names.find((n) => mediaRe.test(n) && n.includes(`[${vid}]`) && n.includes(`[${q}p]`));
+      if (!variant) return false;
+      stem = path.basename(variant).replace(/\.[^.]+$/, '');
+    }
     let names = [];
     try { names = fs.readdirSync(dir); } catch (_) { return false; }
     return names.some((n) => {
@@ -3678,6 +3745,16 @@ class YtdlpService extends EventEmitter {
     } else if (typeof c.kill === 'function') {
       c.kill();
     }
+  }
+
+  /**
+   * Round 15, item 1: stop an in-flight info/playlist check.
+   * Aborts every rotation _exec still running, so the detail
+   * page's cancel ends the engine call, not just the wait.
+   */
+  cancelInfo() {
+    for (const c of this._infoCtls) { try { c.abort(); } catch (_) { /* ignore */ } }
+    this._infoCtls.clear();
   }
 
   cancel(id) {

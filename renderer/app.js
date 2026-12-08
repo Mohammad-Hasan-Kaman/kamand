@@ -781,7 +781,12 @@ K.onYtEvent((e) => {
     // on screen even after the engine's total converged. The bar
     // itself (pct) still never goes backwards - see the line above.
     j.downloadedKb = e.total > 0 ? Math.min(e.downloaded || 0, e.total) : (e.downloaded || 0); j.totalKb = e.total || j.totalKb || 0;
-    j.speedKb = e.speed || 0; j.eta = zeroEta(e.eta) ? '' : (e.eta || '');
+    // Round 15, item 4: one progress line's speed is one sample,
+    // so a quiet line reads "17 KB/s" next to a ~450 KB/s average -
+    // the row shows an exponential moving average instead.
+    const rawSpeed = e.speed || 0;
+    j.speedEma = j.speedEma ? Math.round(j.speedEma * 0.7 + rawSpeed * 0.3) : rawSpeed;
+    j.speedKb = j.speedEma; j.eta = zeroEta(e.eta) ? '' : (e.eta || '');
     paintJobProgress(j);
     updateOverall();
     // The Automatic concurrency sampler (v6.1.0): a lone
@@ -830,7 +835,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.routePolicy === 'direct-first' && Q.isRetryableFailure(e.message)) {
       j.routeFlipped = true;
       j.forceTunnel = true;
-      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
+      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -840,7 +845,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.usedProxy && j.routePolicy !== 'tunnel' && /451|Unavailable For Legal|not available in your (country|region)|geo/i.test(String(e.message || ''))) {
       j.routeFlipped = true;
       j.forceDirect = true;
-      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
+      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -856,7 +861,7 @@ K.onYtEvent((e) => {
     const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message));
     if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
       j.retryCount = plan.attempt;
-      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = ''; j.eta = ''; j.speedKb = 0;
+      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       j.retryAt = Date.now() + plan.delayMs;
       paintJob(j); persistQueue(); updateOverall();
       setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, plan.delayMs + 250);
@@ -1041,7 +1046,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0;
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
   j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
   paintJob(j); persistQueue(); pump();
 }
@@ -2812,6 +2817,9 @@ function friendlyError(raw, url) {
   // the route is dead, not the link. Say the wait ended, not
   // that the link is wrong.
   if (/info-timeout/.test(m)) return T.infoTimeout || m;
+  // Round 15, item 1: a cancelled check says it was cancelled,
+  // never the generic fetch failure.
+  if (/info-cancelled/.test(m)) return T.fetchCancelled || m;
   if (/github-rate-limited/.test(m)) return T.githubRateLimited || m;
   if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
@@ -2988,14 +2996,14 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };
     // Round 14, item 3: a timed-out playlist probe is terminal
     // too - the route is dead, so the info probe would only burn
     // a second budget on the same dead route.
-    const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (e) { if (e && /info-timeout/.test(String(e.message || e))) throw e; return null; } };
+    const tryPlaylist = async () => { try { return await K.playlist(url, route, opts); } catch (e) { if (e && /info-timeout|info-cancelled/.test(String(e.message || e))) throw e; return null; } };
     const looksPlaylist = /[?&]list=/.test(url) || /\/playlist(\/|\?|$)/.test(url) || P.isSoundCloudPlaylistUrl(url);
     let info = looksPlaylist
       ? (await tryPlaylist()) || (await tryInfo())
@@ -3028,8 +3036,9 @@ async function startFetch(raw, dest, from) {
       }
       // Round 14, item 3: a fetch that timed out says so - the
       // bare "fetch failed" would blame the link for a dead route.
+      // Round 15, item 1: a cancelled fetch says so too.
       status.hidden = false; status.className = 'status-line err';
-      status.textContent = /info-timeout/.test(String(lastInfoErr && lastInfoErr.message || ''))
+      status.textContent = /info-timeout|info-cancelled/.test(String(lastInfoErr && lastInfoErr.message || ''))
         ? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;
       return;
     }
@@ -3480,10 +3489,19 @@ qs('#detail-back').addEventListener('click', () => {
   setFetchRunningUi(false);
   go(detailFrom);
 });
+/* Round 15, item 1: cancelling the check stays on the detail
+ * page and says so. The old handler only left the page, so the
+ * status line kept its frozen "fetching info" text while the engine call ran on. */
 qs('#detail-cancel').addEventListener('click', () => {
   fetchSeq++;
   setFetchRunningUi(false);
-  go(detailFrom);
+  qs('#detail-preview').innerHTML = '';
+  const status = qs('#detail-status');
+  status.hidden = false; status.className = 'status-line';
+  status.textContent = T.fetchCancelled || '';
+  const elapsed = qs('#detail-elapsed');
+  if (elapsed) elapsed.textContent = '';
+  K.infoCancel().catch(() => { /* nothing to cancel */ });
 });
 qs('#search-btn').addEventListener('click', runSearch);
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });

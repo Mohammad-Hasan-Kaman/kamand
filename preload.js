@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('kaman', {
   siteIcons: () => ipcRenderer.invoke('icons:manifest'),
   download: (job, proxy) => ipcRenderer.invoke('yt:download', job, proxy),
   cancel: (id) => ipcRenderer.invoke('yt:cancel', id),
+  // Round 15, item 1: stop the in-flight info/playlist check.
+  infoCancel: () => ipcRenderer.invoke('yt:info-cancel'),
   onYtEvent: (cb) => ipcRenderer.on('yt:event', (_e, e) => cb(e)),
 
   // versions / library
