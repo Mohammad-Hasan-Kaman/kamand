@@ -63,8 +63,10 @@ test('item 6: a search scrolls the search area into view', () => {
   has(app, "qs('#pf-search-section')", 'focusSearch targets the search section');
   has(app, "s.scrollIntoView({ block: 'start' })", 'scrolls the section to the top of the pane');
   // Once when the search starts (skeletons) and once when the
-  // results - or the error - land.
-  assert.equal(app.split('focusSearch();').length - 1, 2, 'focusSearch runs at search start and at search end');
+  // results - or the error - land. Round 16, item 4 adds a
+  // third: the tunnel-settle retry paints and returns early,
+  // so it focuses before returning.
+  assert.equal(app.split('focusSearch();').length - 1, 3, 'focusSearch runs at search start, at search end, and on a retry success');
 });
 
 test('item 3: the completion branch still flips a finished job to done', () => {

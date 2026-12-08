@@ -133,7 +133,11 @@ test('r14 item 3: the renderer shows the timeout instead of probing on or blamin
     'a timed-out info probe is terminal, the playlist probe does not run after it');
   assert.ok(app.includes("if (e && /info-timeout|info-cancelled/.test(String(e.message || e))) throw e; return null;"),
     'a timed-out playlist probe is terminal too');
-  assert.ok(app.includes("/info-timeout|info-cancelled/.test(String(lastInfoErr && lastInfoErr.message || ''))"),
+  // Round 16, item 1a generalized the branch: it shows the kept
+  // error through friendlyError for every error (friendlyError
+  // maps info-timeout to the timeout text), and the bare
+  // fetch-failed stays only when no error was kept.
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
     'an empty result after a timeout shows the timeout text, not bare fetch-failed');
 });
 

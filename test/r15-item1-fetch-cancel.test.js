@@ -145,7 +145,12 @@ test('r15 item 1: a cancelled probe is terminal and maps to the cancelled text',
     'a cancelled playlist probe is terminal too');
   assert.ok(app.includes("if (/info-cancelled/.test(m)) return T.fetchCancelled || m;"),
     'friendlyError maps the cancel to its own message');
-  assert.ok(app.includes("/info-timeout|info-cancelled/.test(String(lastInfoErr && lastInfoErr.message || ''))"),
+  // Round 16, item 1a: the regex-gated branch is gone - the
+  // empty-info branch now shows the kept error through
+  // friendlyError for every error, and friendlyError maps the
+  // cancel to the cancelled text, so a cancelled fetch still
+  // reads cancelled, never fetch-failed.
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
     'an empty result after a cancel shows the cancelled text, not fetch-failed');
 });
 
