@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('kaman', {
   search: (q, proxy, opts) => ipcRenderer.invoke('yt:search', q, proxy, opts),
   info: (url, proxy, opts) => ipcRenderer.invoke('yt:info', url, proxy, opts),
   playlist: (url, proxy, opts) => ipcRenderer.invoke('yt:playlist', url, proxy, opts),
-  getStreamUrl: (url, proxy, opts, formatId) => ipcRenderer.invoke('yt:getUrl', url, proxy, opts, formatId),
+  getStreamUrl: (url, proxy, opts, formatId, height) => ipcRenderer.invoke('yt:getUrl', url, proxy, opts, formatId, height),
   extractors: () => ipcRenderer.invoke('yt:extractors'),
   scanPage: (url, proxy) => ipcRenderer.invoke('page:scan', url, proxy),
   scanCancel: () => ipcRenderer.invoke('page:scan-cancel'),
@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('kaman', {
   versions: () => ipcRenderer.invoke('app:versions'),
   libraryList: () => ipcRenderer.invoke('library:list'),
   libraryDelete: (p) => ipcRenderer.invoke('library:delete', p),
+  libraryScanParts: (keepIds) => ipcRenderer.invoke('library:scanParts', keepIds),
+  libraryCleanParts: (keepIds) => ipcRenderer.invoke('library:cleanParts', keepIds),
   showInFolder: (p) => ipcRenderer.invoke('shell:show', p),
   thumbInDir: (dir) => ipcRenderer.invoke('paths:thumbInDir', dir),
   // Instagram in-app login (v4.2): the main process owns the login

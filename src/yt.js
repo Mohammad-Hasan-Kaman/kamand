@@ -912,12 +912,33 @@ class YtdlpService extends EventEmitter {
    * equivalent), for "copy direct link". Signed URLs expire; the UI
    * says so. Returns the first URL line.
    */
-  async directUrl(url, proxy, opts, formatId) {
-    const sel = !formatId || formatId === 'best' ? 'best'
-      : formatId === 'audio' ? 'bestaudio/best' : String(formatId);
+  // Round 22, N13: "copy direct link" always handed back a
+  // 360p (itag 18) URL - with no selection AND with 720p
+  // picked. Three causes, all here. (1) 'best' is yt-dlp's
+  // best SINGLE file with video and audio, which on YouTube
+  // is at most the 720p progressive and often only 360p
+  // itag 18 - never the best quality in the list. It now
+  // resolves bestvideo+bestaudio and returns the video line.
+  // (2) An explicit itag resolved alone (-f 136) returns the
+  // video-only stream, and an HLS itag (232, the 720p row's
+  // pick by bitrate) returns a playlist manifest, not a
+  // playable file - so the itag now resolves the way the
+  // download does (itag+bestaudio) and a manifest answer, or
+  // an itag this extraction does not know (the detail page's
+  // client and this call's client can disagree), falls back
+  // to the best https video at the chosen height. (3) The
+  // height the button showed is passed in by the renderer -
+  // without it there is no fallback to aim at.
+  async directUrl(url, proxy, opts, formatId, height) {
+    const h = Number(height) || 0;
+    const primary = !formatId || formatId === 'best' ? 'bestvideo+bestaudio/best'
+      : formatId === 'audio' ? 'bestaudio/best'
+      : `${formatId}+bestaudio[ext=m4a]/${formatId}+bestaudio/best`;
+    const byHeight = h > 0 ? `bestvideo[height<=${h}][protocol=https]+bestaudio/best` : null;
+    const isManifest = (u) => /manifest\.googlevideo\.com|\.m3u8(\?|$)/i.test(String(u || ''));
     // Built by hand, not via _commonArgs: that helper's
     // --skip-download flag must not sit next to -g.
-    const run = async (routeProxy) => {
+    const resolve = async (routeProxy, sel) => {
       const args = [
         '--no-warnings', '--no-playlist',
         '--socket-timeout', '15', '--retries', '2',
@@ -929,8 +950,35 @@ class YtdlpService extends EventEmitter {
         url,
       ];
       const stdout = await this._exec(args, 90000);
-      const line = stdout.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//.test(s));
-      if (!line) throw new Error('no direct URL in yt-dlp output');
+      return stdout.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//.test(s)) || '';
+    };
+    const run = async (routeProxy) => {
+      // The primary resolve's failure splits two ways. A
+      // route-level failure (bot wall, transport break) belongs
+      // to the ladder: rethrow it at once, so the next route
+      // gets its turn instead of burning a second -g call on
+      // the same dead route. Any other failure is selector-level
+      // (this extraction does not know the itag, or serves no
+      // usable formats for it): fall through to the height
+      // fallback on this same route, and only rethrow the
+      // original error if that fails too, so the ladder still
+      // gets its turn. isRetryable is the splitter on purpose -
+      // isNoFormats stays out of it (see its note above).
+      let line = '';
+      let primaryErr = null;
+      try {
+        line = await resolve(routeProxy, primary);
+      } catch (e) {
+        if (isRetryable(e && e.message, isYouTubeHost(url))) throw e;
+        primaryErr = e;
+      }
+      if ((!line || isManifest(line)) && byHeight) {
+        try {
+          const fb = await resolve(routeProxy, byHeight);
+          if (fb && !isManifest(fb)) line = fb;
+        } catch (_) { /* keep the primary answer (or its absence) */ }
+      }
+      if (!line || isManifest(line)) throw primaryErr || new Error('no direct URL in yt-dlp output');
       return line;
     };
     return this._withTunnelFallback(run, proxy, isYouTubeHost(url), url);
@@ -1093,16 +1141,68 @@ class YtdlpService extends EventEmitter {
       const deadline = Date.now() + INFO_TIMEOUT_MS;
       // One rotation ladder per route: the direct route first, then
       // (v6.1.3) the tunnel route when the direct one is bot-walled.
-      const runRotation = (routeProxy, remainingMs) => this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
-        const extra = ['--dump-single-json', url];
-        if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-        const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000, signal);
-        const o = JSON.parse(stdout);
-        if (o._type === 'playlist' && o.entries) {
-          return this._playlistShape(o);
+      const runRotation = async (routeProxy, remainingMs) => {
+        const budget = remainingMs == null ? 150000 : Math.min(150000, remainingMs);
+        const started = Date.now();
+        // Round 22, N18: the winner's client is captured here,
+        // in the wrapper - _runWithRotation keeps its raw-value
+        // contract (its tests assert the value, not a wrapper).
+        // The first success wins the capture too, so a late
+        // second success cannot overwrite the real winner.
+        let winnerClient = null;
+        const value = await this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
+          const extra = ['--dump-single-json', url];
+          if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
+          const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000, signal);
+          const o = JSON.parse(stdout);
+          const r = o._type === 'playlist' && o.entries
+            ? { shape: this._playlistShape(o), raw: null }
+            : { shape: this._videoShape(o, url), raw: o };
+          if (winnerClient === null) winnerClient = client;
+          return r;
+        }, budget);
+        const { shape, raw } = value || {};
+        // Round 22, N18: the rotation is a race and the first
+        // success wins - when a capping client (tv/ios serve at
+        // most 1080p) wins it, the quality list caps there even
+        // though the same video offers 2160p, and the next fetch
+        // (won by the default client) shows the full list. A
+        // capped win earns one retry with the default client on
+        // the same route, inside the remaining budget, and the
+        // two format lists merge (union by format id, preferring
+        // the entry that knows its size, else the default
+        // client's) before the shape is rebuilt. A video that
+        // genuinely tops out at 1080p pays one extra extraction
+        // and keeps its list; a failed retry keeps the capped
+        // shape, never an error.
+        if (shape && shape.type === 'video' && raw && (winnerClient === 'tv' || winnerClient === 'ios')) {
+          const top = (shape.qualities || []).reduce((m, q) => Math.max(m, q.height || 0), 0);
+          const left = budget - (Date.now() - started);
+          if (top > 0 && top <= 1080 && left > 5000) {
+            try {
+              const stdout = await this._exec(this._commonArgs(routeProxy, ['--dump-single-json', url], opts), Math.min(90000, left));
+              const o2 = JSON.parse(stdout);
+              if (o2 && Array.isArray(o2.formats)) {
+                const merged = new Map();
+                for (const f of (raw.formats || [])) if (f && f.format_id) merged.set(String(f.format_id), f);
+                for (const f of o2.formats) {
+                  if (!f || !f.format_id) continue;
+                  const id = String(f.format_id);
+                  const cur = merged.get(id);
+                  if (!cur) { merged.set(id, f); continue; }
+                  const curSized = !!(cur.filesize || cur.filesize_approx);
+                  const newSized = !!(f.filesize || f.filesize_approx);
+                  if (newSized && !curSized) merged.set(id, f);
+                  else if (newSized === curSized) merged.set(id, f);
+                }
+                raw.formats = [...merged.values()];
+                return this._videoShape(raw, url);
+              }
+            } catch (_) { /* keep the capped shape */ }
+          }
         }
-        return this._videoShape(o, url);
-      }, remainingMs == null ? 150000 : Math.min(150000, remainingMs));
+        return shape;
+      };
       try {
         const shape = await this._withTunnelFallback(runRotation, proxy, isYouTubeHost(url), url, deadline);
         // A video pin's page carries its cover image too (v6.1.5,
@@ -1594,9 +1694,9 @@ class YtdlpService extends EventEmitter {
    * next to) the video. Pure parsing lives in src/pinterest.js;
    * this is only the fetch + shape.
    */
-  async _pinterestPin(url, proxy, signal) {
+  async _pinterestPin(url, proxy, signal, maxTimeMs) {
     if (!pinterest.isPinterestPinUrl(url)) return null;
-    const page = await this._fetchPinPage(url, proxy, signal);
+    const page = await this._fetchPinPage(url, proxy, signal, maxTimeMs);
     if (!page) return null;
     const pin = pinterest.parsePinterestPin(page.html, page.finalUrl || url);
     if (!pin) return null;
@@ -1614,8 +1714,8 @@ class YtdlpService extends EventEmitter {
     // the original extractor error as before.
     let pin = null;
     try {
-      pin = await this._withTunnelFallback(async (routeProxy) => {
-        const p = await this._pinterestPin(url, routeProxy, signal);
+      pin = await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const p = await this._pinterestPin(url, routeProxy, signal, remainingMs);
         if (!p) throw new Error('Connection timed out');
         return p;
       }, proxy, false, url, Date.now() + 45000);
@@ -1849,9 +1949,17 @@ class YtdlpService extends EventEmitter {
    * redirects, so pin.it short links resolve to the pin page) or
    * null on any fetch failure.
    */
-  _fetchPinPage(url, proxy, signal) {
+  _fetchPinPage(url, proxy, signal, maxTimeMs) {
     const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
-    const args = ['-sS', '-L', '--max-time', '20',
+    // Round 22, pin 244: the fetch honours the caller's remaining
+    // budget instead of a fixed 20 s - the page ladder's 45 s
+    // deadline used to be checked only BETWEEN attempts, so four
+    // routes x 20 s ran ~80 s against it (the pin-244 fetch took
+    // 162.3 s on a slow egress). A caller without a budget keeps
+    // the old 20 s. The floor is 5 s: a shorter budget would fail
+    // every attempt before the page can answer at all.
+    const maxTime = Math.max(5, Math.min(20, Math.floor((Number(maxTimeMs) || 20000) / 1000)));
+    const args = ['-sS', '-L', '--max-time', String(maxTime),
       '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
     if (proxy) args.push('-x', String(proxy));
     args.push('-w', '\n%{url_effective}', String(url));
@@ -1860,7 +1968,7 @@ class YtdlpService extends EventEmitter {
       // _fetchJsonCurl above - abort rejects info-cancelled,
       // never resolve-null.
       if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
-      const child = execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024, signal },
+      const child = execFile(exe, args, { windowsHide: true, timeout: (maxTime + 5) * 1000, maxBuffer: 16 * 1024 * 1024, signal },
         (err, stdout) => {
           if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
           if (err || !stdout) { resolve(null); return; }
@@ -1951,6 +2059,46 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * Round 22, N7: the title/id pin for an output template
+   * (--replace-in-metadata), shared by the media run and the
+   * subtitle pass so both land in the same folder. The cap
+   * reserves the WORST-CASE variant tail on every run - a
+   * 4-digit height plus ' [p]' is 8 chars - instead of the
+   * tag the current run happens to wear: the old cap shrank
+   * with the variant, so the same video's qualities landed in
+   * differently-truncated folders ("Short Fil" vs "Short
+   * Film"), orphaning old .part files and hiding old complete
+   * files from the skip. A plain run's title is a few chars
+   * shorter than strictly needed; every quality shares one
+   * folder name. Returns [] when nothing is safe to pin.
+   * A bare stream URL pins too (r7c, #2/#27; r10, #1): yt-dlp
+   * names a stream extraction "playlist", so without the pin
+   * the outtmpl's title folder would be "playlist [playlist]".
+   */
+  _pinTitleArgs(job, outDir, qualityVariant, dlUrl) {
+    const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
+    if (!(dlUrl || isStreamUrl || isYouTubeHost(job.url))) return [];
+    let vid = (job.sourceId && String(job.sourceId)) || '';
+    if (!vid) {
+      vid = aparat.aparatHash(job.url)
+        || reddit.redditVideoId(job.url)
+        || this._youTubeIdFromUrl(job.url)
+        || '';
+    }
+    if (!vid && (dlUrl || isStreamUrl)) vid = isStreamUrl ? 'stream' : 'aparat';
+    const hasTitle = typeof job.title === 'string' && job.title.trim().length > 0;
+    const pinTitle = hasTitle ? String(job.title) : ((dlUrl || isStreamUrl) ? 'video' : '');
+    if (!vid || !pinTitle) return [];
+    const cleanTitle = pinTitle.replace(/\s+/g, ' ').trim();
+    const tailLen = 3 + String(vid).length + 8;
+    const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
+    const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
+    const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
+    return ['--replace-in-metadata', 'title', '^.*$', safeTitle,
+      '--replace-in-metadata', 'id', '^.*$', String(vid)];
+  }
+
+  /**
    * Build the yt-dlp argument list for a download job.
    * useAria: run the transfer through the bundled aria2c (multi-
    * connection) - only ever true on the direct route, because aria2c
@@ -1958,15 +2106,9 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant, omitChunkSize) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
-    // A bare stream URL (r7c, #2/#27; r10, #1): yt-dlp names the
-    // extraction "playlist", so the title/id pinning below must run
-    // for it - without the pin the outtmpl's title folder would be
-    // "playlist [playlist]". With the pin it is the job's own
-    // folder, exactly as for page URLs.
-    const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
     const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     const args = [
@@ -1974,10 +2116,10 @@ class YtdlpService extends EventEmitter {
       '--newline',
       '--no-playlist',
       '--continue',
-      // Round 12, item 2: the caller probed the file already at
-      // the destination and found it lower than the quality this
-      // job asked for - without this flag yt-dlp prints "has
-      // already been downloaded" and moves 0 bytes.
+      // Round 22, N11: the flag is kept for the positional
+      // parameter, but downloadYt never passes true anymore - a
+      // re-download at a different quality lands as its own
+      // tagged file instead of overwriting the one on disk.
       ...(forceOverwrite ? ['--force-overwrites'] : []),
       '--socket-timeout', '20',
       // Cut resilience (v6.0.0): more in-engine chances before
@@ -1995,7 +2137,12 @@ class YtdlpService extends EventEmitter {
       // the 1 MB default request size leaves fast links idle
       // between requests; 10 MB keeps them fed. Fragmented
       // (HLS/DASH) downloads use --concurrent-fragments below.
-      '--http-chunk-size', '10M',
+      // Round 22, N8: omitted when the job has a .part to resume
+      // - a chunked resume demands the server's Content-Range
+      // end match the chunk end exactly, while an unchunked one
+      // only needs the right start, so a resumed run takes the
+      // shape likelier to pick up where it left off.
+      ...(omitChunkSize ? [] : ['--http-chunk-size', '10M']),
       '--merge-output-format', 'mp4',
       // Filename trim (v6.1.3): yt-dlp cuts the whole path-minus-
       // extension to this many characters, folder included - at
@@ -2051,63 +2198,18 @@ class YtdlpService extends EventEmitter {
       args.push('--extractor-args', `youtube:player_client=${client}`);
     }
 
-    if (dlUrl || isStreamUrl || isYouTubeHost(job.url)) {
-      // The generic extractor names a direct file from its CDN URL
-      // (hash + signed-token junk). Pin title/id to the resolved
-      // page's own values so the per-video folder and file carry the
-      // real title. '^.*$' (not '.*', which matches twice in re.sub).
-      // Round 20, item 21: the title rides the output template
-      // twice (folder + file), and --trim-filenames 200 cuts the
-      // whole path-minus-extension to 200 chars from the END - a
-      // long title eats the file's [id] tail (an Aparat 144p file
-      // landed as "Title [.mp4": the path-minus-extension measured
-      // exactly 200). Cap the title so folder + file + outDir fit
-      // under the trim with the [id] intact (same rule as
-      // contentFolderName: cut the title, never the identifier),
-      // and collapse whitespace runs first - Aparat titles carry
-      // double spaces, and the round-19 folder fix only covers
-      // app-built names, not yt-dlp's template.
-      // Round 21, item 4 (candidate 4): the SAME hazard applies
-      // to a plain YouTube page URL - its title also rides the
-      // template twice and nothing pinned it, so a long title
-      // eats the [id] there too. A YouTube job pins its own
-      // title (the info fetch's title, which is what the
-      // template would have used anyway) and its video id
-      // (sourceId first, else the id in the watch/shorts/live/
-      // embed/youtu.be URL). Two guards: without a title there
-      // is nothing safe to pin (a 'video' fallback would rename
-      // the folder), and without an id the pin must not fall
-      // back to the direct-file 'aparat'/'stream' stand-ins -
-      // the job then keeps the old unpinned behaviour instead
-      // of a wrong id.
-      let vid = (job.sourceId && String(job.sourceId)) || '';
-      if (!vid) {
-        vid = aparat.aparatHash(job.url)
-          || reddit.redditVideoId(job.url)
-          || this._youTubeIdFromUrl(job.url)
-          || '';
-      }
-      if (!vid && (dlUrl || isStreamUrl)) vid = isStreamUrl ? 'stream' : 'aparat';
-      // A direct/stream job without a title keeps the old
-      // 'video' fallback (its natural title is CDN junk, so
-      // the pin is still the sane name); a plain YouTube job
-      // without one pins nothing - its natural title IS the
-      // video title, and a 'video' fallback would rename the
-      // folder for no gain.
-      const hasTitle = typeof job.title === 'string' && job.title.trim().length > 0;
-      const pinTitle = hasTitle ? String(job.title) : ((dlUrl || isStreamUrl) ? 'video' : '');
-      if (vid && pinTitle) {
-        const cleanTitle = pinTitle.replace(/\s+/g, ' ').trim();
-        const tailLen = 3 + String(vid).length + (qualityVariant ? String(qualityVariant).length + 4 : 0);
-        const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
-        const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
-        const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
-        // The resolved page's own id (Pinterest pin id; Aparat hash
-        // below). Without it a Pinterest image landed as "[aparat]".
-        args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
-          '--replace-in-metadata', 'id', '^.*$', String(vid));
-      }
-    }
+    // The title/id pin (round 20 item 21, round 21 item 4,
+    // round 22 N7): see _pinTitleArgs - the title rides the
+    // output template twice (folder + file), and --trim-filenames
+    // 200 cuts the whole path-minus-extension to 200 chars from
+    // the END, so an unpinned long title eats the file's [id]
+    // tail. The pin caps the title so folder + file + outDir
+    // fit under the trim with the [id] intact (same rule as
+    // contentFolderName: cut the title, never the identifier),
+    // and collapses whitespace runs first - Aparat titles carry
+    // double spaces, and the round-19 folder fix only covers
+    // app-built names, not yt-dlp's template.
+    args.push(...this._pinTitleArgs(job, outDir, qualityVariant, dlUrl));
 
     if (dlUrl) {
       // Resolved direct file (Aparat): the URL IS the file; no format
@@ -2338,61 +2440,107 @@ class YtdlpService extends EventEmitter {
     }
     const dlUrl = this._directUrlFor(job);
 
-    // Round 12, item 2 (see _needsForceOverwrite): decided once
-    // per job, before the first run - every retry reuses it, and
-    // a probe that cannot run resolves false, never blocking the
-    // download on the check itself.
+    // Round 22, N11: ONE quality decision replaces the round-12
+    // force-overwrite and the round-14 downgrade variant (and the
+    // round-18 preserve move between them). When a file already
+    // on disk probes at a DIFFERENT height than the job asked
+    // for - higher OR lower - the run downloads the asked
+    // quality as its own tagged file (`Title [id] [Np].mp4`) in
+    // the same folder, and the file on disk is never touched:
+    // the round-21 human test watched a 2160p download overwrite
+    // the 1080p base in place because the upgrade path only knew
+    // how to overwrite, and the preserve move that was supposed
+    // to save it bailed whenever a variant of that quality
+    // already existed. Same quality still skips (see the
+    // shortcut below), and a probe that cannot run still
+    // resolves 0, which keeps the old skip. Decided once per
+    // job, before the first run - every retry reuses it.
     // Round 15, item 4: one shared probe feeds both checks
     // below, not two sequential ffprobe spawns of the same file.
-    let preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
-    let forceOverwrite = await this._needsForceOverwrite(job, outDir, preProbe).catch(() => false);
-    // Round 18, item 1: an upgrade that would rewrite the base
-    // file first moves the old base aside to its own variant
-    // name (see _preserveBaseBeforeUpgrade). When the move
-    // succeeds the destination is empty, so the run needs no
-    // --force-overwrites anymore - and the skip shortcut below
-    // must not verify a file that just moved, so the shared
-    // probe is dropped with the flag. A failed or skipped move
-    // keeps the old behaviour: the flag stays and the run
-    // overwrites in place.
-    // Round 19, item 13: the preserved-aside path, so a run that
-    // ends without fetching anything can put the base file back
-    // instead of leaving it renamed as a [Np] variant. The
-    // restore also drops the empty .part the run opened at the
-    // base name - a 0-byte .part holds nothing to resume from.
-    // Only terminal paths call it (skipped, failed start,
-    // exhausted ladder): a run that landed media keeps the
-    // preserved file where it is.
-    let preserved = null;
-    const restorePreserved = () => {
-      if (!preserved) return;
-      const base = preserved.replace(/\s\[\d+p\](\.[^.]+)$/, '$1');
-      try {
-        if (base !== preserved && !fs.existsSync(base)) fs.renameSync(preserved, base);
-        const part = `${base}.part`;
-        if (fs.existsSync(part) && fs.statSync(part).size === 0) fs.rmSync(part, { force: true });
-      } catch (_) { /* the renamed file stays where it is */ }
-      preserved = null;
-    };
-    if (forceOverwrite) {
-      preserved = await this._preserveBaseBeforeUpgrade(job, outDir, preProbe).catch(() => null);
-      if (preserved) { forceOverwrite = false; preProbe = null; }
-    }
-    // Round 14, item 2: a re-download at a LOWER quality than the
-    // file on disk gets its own tagged file instead of a silent
-    // skip (see _lowerQualityVariant). Mutually exclusive with
-    // the overwrite above by construction - one probes lower,
-    // the other higher - and decided once per job like it, so
-    // every retry reuses the same destination.
-    const qualityVariant = !forceOverwrite
-      ? await this._lowerQualityVariant(job, outDir, preProbe).catch(() => 0)
-      : 0;
+    const preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
+    const qualityVariant = await this._qualityVariantForDownload(job, outDir, preProbe).catch(() => 0);
+    // Round 22, N11: the force-overwrite flag is gone - no run
+    // ever overwrites the file on disk anymore. _downloadArgs
+    // keeps its forceOverwrite parameter (positional call sites
+    // in tests), but downloadYt always passes false.
+    const forceOverwrite = false;
     // Round 13, item 2: a run that will skip the media must not
-    // rewrite the thumbnail either. A forced overwrite refreshes
-    // it with the media; a fresh variant fetches its own, a repeat
-    // variant skips it too (round 15, item 3).
-    const skipThumbnail = !forceOverwrite
-      && await this._thumbnailAlreadyOnDisk(job, outDir, qualityVariant).catch(() => false);
+    // rewrite the thumbnail either. A fresh variant fetches its
+    // own thumbnail, a repeat variant skips it too (round 15,
+    // item 3).
+    const skipThumbnail = await this._thumbnailAlreadyOnDisk(job, outDir, qualityVariant, preProbe).catch(() => false);
+
+    // Round 22, N8: the resume-state snapshot. yt-dlp wipes a
+    // .part file it cannot resume ("[download] Unable to resume"
+    // - a tunnel egress that refuses byte ranges) and restarts
+    // the download from byte 0; the round-21 human test watched
+    // a 418 MB .part shrink to 10 MB on a retry. Before each
+    // run, the job's existing .part/.ytdl files are copied aside
+    // to .resume-bak siblings (same folder, names ending .part/
+    // .ytdl, so every existing filter and library-hiding rule
+    // already skips them). A run that reports resume-lost hands
+    // the snapshot back before the next run and before any
+    // terminal failure, so the next attempt resumes from the
+    // old size instead of the wiped one; a run that lands the
+    // file deletes the snapshots. Best-effort throughout: a
+    // snapshot failure never blocks the download, and a file is
+    // only restored when the current one is SMALLER than the
+    // snapshot (progress made since is kept).
+    const resumeVid = () => (job.sourceId && String(job.sourceId))
+      || aparat.aparatHash(job.url)
+      || reddit.redditVideoId(job.url)
+      || this._youTubeIdFromUrl(job.url)
+      || '';
+    const resumeStateFiles = () => {
+      const vid = resumeVid();
+      if (!vid) return [];
+      const needle = `[${vid}]`;
+      let entries = [];
+      try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return []; }
+      const files = [];
+      for (const e of entries) {
+        if (!e.isDirectory() || !e.name.includes(needle)) continue;
+        const dir = path.join(outDir, e.name);
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch (_) { continue; }
+        for (const name of names) {
+          if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+          if (!/\.part$/i.test(name) && !/\.ytdl$/i.test(name)) continue;
+          files.push(path.join(dir, name));
+        }
+      }
+      return files;
+    };
+    const resumeBackupFor = (file) => file.replace(/(\.part|\.ytdl)$/i, '.resume-bak$1');
+    const resumeSnapshot = new Map(); // file -> { backup, size }
+    const snapshotResumeState = async () => {
+      for (const file of resumeStateFiles()) {
+        try {
+          const st = fs.statSync(file);
+          if (!st.isFile() || st.size === 0) continue;
+          const prev = resumeSnapshot.get(file);
+          if (prev && prev.size === st.size && fs.existsSync(prev.backup)) continue;
+          const backup = resumeBackupFor(file);
+          await fs.promises.copyFile(file, backup);
+          resumeSnapshot.set(file, { backup, size: st.size });
+        } catch (_) { /* best-effort: never block the download */ }
+      }
+    };
+    const restoreResumeSnapshot = () => {
+      for (const [file, s] of resumeSnapshot) {
+        try {
+          let cur = -1;
+          try { cur = fs.statSync(file).size; } catch (_) { cur = -1; }
+          if (cur < s.size && fs.existsSync(s.backup)) fs.copyFileSync(s.backup, file);
+        } catch (_) { /* best-effort */ }
+      }
+    };
+    const clearResumeSnapshot = () => {
+      for (const s of resumeSnapshot.values()) {
+        try { fs.rmSync(s.backup, { force: true }); } catch (_) { /* ignore */ }
+      }
+      resumeSnapshot.clear();
+    };
 
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     // Never run the same job twice at once: the renderer's pump can be
@@ -2461,6 +2609,13 @@ class YtdlpService extends EventEmitter {
     // sawWall - the final line alone may be its mask ("The
     // downloaded file is empty").
     let sawRangeConflict = false;
+    // Round 22, N8: yt-dlp refused the byte range and restarted
+    // the .part from 0 ("[download] Unable to resume"). Spans
+    // every run of this job, like sawWall - the next run restores
+    // the resume snapshot first (see run()), and a terminal
+    // failure restores it too, so the .part the next attempt
+    // resumes from is the pre-wipe one.
+    let sawResumeLost = false;
 
     // One subtitle-only pass: same output template, same route and
     // account options as the main run, media skipped.
@@ -2475,6 +2630,11 @@ class YtdlpService extends EventEmitter {
         '--no-warnings', '--skip-download', '--no-playlist',
         '--socket-timeout', '20', '--trim-filenames', '200', // same trim as the main run - the subtitle name must match the video name
         ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+        // Round 22, N7: the same title/id pin as the media run,
+        // so the subtitles land in the media's own folder even
+        // for a long title - the pass used to be unpinned, and
+        // its folder could differ from the media folder.
+        ...this._pinTitleArgs(job, outDir, 0, dlUrl),
         '-o', path.join(outDir, '%(title)s [%(id)s]', '%(title)s [%(id)s].%(ext)s'),
         ...(routeProxy ? ['--proxy', routeProxy] : []),
         ...(job.cookiesFile ? ['--cookies', String(job.cookiesFile)] : []),
@@ -2522,7 +2682,7 @@ class YtdlpService extends EventEmitter {
     // verifier deletes a corrupt already-file, so the run below
     // re-downloads it). The subtitle step runs only when its
     // .srt is missing.
-    if (job.kind === 'video' && preProbe && !forceOverwrite && qualityVariant === 0
+    if (job.kind === 'video' && preProbe && qualityVariant === 0
       && (thumbMode !== 'separate' || skipThumbnail)) {
       const existing = preProbe.existing;
       const verdict = await this._verifyYtOutput({
@@ -2582,12 +2742,22 @@ class YtdlpService extends EventEmitter {
     let ariaRetried = false;
     // The HLS fragment recovery (v6.1.4, PIN1): at most once per job.
     let hlsRecovered = false;
-    const run = (useAria, client) => {
+    const run = async (useAria, client) => {
       // Round 19, item 14: this run owns the job from here - the
       // _jobs entry below is the guard from now on.
       this._startingJobs.delete(id);
       activeClient = client || null;
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant);
+      // Round 22, N8: a previous run may have wiped the .part
+      // (resume-lost) - hand the snapshot back before this run
+      // spawns, then re-snapshot the (restored) state. The
+      // snapshot is awaited: a spawn that races the copy could
+      // wipe the file before it is backed up. The chunk-size
+      // flag follows the same check: a run with a .part to resume
+      // drops --http-chunk-size, whose exact chunk-end demand a
+      // range-refusing server can never meet.
+      if (sawResumeLost) restoreResumeSnapshot();
+      await snapshotResumeState();
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFiles().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -2677,6 +2847,16 @@ class YtdlpService extends EventEmitter {
       let shownSince = 0;
       let frozenSent = false;
       let lastDest = '';
+      // Round 22, Pinterest 498: has any Destination line been
+      // seen in this run? A progress line before the first one
+      // is a sidecar (the thumbnail), never media - see the
+      // guard in the progress branch below.
+      let sawDestination = false;
+      // Round 22: the stdout tail - a line split across two
+      // chunks must be re-joined before matching, or a split
+      // Destination line is lost and the progress guard above
+      // would swallow the run's real progress with it.
+      let stdoutTail = '';
       // Completion evidence (v6.1.0): where the run's output
       // actually landed. lastDest is the last part yt-dlp wrote;
       // a merge produces a DIFFERENT final file (its line names
@@ -2776,6 +2956,20 @@ class YtdlpService extends EventEmitter {
             rescaled = true;
           }
         }
+        // Round 22, N17: the download restarted from 0 mid-run
+        // (the server refused the byte range and yt-dlp wiped the
+        // .part) - the downloaded bytes fell back while the pinned
+        // pct stayed at its old peak, so the row read 32% next to
+        // 11.7 MB of a 157.7 MB file. A real drop in the
+        // downloaded bytes resets the pin to the honest pct,
+        // flagged rescaled so the renderer lets the bar fall with
+        // it. The 10% threshold keeps ordinary jitter (a part
+        // total revising down) from ever moving the bar.
+        if (!rescaled && lastShown && down < lastShown.down * 0.9) {
+          pctPeakBeforeJoin = 0;
+          shownPct = Math.min(99, honestPct);
+          rescaled = true;
+        }
         if (!rescaled) shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
         if (pctPeakBeforeJoin > 0) {
           if (shownPct >= pctPeakBeforeJoin) pctPeakBeforeJoin = 0;
@@ -2822,12 +3016,24 @@ class YtdlpService extends EventEmitter {
       };
       child.stdout.on('data', (chunk) => {
         lastProgress = Date.now(); // extraction-phase activity (F4)
-        for (const line of decodeConsoleText(chunk).split('\n')) {
+        const lines = (stdoutTail + decodeConsoleText(chunk)).split('\n');
+        stdoutTail = lines.pop() || '';
+        for (const line of lines) {
           // An HLS range conflict can surface on either stream (see
           // sawRangeConflict): remember it wherever it appears.
           if (/Conflicting range/i.test(line)) sawRangeConflict = true;
+          // Round 22, N8: yt-dlp refused the byte range and
+          // restarted the .part from 0 - remember it for the
+          // snapshot restore (see sawResumeLost), and say so in
+          // the log once per job: the row's byte count restarting
+          // is otherwise silent.
+          if (/\[download\] Unable to resume/i.test(line) && !sawResumeLost) {
+            sawResumeLost = true;
+            send({ type: 'log', message: 'resume lost: the server refused the byte range, the partial file restarted from 0' });
+          }
           const dest = /\[download\] Destination: (.+)$/.exec(line);
           if (dest) {
+            sawDestination = true;
             curPart = parts.length;
             parts.push({ totalKb: 0, downKb: 0 });
             lastDest = dest[1].trim();
@@ -2880,6 +3086,18 @@ class YtdlpService extends EventEmitter {
           const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s ETA (\d+):(\d+)/.exec(line)
             || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s/.exec(line);
           if (m) {
+            // Round 22, Pinterest 498: a progress line with no
+            // Destination before it is a sidecar, not media.
+            // The vendored yt-dlp prints the thumbnail's progress
+            // without a Destination line, and the old code counted
+            // its 21 KB as the whole download - the stabilizer's
+            // ceiling then pinned the total at the thumbnail's
+            // size and the row sat at 99% for the whole download.
+            // Media always announces its Destination first, so a
+            // progress line before any Destination is ignored,
+            // never a part. (The stdout tail above makes a split
+            // Destination line impossible to lose.)
+            if (!sawDestination) continue;
             const units = { KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
             const p = ensurePart();
             const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
@@ -2931,17 +3149,47 @@ class YtdlpService extends EventEmitter {
           settled = true;
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
           this._ctls.delete(id);
-          restorePreserved();
+          restoreResumeSnapshot();
           send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
         }
       });
 
       child.on('close', async (code) => {
         this._jobs.delete(id);
-        if (ctl.canceled) { settled = true; return; } // F1/F2: no ladder, no error, no done
+        if (ctl.canceled) {
+          settled = true;
+          // Round 22, N8: a cancelled run that wiped the .part
+          // hands the snapshot back, so a later resume starts
+          // from the pre-wipe size instead of the wiped one.
+          restoreResumeSnapshot();
+          return;
+        } // F1/F2: no ladder, no error, no done
         if (settled) return;
         settled = true;
         if (code !== 0) {
+          // Round 22, Pinterest 498: the HLS fragment recovery
+          // attempt for a run that died non-zero. The native HLS
+          // run can exit 1 ("The downloaded file is empty") with
+          // the complete fragments still on disk, and the recovery
+          // used to run only on the exit-0 path - so the job
+          // bounced back to the queue instead of landing the file
+          // it already had. Returns true when the file was
+          // rebuilt and the done event sent; a failed recovery
+          // returns false and the caller fails the job as before,
+          // so this can only turn a failure into a success, never
+          // the reverse. At most once per job.
+          const tryHlsRecovery = async () => {
+            if (hlsRecovered || (job.kind !== 'video' && job.kind !== 'audio')) return false;
+            if (!sawRangeConflict && !/downloaded file is empty/i.test(lastError || '')) return false;
+            hlsRecovered = true;
+            const rec = await this._recoverHlsFragments({ job, outDir, lastDest }).catch(() => null);
+            if (!rec || !rec.ok) return false;
+            this._ctls.delete(id);
+            clearResumeSnapshot();
+            send({ type: 'log', message: `recovered the complete file from ${rec.fragments} HLS fragments (${rec.duration}s, ${rec.size} bytes)` });
+            send({ type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: false, size: rec.size || 0 });
+            return true;
+          };
           // The failure is retryable when extraction was walled,
           // the media CDN refused the format URL, the player page
           // needs reloading, YouTube withheld every format, or the
@@ -3007,9 +3255,10 @@ class YtdlpService extends EventEmitter {
           // move use the native downloader only - aria2c has no
           // SOCKS support, and the system proxy may be SOCKS.
           if (wall) {
-            const failJob = () => {
+            const failJob = async () => {
+              if (await tryHlsRecovery()) return;
               this._ctls.delete(id);
-              restorePreserved();
+              restoreResumeSnapshot();
               send({ type: 'error', message: lastError || `exited with code ${code}` });
             };
             const tryFreshOrFail = () => {
@@ -3081,8 +3330,9 @@ class YtdlpService extends EventEmitter {
             tryTunnelOrSystem();
             return;
           }
+          if (await tryHlsRecovery()) return;
           this._ctls.delete(id);
-          restorePreserved();
+          restoreResumeSnapshot();
           send({ type: 'error', message: lastError || `exited with code ${code}` });
           return;
         }
@@ -3149,11 +3399,41 @@ class YtdlpService extends EventEmitter {
         // estimate ends below it (Golden Berry best: row
         // 201.9/210.1 MB, file 215.9 MB; the Pinterest video row
         // ended on its 21 KB thumbnail-part total).
-        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: mediaAlready && !mediaDownloaded, size: recoveredSize || verdict.size || 0 };
-        // Round 19, item 13: a run that moved 0 bytes of media
-        // must leave the disk as it found it - the preserved base
-        // goes back to its own name (see restorePreserved).
-        if (doneEv.skipped) restorePreserved();
+        const skippedRun = mediaAlready && !mediaDownloaded;
+        let doneSize = recoveredSize || verdict.size || 0;
+        // Round 22, N10: a run that skipped on a file yt-dlp found
+        // reports the ASKED file's size, not the found one's - the
+        // verifier judged the file at the plain destination, which
+        // can be a different quality in another folder (the
+        // round-21 BBB 240p re-add reported the 2160p file's
+        // 1.40 GB). The pre-run probe names the file matching the
+        // asked quality; its current size is the honest number.
+        if (skippedRun && preProbe && preProbe.existing) {
+          try {
+            const st = fs.statSync(preProbe.existing);
+            if (st.isFile() && st.size > 0) doneSize = st.size;
+          } catch (_) { /* keep the verifier's size */ }
+        }
+        // Round 22, N11 (round-19 item 13, kept): a run that moved
+        // 0 bytes of media must leave the disk as it found it -
+        // the empty .part yt-dlp opened at the destination holds
+        // nothing to resume from, so it goes. (The old
+        // restorePreserved did this alongside putting the
+        // preserved base back; the base no longer moves, but the
+        // empty .part still must not linger.)
+        if (skippedRun) {
+          for (const p of [alreadyPath, lastDest]) {
+            if (!p) continue;
+            const part = `${p}.part`;
+            try {
+              if (fs.existsSync(part) && fs.statSync(part).size === 0) fs.rmSync(part, { force: true });
+            } catch (_) { /* ignore */ }
+          }
+        }
+        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: skippedRun, size: doneSize };
+        // Round 22, N8: the job landed - its resume snapshots are
+        // stale, delete them instead of leaving orphaned copies.
+        clearResumeSnapshot();
         if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
         // The media is complete; subtitles follow as their own step. A
         // rate-limited (429) pass is retried once after a pause; any other
@@ -3329,24 +3609,13 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
-   * Round 12, item 2: a re-download at a HIGHER quality silently
-   * kept the old file. The output template names the file by
-   * title + [id] with no quality in it, so yt-dlp sees the old
-   * file at the destination, prints "has already been
-   * downloaded" and moves 0 bytes - and the verifier trusts the
-   * found file, because it IS a complete file, just the wrong
-   * quality. A quality tag in the filename was considered and
-   * rejected: it would rename EVERY download (audio and image
-   * jobs have no height to tag, direct-file jobs none either),
-   * break the round-10 one-folder-per-content naming contract
-   * the owner approved, and split one video into several files
-   * across qualities. The smaller fix is forced overwrite, only
-   * when the file already on disk probes LOWER than the quality
-   * this job asked for: same-quality (or higher) re-downloads
-   * still skip with 0 bytes, and a missing or unprobable file
-   * keeps the old behaviour. Resolves false on every doubt -
-   * a missed re-download is the old bug, a wrong overwrite
-   * would destroy a good file.
+   * Round 22, N11: a re-download at a DIFFERENT quality than the
+   * file on disk lands as its own tagged file instead of
+   * overwriting anything (see _qualityVariantForDownload).
+   * Same-quality re-downloads still skip with 0 bytes, and a
+   * missing or unprobable file keeps the old behaviour. Resolves
+   * null on every doubt - a missed re-download is the old bug,
+   * a wrong decision would destroy a good file.
    */
   /**
    * Round 15, item 4: the two re-download checks probed the
@@ -3380,6 +3649,39 @@ class YtdlpService extends EventEmitter {
     let entries = [];
     try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return ''; }
     const needle = `[${vid}]`;
+    // Round 22, N10: the exact-tag match wins GLOBALLY, not just
+    // inside whichever folder readdir happens to return first.
+    // One video can own two folders (the N7 pin shift), and the
+    // first folder's base file used to answer for a re-add at a
+    // quality that already existed as a tagged file in the other
+    // folder - so the skip read the wrong file. When the asked
+    // quality exists anywhere as a tagged file, that file
+    // answers. Video files win over audio-only ones, as below.
+    if (want > 0) {
+      let bestExact = null;
+      for (const e of entries) {
+        if (!e.isDirectory() || !e.name.includes(needle)) continue;
+        const dir = path.join(outDir, e.name);
+        let files = [];
+        try { files = fs.readdirSync(dir); } catch (_) { continue; }
+        for (const name of files) {
+          if (/\.part$/i.test(name) || !mediaRe.test(name)) continue;
+          const stem = path.basename(name).replace(/\.[^.]+$/, '');
+          if (!stem.endsWith(`[${want}p]`)) continue;
+          const p = path.join(dir, name);
+          if (exclude && p === exclude) continue;
+          let s = -1;
+          try { const st = fs.statSync(p); s = st.isFile() ? st.size : -1; } catch (_) { s = -1; }
+          if (s < 0) continue;
+          const video = videoRe.test(name);
+          if (!bestExact || (video && !bestExact.video)
+            || (video === bestExact.video && s > bestExact.size)) {
+            bestExact = { path: p, size: s, video };
+          }
+        }
+      }
+      if (bestExact) return bestExact.path;
+    }
     for (const e of entries) {
       if (!e.isDirectory() || !e.name.includes(needle)) continue;
       const dir = path.join(outDir, e.name);
@@ -3483,47 +3785,34 @@ class YtdlpService extends EventEmitter {
     return { existing, probe, want };
   }
 
-  async _needsForceOverwrite(job, outDir, shared) {
-    if (!job || job.kind !== 'video') return false;
-    // The height this job asked for: the picker's own field
-    // (requestedHeight), else the playlist height cap the job
-    // already carries as maxHeight. maxHeight must NOT be set
-    // from the picker for the check alone: it also steers the
-    // format selector and gates the relaxed-format retry
-    // (_usesDefaultFormat), so a display fact would change
-    // what gets downloaded. requestedHeight feeds this check
-    // and, since round 19 item 5, caps the 'best' format
-    // selector too - deliberately, so a 'best' download
-    // matches the label the picker showed.
-    const want = parseInt(job.requestedHeight, 10)
-      || parseInt(job.maxHeight, 10) || 0;
-    if (want <= 0) return false;
-    const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
-    if (!found) return false;
-    const have = Number(found.probe.height) || 0;
-    return have > 0 && have < want;
-  }
-
   /**
-   * Round 14, item 2: a re-download at a LOWER quality than the
-   * file already on disk. Round 12 settled the upward case
-   * (force-overwrite when the disk file probes lower) and left
-   * this one skipping with 0 bytes, which is the law - the good
-   * 1080p file must never be destroyed for a 144p request - but
-   * not the answer: the user asked for a smaller file and got
-   * nothing. The least-correct behaviour is a distinct file in
-   * the same folder, tagged with the asked quality only for this
-   * case: `Title [id] [144p].mp4`. The tag stays out of every
-   * other download, so the round-12 rejection of a quality tag
-   * in the filename still stands for the normal path - one
-   * video, one file - and only a deliberate downgrade splits
-   * it, with the tag saying why. Same-quality still skips and a
-   * higher quality still overwrites (see _needsForceOverwrite);
-   * resolves 0 on every doubt, which keeps the old skip.
-   * The height asked for is read exactly like the overwrite
-   * check's (requestedHeight, else the playlist maxHeight cap).
+   * Round 22, N11: the ONE quality decision for a re-download,
+   * replacing the round-12 force-overwrite check, the round-14
+   * downgrade variant, and the round-18 preserve move. When a
+   * file already on disk probes at a DIFFERENT height than the
+   * job asked for - higher OR lower - the run downloads the
+   * asked quality as its own tagged file (`Title [id] [Np].mp4`)
+   * in the same folder, and the file on disk is never touched.
+   * The old split was the bug: the upgrade path only knew how
+   * to overwrite in place, and the preserve move that was
+   * supposed to save the base bailed whenever a variant of that
+   * quality already existed - so the round-21 human test watched
+   * a 2160p download destroy the 1080p base. Same quality
+   * returns 0 (the skip applies), as do no height asked, no file
+   * on disk, no probe, and a file with no video stream - every
+   * doubt resolves 0, which keeps the old skip.
+   * The height asked for is the picker's own field
+   * (requestedHeight), else the playlist height cap the job
+   * already carries as maxHeight. maxHeight must NOT be set
+   * from the picker for the check alone: it also steers the
+   * format selector and gates the relaxed-format retry
+   * (_usesDefaultFormat), so a display fact would change
+   * what gets downloaded. requestedHeight feeds this check
+   * and, since round 19 item 5, caps the 'best' format
+   * selector too - deliberately, so a 'best' download
+   * matches the label the picker showed.
    */
-  async _lowerQualityVariant(job, outDir, shared) {
+  async _qualityVariantForDownload(job, outDir, shared) {
     if (!job || job.kind !== 'video') return 0;
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
@@ -3531,52 +3820,7 @@ class YtdlpService extends EventEmitter {
     const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
     if (!found) return 0;
     const have = Number(found.probe.height) || 0;
-    return have > 0 && have > want ? want : 0;
-  }
-
-  /**
-   * Round 18, item 1: preserve the old base file before an
-   * upgrade overwrites it. The owner's coexistence decision
-   * (2026-12-08) says a lower-quality file is never deleted
-   * when a higher quality is asked for - but round 12's
-   * force-overwrite only protected variant files: the BASE
-   * file itself was rewritten in place, so the only 144p copy
-   * of Rick Astley died when 1080p was asked for (round 17,
-   * human test). Before the run, the old base moves aside to
-   * its own variant name - `Title [id] [144p].mp4`, the same
-   * tag the downgrade path uses - and the fresh download takes
-   * the plain base name. Returns the variant path on success,
-   * null on every doubt or skip, in which case the caller
-   * keeps the old force-overwrite behaviour:
-   *   - no probe, no height, or no real upgrade (have >= want)
-   *     means there is nothing to preserve;
-   *   - a file that already wears a [Np] tag IS a variant, so
-   *     the base name is free and the run destroys nothing;
-   *   - a variant of that quality already on disk means the
-   *     quality is already kept, so the old base is not moved
-   *     over it;
-   *   - a rename failure keeps the old behaviour rather than
-   *     blocking the download on the preservation itself.
-   * Only the media file moves: the sidecar thumbnail stays at
-   * the base stem and the run refreshes it for the new file,
-   * exactly as a force-overwrite did before.
-   */
-  async _preserveBaseBeforeUpgrade(job, outDir, shared) {
-    if (!job || job.kind !== 'video') return null;
-    const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
-    if (!found) return null;
-    const have = Number(found.probe.height) || 0;
-    const want = Number(found.want) || 0;
-    if (have <= 0 || have >= want) return null;
-    const existing = found.existing;
-    const dir = path.dirname(existing);
-    const ext = path.extname(existing);
-    const stem = path.basename(existing, ext);
-    if (/\[\d+p\]\s*$/.test(stem)) return null;
-    const target = path.join(dir, `${stem} [${have}p]${ext}`);
-    if (fs.existsSync(target)) return null;
-    try { fs.renameSync(existing, target); } catch (_) { return null; }
-    return target;
+    return have > 0 && have !== want ? want : 0;
   }
 
   /**
@@ -3591,8 +3835,32 @@ class YtdlpService extends EventEmitter {
    * missed skip is the old behaviour, a wrong skip would
    * leave a fresh download thumb-less.
    */
-  async _thumbnailAlreadyOnDisk(job, outDir, qualityVariant) {
+  async _thumbnailAlreadyOnDisk(job, outDir, qualityVariant, shared) {
     if (!job || (job.kind !== 'video' && job.kind !== 'audio')) return false;
+    // Round 22, N10: when the caller already probed the file that
+    // matches the asked quality, the thumbnail check reads THAT
+    // file's own folder and stem. The old lookup answered for the
+    // first folder's file (_findByVideoId), so a tagged variant's
+    // thumbnail never counted, the skip shortcut never fired, and
+    // a yt-dlp run reported the wrong file's size. For a variant
+    // run only the variant's own thumbnail counts - the base's
+    // thumbnail next to it must not skip the fresh variant's.
+    if (shared && shared.existing) {
+      const dir = path.dirname(shared.existing);
+      const stem = path.basename(shared.existing).replace(/\.[^.]+$/, '');
+      const plain = stem.replace(/\s\[\d+p\]$/, '');
+      const wantStem = qualityVariant
+        ? `${plain} [${parseInt(qualityVariant, 10)}p]`
+        : stem;
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch (_) { return false; }
+      return names.some((n) => {
+        if (n === path.basename(shared.existing)) return false;
+        if (!/\.(jpe?g|png|webp)$/i.test(n)) return false;
+        const s = path.basename(n).replace(/\.[^.]+$/, '');
+        return s === wantStem || (!qualityVariant && s === plain);
+      });
+    }
     const vid = (job.sourceId && String(job.sourceId))
       || this._youTubeIdFromUrl(job.url);
     if (!vid) return false;
@@ -4592,21 +4860,51 @@ class YtdlpService extends EventEmitter {
     });
   }
 
+  // Round 22, N12: the conversion used to fail silently and
+  // leave a 0-byte .gif behind - ffmpeg creates its output file
+  // before it reads the input, so an input it cannot open (or a
+  // filter it rejects) dies instantly with the corpse already on
+  // disk, and the only feedback was a 4.2 s toast the user found
+  // long gone. A failed run now deletes its output, and the
+  // reason (ffmpeg's own last line) rides back so the toast can
+  // say why; a "successful" run whose output is still empty is
+  // a failure too. One conversion per path at a time: a second
+  // click while ffmpeg writes the same .gif would corrupt it.
   toGif(filePath) {
-    return new Promise((resolve) => {
+    if (!this._gifRuns) this._gifRuns = new Map();
+    const key = String(filePath);
+    const pending = this._gifRuns.get(key);
+    if (pending) return pending;
+    const p = new Promise((resolve) => {
       const dir = this.ffmpegDir();
       if (!dir) { resolve({ ok: false, error: 'ffmpeg missing' }); return; }
       const out = String(filePath).replace(/\.[^.\\]+$/, '') + '.gif';
+      const exe = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
       const args = [
         '-y', '-i', String(filePath), '-t', '15',
         '-vf', 'fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
         out,
       ];
-      execFile(path.join(dir, 'ffmpeg.exe'), args, { windowsHide: true, timeout: 300000 },
-        (err) => resolve(err
-          ? { ok: false, error: String((err && err.message) || err).slice(0, 200) }
-          : { ok: true, path: out }));
+      let errTail = '';
+      const child = execFile(exe, args, { windowsHide: true, timeout: 300000 }, (err) => {
+        const dropOutput = () => { try { fs.rmSync(out, { force: true }); } catch (_) { /* gone */ } };
+        if (err) {
+          dropOutput();
+          const reason = (errTail.split('\n').map((s) => s.trim()).filter(Boolean).pop() || '')
+            .replace(/^ffmpeg version.*$/i, '').trim();
+          resolve({ ok: false, error: (reason || String((err && err.message) || err)).slice(0, 200) });
+          return;
+        }
+        let size = 0;
+        try { size = fs.statSync(out).size; } catch (_) { size = 0; }
+        if (!size) { dropOutput(); resolve({ ok: false, error: 'empty output' }); return; }
+        resolve({ ok: true, path: out });
+      });
+      if (child && child.stderr) child.stderr.on('data', (c) => { errTail = (errTail + String(c)).slice(-2000); });
     });
+    p.finally(() => { if (this._gifRuns.get(key) === p) this._gifRuns.delete(key); });
+    this._gifRuns.set(key, p);
+    return p;
   }
 
 

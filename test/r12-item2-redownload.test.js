@@ -8,12 +8,21 @@
  * trusted the found file, because it IS complete, just the wrong
  * quality.
  *
- * The fix is forced overwrite, only when the file already on disk
- * probes LOWER than the quality this job asked for. A quality tag
- * in the filename was considered and rejected: it would rename
+ * The fix was forced overwrite, only when the file already on disk
+ * probed LOWER than the quality this job asked for. A quality tag
+ * in the filename was considered and rejected then: it would rename
  * EVERY download (audio and image jobs have no height to tag),
  * break the round-10 one-folder-per-content naming contract, and
  * split one video into several files across qualities.
+ *
+ * Round 22, N11 superseded that fix: the upgrade path only knew
+ * how to overwrite, and the round-18 preserve move bailed whenever
+ * a variant of that quality already existed - so the round-21 human
+ * test watched a 2160p download destroy the 1080p base in place.
+ * A re-download at a DIFFERENT quality (higher OR lower) now lands
+ * as its own tagged file instead of overwriting anything, and the
+ * tests below assert the unified _qualityVariantForDownload
+ * decision instead of the removed _needsForceOverwrite check.
  *
  * The requested height rides the job as `requestedHeight` - a
  * field of its own, because `maxHeight` also steers the format
@@ -57,15 +66,17 @@ function svcWithProbe(heightOrNull) {
 
 const WATCH = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
 
-test('r12 item 2: existing 144p file + request for best (240p) forces an overwrite', async () => {
+test('r12 item 2: existing 144p file + request for best (240p) downloads a tagged variant, never an overwrite', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r12-redl-'));
   try {
     seedDownloaded(outDir, 'jNQXAC9IVRw', 144);
     const svc = svcWithProbe(144);
     // The E-test case: first download was 144p, the re-download
-    // picked "best" = 240p for this video.
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), true);
+    // picked "best" = 240p for this video. Round 22, N11: the
+    // upgrade lands as its own [240p] file; the 144p file is
+    // never overwritten.
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), 240);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
@@ -74,18 +85,18 @@ test('r12 item 2: same quality re-download still skips (no wasted bytes)', async
   try {
     seedDownloaded(outDir, 'jNQXAC9IVRw', 144);
     const svc = svcWithProbe(144);
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), false);
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 0);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
-test('r12 item 2: asking for a LOWER quality keeps the better file on disk', async () => {
+test('r12 item 2: asking for a LOWER quality downloads a tagged variant and keeps the better file on disk', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r12-redl-'));
   try {
     seedDownloaded(outDir, 'jNQXAC9IVRw', 1080);
     const svc = svcWithProbe(1080);
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 720 }, outDir), false);
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 720 }, outDir), 720);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
@@ -94,10 +105,10 @@ test('r12 item 2: playlist height cap (maxHeight) feeds the check when requested
   try {
     seedDownloaded(outDir, 'jNQXAC9IVRw', 720);
     const svc = svcWithProbe(720);
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, maxHeight: 1080 }, outDir), true);
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, maxHeight: 720 }, outDir), false);
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, maxHeight: 1080 }, outDir), 1080);
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, maxHeight: 720 }, outDir), 0);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
@@ -106,19 +117,19 @@ test('r12 item 2: no height asked, no file on disk, or no probe - the old behavi
   try {
     seedDownloaded(outDir, 'jNQXAC9IVRw', 144);
     const svc = svcWithProbe(144);
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH }, outDir), false, 'no height asked');
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'audio', url: WATCH, requestedHeight: 240 }, outDir), false, 'audio has no height');
-    assert.equal(await svc._needsForceOverwrite(
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH }, outDir), 0, 'no height asked');
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'audio', url: WATCH, requestedHeight: 240 }, outDir), 0, 'audio has no height');
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 240 },
-      path.join(outDir, 'empty')), false, 'no file on disk');
+      path.join(outDir, 'empty')), 0, 'no file on disk');
     const noProbe = svcWithProbe(null);
-    assert.equal(await noProbe._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), false, 'probe unavailable');
+    assert.equal(await noProbe._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), 0, 'probe unavailable');
     const noVideoStream = svcWithProbe(0);
-    assert.equal(await noVideoStream._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), false, 'file has no video stream');
+    assert.equal(await noVideoStream._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 240 }, outDir), 0, 'file has no video stream');
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
@@ -137,13 +148,13 @@ test('r12 item 2: sourceId identifies the on-disk file when the URL carries no i
   try {
     seedDownloaded(outDir, '498140408800084351', 720);
     const svc = svcWithProbe(720);
-    assert.equal(await svc._needsForceOverwrite(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: 'https://www.pinterest.com/pin/498140408800084351/', sourceId: '498140408800084351', requestedHeight: 1080 },
-      outDir), true);
+      outDir), 1080);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 
-test('r12 item 2: --force-overwrites is passed only when the check says so', () => {
+test('r12 item 2: --force-overwrites is passed only when the caller asks for it (round 22: downloadYt never does)', () => {
   const svc = makeSvc();
   const job = {
     url: WATCH, title: 'Me at the zoo', kind: 'video',

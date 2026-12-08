@@ -59,15 +59,15 @@ test('r15 item 5: with both files present, the checks still point at the right o
   try {
     seedBoth(outDir);
     const svc = svcWithProbe(1080);
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 144,
       'a 144p ask over the 1080p file is still a variant, even with a [144p] file already there');
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 1080 }, outDir), false,
-      'a 1080p ask over the 1080p file never force-overwrites');
-    assert.equal(await svc._needsForceOverwrite(
-      { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), false,
-      'a 144p ask never force-overwrites either');
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 1080 }, outDir), 0,
+      'a 1080p ask over the 1080p file is the same quality, so it skips');
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 144,
+      'a 144p ask is a variant, never an overwrite');
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 

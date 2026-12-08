@@ -281,6 +281,111 @@ function matchFolderById(names, wantedName) {
   return hits.length === 1 ? hits[0] : null;
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate };
+/**
+ * Round 22, N21: stale .part cleanup. A .part file is a
+ * download's resume state - never delete one a live row can
+ * still resume from. The video id rides in the file name
+ * ("Title [vid].f298.mp4.part", "Title [vid] [720p].mp4.part",
+ * "Title [vid].mp4.part-Frag12.part"), so the file's bracketed
+ * tokens name its video; a file with no bracketed token cannot
+ * be attributed and is always kept. A .part is an orphan when
+ * none of its tokens belongs to a resumable row.
+ */
+function partBracketIds(name) {
+  const ids = [];
+  const re = /\[([^\[\]]+)\]/g;
+  let m;
+  while ((m = re.exec(String(name || '')))) ids.push(m[1]);
+  return ids;
+}
+
+/** True when the name is a .part whose video no live row owns. */
+function isOrphanPart(name, keepIds) {
+  const n = String(name || '');
+  if (!/\.part$/i.test(n)) return false;
+  const ids = partBracketIds(n);
+  if (!ids.length) return false;
+  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds || []);
+  return !ids.some((id) => keep.has(id));
+}
+
+/**
+ * Candidate video ids for one job URL, for the cleanup's keep
+ * set. Generous on purpose: an id that matches nothing only
+ * keeps a file (the safe direction), while a missing id could
+ * delete a live row's resume state. YouTube (watch v=, short
+ * links, shorts/live/embed/v), Pinterest pins, and the last
+ * path segment as a catch-all for other extractors.
+ */
+function videoIdsFromUrl(url) {
+  const out = [];
+  let u = null;
+  try { u = new URL(String(url || '')); } catch (_) { return out; }
+  const host = u.hostname.replace(/^www\./, '').toLowerCase();
+  const segs = u.pathname.split('/').filter(Boolean);
+  const push = (s) => { const v = String(s || '').trim(); if (v && !out.includes(v)) out.push(v); };
+  if (host === 'youtu.be' && segs[0]) push(segs[0]);
+  const v = u.searchParams.get('v');
+  if (v) push(v);
+  if (host.includes('youtube.com') || host.includes('youtube-nocookie.com')) {
+    if ((segs[0] === 'shorts' || segs[0] === 'live' || segs[0] === 'embed' || segs[0] === 'v') && segs[1]) push(segs[1]);
+  }
+  if (host.includes('pinterest.')) {
+    const i = segs.indexOf('pin');
+    if (i >= 0 && segs[i + 1]) push(segs[i + 1]);
+  }
+  if (segs.length) push(segs[segs.length - 1]);
+  return out;
+}
+
+/**
+ * Walk a downloads tree (depth 3, like the library listing) and
+ * return the orphaned .part files: [{ path, name, size }].
+ * Main-process only - the renderer never calls it (it has no
+ * fs); the lazy require keeps the plain-script load intact.
+ */
+function findOrphanParts(dir, keepIds) {
+  if (typeof require === 'undefined') return [];
+  const fs = require('fs');
+  const path = require('path');
+  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds || []);
+  const out = [];
+  const walk = (d, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      if (out.length >= 5000) return;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) { if (depth < 3) walk(full, depth + 1); continue; }
+      if (!isOrphanPart(e.name, keep)) continue;
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile()) out.push({ path: full, name: e.name, size: st.size });
+      } catch (_) { /* gone */ }
+    }
+  };
+  if (dir) walk(dir, 0);
+  return out;
+}
+
+/**
+ * Delete the orphaned .part files under dir. Only ever deletes
+ * inside dir (the caller passes the downloads root) and only
+ * files findOrphanParts named - never a complete file, never a
+ * .part a resumable row owns. Returns { deleted, bytes }.
+ */
+function deleteOrphanParts(dir, keepIds) {
+  if (typeof require === 'undefined') return { deleted: [], bytes: 0 };
+  const fs = require('fs');
+  const found = findOrphanParts(dir, keepIds);
+  const deleted = [];
+  let bytes = 0;
+  for (const f of found) {
+    try { fs.rmSync(f.path, { force: true }); deleted.push(f); bytes += f.size; } catch (_) { /* keep going */ }
+  }
+  return { deleted, bytes };
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

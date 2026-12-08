@@ -209,8 +209,8 @@ test('r16 item 2: a missing subtitle runs only the subtitle pass', async () => {
 
 test('r16 item 2: the shortcut lives in download() with the thumbnail and quality guards', () => {
   const ytSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.ok(ytSrc.includes("job.kind === 'video' && preProbe && !forceOverwrite && qualityVariant === 0"),
-    'the shortcut guards on video + probe + no-overwrite + no-variant');
+  assert.ok(ytSrc.includes("job.kind === 'video' && preProbe && qualityVariant === 0"),
+    'the shortcut guards on video + probe + no-variant (round 22: no force-overwrite exists anymore)');
   assert.ok(ytSrc.includes("(thumbMode !== 'separate' || skipThumbnail)"),
     'the thumbnail rule bars the shortcut when a separate sidecar is missing');
   assert.ok(ytSrc.includes('alreadyPath: existing, sawAlready: true'),

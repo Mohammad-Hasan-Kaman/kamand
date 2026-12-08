@@ -16,8 +16,15 @@ const appSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'),
 const ytSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
 
 test('item 2: the engine puts the verified size on every done event', () => {
-  assert.ok(ytSrc.includes("skipped: mediaAlready && !mediaDownloaded, size: recoveredSize || verdict.size || 0"),
+  // Round 22, N10: the base is still recovered first, then the
+  // verifier's size - but a run that skipped on a file yt-dlp
+  // found reports the ASKED file's size (preProbe.existing),
+  // not the found one's, so the done size is computed in a
+  // doneSize variable the N10 override can reach, not inline.
+  assert.ok(ytSrc.includes("let doneSize = recoveredSize || verdict.size || 0;"),
     'the main done event must carry the verified file size (recovered size first)');
+  assert.ok(ytSrc.includes("if (skippedRun && preProbe && preProbe.existing)"),
+    'a skipped run must report the asked file size, not yt-dlp\'s found file');
   assert.ok(ytSrc.includes("skipped: true, size: verdict.size || 0"),
     'the video skip shortcut must carry the existing file size');
   assert.ok(ytSrc.includes("skipped: true, size: imgSize"),

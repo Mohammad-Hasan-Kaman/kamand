@@ -28,9 +28,14 @@ function makeSvc(childArgs) {
 
 // A child that prints the SAME progress line every 500 ms, then
 // sits: the 99% tail of a download that stopped moving.
-const FROZEN_LINE = "setInterval(()=>console.log('[download]  99.0% of  10.00MiB at    2.50MiB/s ETA 03:49'), 500); setTimeout(()=>{}, 30000);";
+// Round 22: the Destination line comes first, as real yt-dlp
+// always prints it before a part's progress - the engine's
+// sidecar guard (round 22, Pinterest 498) ignores progress
+// lines that arrive before any Destination, so a fake without
+// one exercises the guard instead of the freeze detector.
+const FROZEN_LINE = "console.log('[download] Destination: T [dQw4w9WgXcQ].f136.mp4'); setInterval(()=>console.log('[download]  99.0% of  10.00MiB at    2.50MiB/s ETA 03:49'), 500); setTimeout(()=>{}, 30000);";
 // A child whose values move line to line: a healthy download.
-const MOVING_LINE = "let p=0; setInterval(()=>{ p+=2; console.log('[download]  '+p.toFixed(1)+'% of  10.00MiB at    2.50MiB/s ETA 00:0'+(9-Math.min(9,Math.floor(p/10)))); if(p>=100) process.exit(0); }, 500); setTimeout(()=>process.exit(0), 30000);";
+const MOVING_LINE = "console.log('[download] Destination: T [dQw4w9WgXcQ].f136.mp4'); let p=0; setInterval(()=>{ p+=2; console.log('[download]  '+p.toFixed(1)+'% of  10.00MiB at    2.50MiB/s ETA 00:0'+(9-Math.min(9,Math.floor(p/10)))); if(p>=100) process.exit(0); }, 500); setTimeout(()=>process.exit(0), 30000);";
 
 test('item 6: identical progress lines for 5 s earn one frozen event', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r20-item6-'));

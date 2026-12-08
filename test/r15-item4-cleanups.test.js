@@ -203,16 +203,14 @@ test('r15 item 4e: the two re-download checks share one probe', async () => {
     const shared = await svc._existingMediaProbe(job, outDir);
     assert.ok(shared && shared.probe.height === 1080, 'the shared probe answers');
     assert.equal(calls, 1, 'one ffprobe spawn for the probe');
-    assert.equal(await svc._needsForceOverwrite(job, outDir, shared), false,
-      '1080p on disk is not lower than the 144p ask');
-    assert.equal(await svc._lowerQualityVariant(job, outDir, shared), 144,
+    assert.equal(await svc._qualityVariantForDownload(job, outDir, shared), 144,
       'the 144p ask is a variant over the 1080p file');
-    assert.equal(calls, 1, 'neither check probed again');
-    // Called directly, each check still probes on its own - the
+    assert.equal(calls, 1, 'the check probed nothing again');
+    // Called directly, the check still probes on its own - the
     // old callers (and their tests) are unaffected.
-    await svc._needsForceOverwrite(job, outDir);
-    await svc._lowerQualityVariant(job, outDir);
-    assert.equal(calls, 3, 'direct calls probe per check, as before');
+    await svc._qualityVariantForDownload(job, outDir);
+    await svc._qualityVariantForDownload(job, outDir);
+    assert.equal(calls, 3, 'direct calls probe per call, as before');
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 

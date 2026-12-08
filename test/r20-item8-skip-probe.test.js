@@ -59,8 +59,8 @@ test('item 8: base file wins over a larger mislabelled orphan', async () => {
     assert.ok(found, 'a probe result is expected');
     assert.equal(path.basename(found.existing), 'T [vid1].mp4', 'the base file is probed, not the larger orphan');
     assert.equal(found.probe.height, 1080);
-    assert.equal(await svc._needsForceOverwrite(jobFor(1080), root, found), false);
-    assert.equal(await svc._lowerQualityVariant(jobFor(1080), root, found), 0);
+    assert.equal(await svc._qualityVariantForDownload(jobFor(1080), root, found), 0,
+      'same quality: no variant, skip applies');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -86,8 +86,7 @@ test('item 8: a 720p request finds the real [720p] file, not the orphan', async 
     // and spawned yt-dlp, which then skipped on its own.)
     assert.equal(path.basename(found.existing), 'T [vid1] [720p].mp4');
     assert.equal(found.probe.height, 720);
-    assert.equal(await svc._lowerQualityVariant(jobFor(720), root, found), 0, 'same quality: no variant, skip applies');
-    assert.equal(await svc._needsForceOverwrite(jobFor(720), root, found), false);
+    assert.equal(await svc._qualityVariantForDownload(jobFor(720), root, found), 0, 'same quality: no variant, skip applies');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -106,7 +105,7 @@ test('item 8: a lying tag never answers for its tag - the base decides', async (
     assert.equal(path.basename(found.existing), 'T [vid1].mp4',
       'the orphan claims [360p] but probes 2160p, so the base decides');
     assert.equal(found.probe.height, 1080);
-    assert.equal(await svc._lowerQualityVariant(jobFor(360), root, found), 360, 'base 1080p > want 360p: variant');
+    assert.equal(await svc._qualityVariantForDownload(jobFor(360), root, found), 360, 'base 1080p > want 360p: variant');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -123,7 +122,7 @@ test('item 8: no base file - the exact-tag variant is probed', async () => {
     const found = await svc._existingMediaProbe(jobFor(720), root);
     assert.ok(found);
     assert.equal(path.basename(found.existing), 'T [vid1] [720p].mp4', 'the [720p] variant is probed, not the larger orphan');
-    assert.equal(await svc._lowerQualityVariant(jobFor(720), root, found), 0, 'same quality: no variant, skip applies');
+    assert.equal(await svc._qualityVariantForDownload(jobFor(720), root, found), 0, 'same quality: no variant, skip applies');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -135,10 +134,10 @@ test('item 8: upgrade and downgrade still decided off the base file', async () =
     makeFolder(root, [['T [vid1].mp4', 1000]]);
     const svc = makeSvc({ 'T [vid1].mp4': 144 });
     const up = await svc._existingMediaProbe(jobFor(1080), root);
-    assert.equal(await svc._needsForceOverwrite(jobFor(1080), root, up), true, 'base 144p < want 1080p: upgrade');
+    assert.equal(await svc._qualityVariantForDownload(jobFor(1080), root, up), 1080, 'base 144p < want 1080p: upgrade is a variant');
     const svc2 = makeSvc({ 'T [vid1].mp4': 1080 });
     const down = await svc2._existingMediaProbe(jobFor(144), root);
-    assert.equal(await svc2._lowerQualityVariant(jobFor(144), root, down), 144, 'base 1080p > want 144p: variant');
+    assert.equal(await svc2._qualityVariantForDownload(jobFor(144), root, down), 144, 'base 1080p > want 144p: variant');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

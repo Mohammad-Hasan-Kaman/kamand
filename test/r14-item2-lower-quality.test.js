@@ -18,12 +18,18 @@
  * coexistence decision says a lower-quality file is never deleted
  * when a higher quality is asked for, and the base file was the
  * hole in it - the only 144p copy died when 1080p was asked for
- * (round 17, human test). The old base is now moved aside to its
- * own variant name before the run, so the upgrade lands in the
- * plain base name with no --force-overwrites flag at all. The
+ * (round 17, human test). The old base was moved aside to its
+ * own variant name before the run, so the upgrade landed in the
+ * plain base name with no --force-overwrites flag at all.
+ *
+ * Round 22, N11 superseded both mechanisms with one unified
+ * decision (_qualityVariantForDownload): a re-download at a
+ * DIFFERENT quality - higher OR lower - lands as its own tagged
+ * file, and the file on disk is never touched. The preserve move
+ * is gone because nothing is ever overwritten anymore; the
  * higher-quality test below is updated for that reason, and only
- * that reason: the run still really downloads, it just no longer
- * overwrites in place.
+ * that reason: the run still really downloads, it just lands as
+ * [1080p] instead of taking the plain base name.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -65,7 +71,7 @@ test('r14 item 2: existing 1080p + request for 144p names the variant height', a
   try {
     seedDownloaded(outDir, VID);
     const svc = svcWithProbe(1080);
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 144);
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
@@ -75,22 +81,22 @@ test('r14 item 2: same quality, higher request, or no height - no variant', asyn
   try {
     seedDownloaded(outDir, VID);
     const svc = svcWithProbe(1080);
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 1080 }, outDir), 0, 'same quality');
-    assert.equal(await svc._lowerQualityVariant(
-      { kind: 'video', url: WATCH, requestedHeight: 2160 }, outDir), 0,
-      'higher request is the overwrite case, not a variant');
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
+      { kind: 'video', url: WATCH, requestedHeight: 2160 }, outDir), 2160,
+      'round 22: a higher request is a variant too, never an overwrite');
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH }, outDir), 0, 'no height asked');
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'audio', url: WATCH, requestedHeight: 144 }, outDir), 0, 'audio has no height');
     const noProbe = svcWithProbe(null);
-    assert.equal(await noProbe._lowerQualityVariant(
+    assert.equal(await noProbe._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 0, 'probe unavailable');
     const noVideoStream = svcWithProbe(0);
-    assert.equal(await noVideoStream._lowerQualityVariant(
+    assert.equal(await noVideoStream._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 144 }, outDir), 0, 'file has no video stream');
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, requestedHeight: 144 },
       path.join(outDir, 'empty')), 0, 'no file on disk');
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
@@ -101,9 +107,9 @@ test('r14 item 2: the playlist height cap feeds the variant check too', async ()
   try {
     seedDownloaded(outDir, VID);
     const svc = svcWithProbe(1080);
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, maxHeight: 720 }, outDir), 720);
-    assert.equal(await svc._lowerQualityVariant(
+    assert.equal(await svc._qualityVariantForDownload(
       { kind: 'video', url: WATCH, maxHeight: 1080 }, outDir), 0, 'cap equals the file');
   } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
 });
@@ -228,22 +234,24 @@ test('r14 item 2: same-quality re-download still skips (round-12 law, end to end
   }
 });
 
-test('r14 item 2: higher-quality re-download still downloads, now preserving the old base (round-18 law, end to end)', async () => {
+test('r14 item 2: higher-quality re-download still downloads, now as a tagged variant (round-22 law, end to end)', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r14-lowq-'));
   const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r14-vendor-'));
   try {
     const { folder, file } = seedDownloaded(outDir, VID);
-    // The overwritten file, sized to the run's own report.
+    // The old base, sized to the run's own report - it must stay
+    // exactly this size: the upgrade never touches it anymore.
     fs.writeFileSync(file, Buffer.alloc(23040, 0));
     const argsFile = path.join(outDir, 'argv.txt');
-    // Round 18: the old base moves aside before the run, so the
-    // stand-in must write the fresh file itself (it prints
-    // progress but writes nothing) - the verifier judges a
-    // complete file at the destination.
+    // Round 22: the upgrade targets the [1080p] variant name, so
+    // the stand-in prints that destination and writes the fresh
+    // file there (it prints progress but writes nothing itself) -
+    // the verifier judges a complete file at the destination.
+    const variant = path.join(folder, `Me at the zoo [${VID}] [1080p].mp4`);
     installFakeYtDlp(vendor, [
-      `[download] Destination: ${file}`,
+      `[download] Destination: ${variant}`,
       '[download] 100% of  22.50KiB at    1.00MiB/s ETA 00:00',
-    ], argsFile, file, 23040);
+    ], argsFile, variant, 23040);
     const svc = new YtdlpService(vendor, { jsRuntime: '' });
     svc._probeMedia = async () => ({ streams: 1, duration: 19, hasVideo: true, hasAudio: true, height: 144 });
     const doneP = waitForDone(svc);
@@ -252,12 +260,10 @@ test('r14 item 2: higher-quality re-download still downloads, now preserving the
     assert.equal(ev.skipped, false, 'the higher-quality run really downloads');
     const argv = mainArgv(argsFile);
     assert.ok(!argv.includes('--force-overwrites'),
-      'round 18: the base name was emptied by the preserve move, so no force flag is needed');
-    assert.ok(!argv.includes('[144p]'), 'no variant tag on the upgrade run itself');
-    const variant = path.join(folder, `Me at the zoo [${VID}] [144p].mp4`);
-    assert.ok(fs.existsSync(variant), 'the old 144p file survives as its own variant');
-    assert.equal(fs.statSync(variant).size, 23040, 'the preserved file keeps its old bytes');
-    assert.equal(fs.statSync(file).size, 23040, 'the base file is the fresh download');
+      'round 22: nothing is ever overwritten, so no force flag is needed');
+    assert.ok(argv.includes('[1080p]'), 'the upgrade lands as its own tagged file');
+    assert.equal(fs.statSync(file).size, 23040, 'the old 144p base file is untouched');
+    assert.equal(fs.statSync(variant).size, 23040, 'the [1080p] file is the fresh download');
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.rmSync(vendor, { recursive: true, force: true });

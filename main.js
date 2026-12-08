@@ -398,7 +398,27 @@ function createWindow(isDev) {
   win.webContents.on('preload-error', (_e, path_, err) => {
     console.error('[preload-error]', path_, err && err.message);
   });
-  process.on('uncaughtException', (err) => console.error('[main]', err && err.stack || err));
+  // Round 22, B5: the app once closed mid-fetch with no trace -
+  // the uncaught-exception handler only wrote to stderr, which
+  // is not persisted on the user's PC, so the crash was
+  // uninvestigable. Persist main-process crashes (and rejected
+  // promises) to main-errors.log next to the other app data, so
+  // the next one leaves evidence. Logging must never crash the
+  // app itself, and a failure to write the log stays silent.
+  const logMainError = (label, err) => {
+    try {
+      const logPath = path.join(app.getPath('userData'), 'main-errors.log');
+      fs.appendFileSync(logPath, `${new Date().toISOString()} ${label}: ${(err && err.stack) || err}\n`);
+    } catch (_) { /* the log is best-effort */ }
+  };
+  process.on('uncaughtException', (err) => {
+    console.error('[main]', err && err.stack || err);
+    logMainError('uncaughtException', err);
+  });
+  process.on('unhandledRejection', (err) => {
+    console.error('[main] unhandledRejection', err && err.stack || err);
+    logMainError('unhandledRejection', err);
+  });
 
   if (isDev) win.webContents.openDevTools({ mode: 'detach' });
 }
@@ -1585,13 +1605,13 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   }
   return yt.download(job, withProxy(proxy));
 });
-ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId) => {
+ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId, height) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
-  if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId), null, directFirstAttempts());
-  if (proxy) return yt.directUrl(url, withProxy(proxy), opts, formatId);
-  return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId));
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId, height), null, directFirstAttempts());
+  if (proxy) return yt.directUrl(url, withProxy(proxy), opts, formatId, height);
+  return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId, height));
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
@@ -2939,6 +2959,19 @@ ipcMain.handle('library:delete', async (_e, p) => {
   // real boundary check, not a string prefix (v5.0.4).
   if (!insideDownloads(resolved)) return false;
   try { fs.rmSync(resolved, { force: true }); return true; } catch (_) { return false; }
+});
+// Round 22, N21: stale .part cleanup. The renderer passes the
+// video ids of its resumable rows (queued / downloading /
+// merging / paused / canceled / failed - a failed row retries
+// from its .part too); the scan lists the orphaned .part files
+// and the delete removes only those, never a complete file and
+// never a .part a live row owns. Two calls so the confirm dialog
+// can show the count and size before anything is deleted.
+ipcMain.handle('library:scanParts', async (_e, keepIds) => {
+  try { return files.findOrphanParts(downloadsRoot(), keepIds || []); } catch (_) { return []; }
+});
+ipcMain.handle('library:cleanParts', async (_e, keepIds) => {
+  try { return files.deleteOrphanParts(downloadsRoot(), keepIds || []); } catch (_) { return { deleted: [], bytes: 0 }; }
 });
 // Local thumbnail inside a completed download's own folder (history
 // rows prefer it over the stored remote URL, whose signed CDN links

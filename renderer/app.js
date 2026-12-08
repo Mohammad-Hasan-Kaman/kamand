@@ -459,7 +459,8 @@ function enqueue(input) {
     // Round 12, item 2: the height this download asked for
     // (the quality picker's row, or 'best' = the top height the
     // extractor offered). Feeds ONLY the engine's re-download
-    // check - never the format selector (see _needsForceOverwrite).
+    // check - never the format selector (see
+    // _qualityVariantForDownload in src/yt.js).
     requestedHeight: input.requestedHeight || 0,
     platform: platformKey,
     thumb: input.thumb || '', kind: input.kind || 'video',
@@ -780,20 +781,47 @@ async function pump() {
 // 'failed' outranks 'skipped' the same way. Pure (no DOM) and
 // self-contained (its numbers live inside it), revived by the
 // test - keep it that way.
+// Round 22, N3: the 120 s window was not enough - pin 498's
+// video finished ~7 minutes after its image skipped, so the pin
+// still shows two entries. Entries of DIFFERENT kinds for the
+// same URL are the two halves of one pin, so they merge however
+// far apart they finish: the merge searches the whole list for
+// the newest same-URL entry of the other kind (video vs image
+// only - a video and its audio twin are two deliberate downloads,
+// not one pin) and moves the merged entry to the top. Both kinds
+// must be known: entries written before this change carry no
+// kind and keep the window rule below, so same-kind pairs still
+// need the 120 s window and a genuine re-download minutes later
+// stays its own entry.
 function mergeHistoryEntry(list, entry, nowMs) {
   const WINDOW_MS = 120000;
   const rank = (s) => ({ done: 3, failed: 2, skipped: 1 }[s] || 0);
   const items = Array.isArray(list) ? list.slice() : [];
   const now = Number(nowMs) || Date.now();
+  const mergeInto = (idx) => {
+    const old = items[idx];
+    items[idx] = {
+      ...old,
+      ...entry,
+      status: rank(entry.status) >= rank(old.status) ? entry.status : old.status,
+      when: entry.when || now,
+    };
+    return items;
+  };
+  const pinPair = (a, b) => (a === 'video' && b === 'image') || (a === 'image' && b === 'video');
+  if (entry && entry.kind) {
+    const idx = items.findIndex((it) => it && it.url === entry.url && it.kind && pinPair(it.kind, entry.kind));
+    if (idx >= 0) {
+      mergeInto(idx);
+      const [row] = items.splice(idx, 1);
+      items.unshift(row);
+      return items.slice(0, 200);
+    }
+  }
   const top = items[0];
   if (top && top.url && entry && top.url === entry.url
     && (now - Number(top.when || 0)) <= WINDOW_MS) {
-    items[0] = {
-      ...top,
-      ...entry,
-      status: rank(entry.status) >= rank(top.status) ? entry.status : top.status,
-      when: entry.when || now,
-    };
+    mergeInto(0);
     return items;
   }
   items.unshift(entry);
@@ -804,7 +832,7 @@ function pushHistory(j) {
   const merged = mergeHistoryEntry(history, {
     title: j.title, url: j.url, platform: j.platform, thumb: j.thumb,
     status: j.status, when: Date.now(), outDir: j.fileDir || j.outDir || downloadsDir,
-    scKind: j.scKind || null,
+    scKind: j.scKind || null, kind: j.kind || null,
   }, Date.now());
   history.length = 0;
   history.push(...merged);
@@ -941,6 +969,11 @@ K.onYtEvent((e) => {
     return;
   }
   if (e.type === 'canceled') {
+    // Round 22, N17: a cancel that is really a route-change
+    // restart (see restartJobForRoute) must not flip the
+    // re-queued row back to "canceled" - the job is already
+    // queued again and the pump owns it now.
+    if (j.routeRestart) { j.routeRestart = false; persistQueue(); pump(); updateOverall(); return; }
     if (j.status !== 'paused') { j.status = 'canceled'; j.eta = ''; j.speedKb = 0; paintJob(j); }
     persistQueue(); pump(); updateOverall();
     return;
@@ -1124,6 +1157,14 @@ function paintJob(j) {
     mk('down', () => bumpPriority(j, -1), T.priorityDown);
   }
   if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mkText(T.cancel, () => cancelJob(j), T.cancel);
+  // Round 22, N16: a queued row had no delete button - the only
+  // way out was cancel, which turned it into a "canceled · retry"
+  // row that still sat in the queue (a two-step delete). A queued
+  // row now deletes in one click, like a done/failed/canceled row
+  // already did below. removeJob only drops the queue entry; it
+  // never touches the disk, so a .part from an earlier attempt
+  // stays resumable if the video is added again.
+  if (j.status === 'queued') mk('trash', () => removeJob(j), T.remove);
   mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
   if (['done', 'skipped', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
@@ -1226,6 +1267,13 @@ function reorderQueueDom() {
 function bumpPriority(j, dir) {
   Q.movePriority(jobs.values(), j.id, dir);
   reorderQueueDom();
+  // Round 22, N15: reordering the DOM moved the rows but the
+  // #N labels are painted by paintJob, which only runs per
+  // job on a status change - after a manual bump the rows sat
+  // in their new order wearing their old numbers ([active,
+  // #1, Rick #3, Mario #2]). Repaint the queued rows, so the
+  // numbers follow the real order at once.
+  updateQueueChrome();
   persistQueue();
 }
 
@@ -1401,6 +1449,18 @@ function historyRow(h) {
   b.className = 'icon-btn'; b.innerHTML = icon('folder'); b.title = T.openFolder || ''; if (T.openFolder) b.setAttribute('aria-label', T.openFolder);
   b.addEventListener('click', () => K.openFolder(h.outDir || downloadsDir));
   act.appendChild(b);
+  // Round 22, N16: a history row had no delete at all - the only
+  // way to remove one entry was "clear history", all 177 rows.
+  // One click now drops just this entry from the record. It never
+  // touches the disk: the downloaded file stays where it is.
+  const del = document.createElement('button');
+  del.className = 'icon-btn'; del.innerHTML = icon('trash'); del.title = T.remove || ''; if (T.remove) del.setAttribute('aria-label', T.remove);
+  del.addEventListener('click', () => {
+    const i = history.indexOf(h);
+    if (i >= 0) history.splice(i, 1);
+    persistHistory(); renderHistory();
+  });
+  act.appendChild(del);
   // Prefer the thumbnail file inside the video's own folder: the
   // stored remote URL expires (signed CDNs) or is unreachable when
   // the tunnel is down, which is why history rows went blank.
@@ -1711,13 +1771,26 @@ function mountPreview(mount, info, sourceUrl) {
   const copyBtn = qs('[data-role="copyurl"]', wrap);
   if (copyBtn) copyBtn.addEventListener('click', async () => {
     copyBtn.disabled = true;
+    // Round 22, N13: resolving the signed URL takes seconds
+    // over the tunnel, and the old button gave no sign it was
+    // working - the hunt read the clipboard 1.2 s after the
+    // click and found the previous value still there. The
+    // button now says it is fetching until the write lands.
+    const oldLabel = copyBtn.textContent;
+    copyBtn.textContent = T.fetchingInfo || '';
     try {
-      const link = await K.getStreamUrl(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl), chosen.formatId);
+      const link = await K.getStreamUrl(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl), chosen.formatId, chosen.height || 0);
       await navigator.clipboard.writeText(link);
       toast(T.streamUrlCopied || '');
     } catch (_) {
+      // A failed copy must not leave the previous link in the
+      // clipboard to be pasted as if it were this one (the
+      // hunt's D4 read was the stale B1 URL, itag 18, after a
+      // failed 720p copy) - clear it, then say so.
+      try { await navigator.clipboard.writeText(''); } catch (_) { /* clipboard unavailable */ }
       toast(T.streamUrlFailed || '');
     } finally {
+      copyBtn.textContent = oldLabel;
       copyBtn.disabled = false;
     }
   });
@@ -3917,7 +3990,11 @@ function renderLibrary() {
       mk('gif', T.toGif, async () => {
         const r = await K.toGif(f.path).catch(() => null);
         if (r && r.ok) { toast(T.gifDone); loadLibrary(); }
-        else toast(T.gifFailed, true);
+        // Round 22, N12: the failure names its reason (the
+        // engine returns ffmpeg's own last line) - a bare
+        // "conversion failed" next to a 0-byte file told the
+        // user nothing, and the file is gone now either way.
+        else toast(T.gifFailed + (r && r.error ? ': ' + r.error : ''), true);
       });
     }
     mk('folder', T.openContaining, () => K.showInFolder(f.path));
@@ -3931,6 +4008,28 @@ function renderLibrary() {
 }
 qs('#lib-search').addEventListener('input', renderLibrary);
 qs('#lib-refresh').addEventListener('click', loadLibrary);
+// Round 22, N21: stale .part cleanup, manual and confirmed.
+// The keep set is the video ids of every resumable row - a
+// failed row retries from its .part too, so it protects its
+// file like a queued one. The scan runs first so the confirm
+// shows the real count and size; the delete then removes only
+// those orphans, never a complete file and never a live row's
+// resume state.
+qs('#lib-clean-parts').addEventListener('click', async () => {
+  const keep = new Set();
+  for (const j of jobs.values()) {
+    if (!['queued', 'downloading', 'merging', 'paused', 'canceled', 'failed'].includes(j.status)) continue;
+    for (const id of (FL.videoIdsFromUrl ? FL.videoIdsFromUrl(j.url) : [])) keep.add(id);
+  }
+  const found = await K.libraryScanParts([...keep]).catch(() => []);
+  if (!found || !found.length) { toast(T.cleanPartsNone || ''); return; }
+  const bytes = found.reduce((a, f) => a + (Number(f.size) || 0), 0);
+  if (!window.confirm((T.cleanPartsConfirm || '').replace('{n}', String(found.length)).replace('{size}', fmtBytes(Math.round(bytes / 1024))))) return;
+  const r = await K.libraryCleanParts([...keep]).catch(() => null);
+  const n = r && r.deleted ? r.deleted.length : 0;
+  toast((T.cleanPartsDone || '').replace('{n}', String(n)).replace('{size}', fmtBytes(Math.round(((r && r.bytes) || 0) / 1024))));
+  loadLibrary();
+});
 qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {
   libKind = b.dataset.libKind;
   qsAll('#lib-filter .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
@@ -4000,7 +4099,35 @@ qs('#s-theme').addEventListener('change', (e) => setTheme(e.target.value));
 qs('#s-connmode').addEventListener('change', async (e) => {
   cfg.connMode = e.target.value;
   await K.tunnelModeSet(cfg.connMode).catch(() => {});
+  // Round 22, N17: a running download's yt-dlp child keeps the
+  // OLD route's proxy, so flipping the mode left it talking to
+  // a dead SOCKS endpoint in silence until the 180 s watchdog
+  // (the hunt watched Mario 240p sit 60 s with no error, no
+  // retry). Running jobs restart on the new route at once. Every
+  // running job restarts, not just ones whose route changed:
+  // the tunnel proxy string updates through an async status
+  // event, so comparing routes right here would race it - and a
+  // restart only costs one resume cycle, the .part stays on disk
+  // and the new run resumes from it (round 22, N8 snapshot
+  // guards the range-refusing case).
+  for (const j of [...jobs.values()]) {
+    if (['downloading', 'merging'].includes(j.status)) restartJobForRoute(j);
+  }
 });
+// Round 22, N17: restart a running job on the new route after a
+// connection-mode change. The row re-queues (its counters reset,
+// like resumeJob) and the engine child on the dead route is
+// cancelled; the pump then dispatches it on the new route. The
+// routeRestart flag tells the canceled-event handler this cancel
+// is a restart, not a user cancel.
+async function restartJobForRoute(j) {
+  j.routeRestart = true;
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false; j.phase = '';
+  j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
+  paintJob(j);
+  await K.cancel(j.id).catch(() => {});
+  persistQueue(); pump();
+}
 // Simultaneous downloads (v6.1.0): 'auto' or a fixed 1-6. The
 // queue honours a change at once - applyConcurrencyMode
 // recomputes the effective number and pumps, so raising the

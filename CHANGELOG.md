@@ -4,6 +4,122 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.22] - 2026-12-09
+
+Round 22: the eight items from the round-21 phase-3 human test on
+the 6.1.21 install, plus the ten items from the parallel e13 hunt
+on the same install, fixed in the VM tree. Nothing is published or
+released; the public flip still needs the user's fresh explicit
+order.
+
+### Fixed
+
+- N12: a failed GIF conversion no longer leaves a 0-byte .gif
+  behind with no explanation. ffmpeg creates its output before
+  reading the input, so a dying run left the corpse; a failed run
+  now deletes its output and returns ffmpeg's own last line (shown
+  in the failure toast), an empty output counts as a failure, and
+  one path converts at a time.
+- N13: "copy direct link" no longer always returns the 360p
+  (itag 18) URL. 'best' used to mean yt-dlp's best single file
+  with video and audio (at most 720p progressive, often only 18);
+  it now resolves bestvideo+bestaudio and returns the video line.
+  An explicit quality resolves like the download (itag+bestaudio),
+  and an HLS itag's manifest answer - or an itag this extraction
+  does not know - falls back to the best https video at the chosen
+  height. A failed copy clears the clipboard instead of leaving
+  the stale link, and the button says it is fetching while the
+  signed URL resolves.
+- N14: a 480p re-add over a different-quality base skips instead
+  of downloading untagged over it (the hunt's 243 MB base was
+  destroyed this way). Locked by a regression test on the exact
+  shape: same-quality re-add skips, reports the [480p] size, and
+  leaves the base byte-identical.
+- N15: queue # numbers now follow a manual priority move. The DOM
+  reordered but the labels were painted only per job on status
+  changes, so rows wore their old numbers after a bump.
+- N16: queued rows and history rows now delete in one click. A
+  queued row used to need cancel-then-delete, and a history row
+  could only go with "clear all". Row deletion never touches the
+  disk.
+- N17: a connection-mode change no longer leaves running downloads
+  silent on a dead route. A running job's yt-dlp child kept the old
+  route's proxy, so flipping tunnel->direct sat 60 s with no error
+  until the 180 s watchdog; running jobs now restart on the new
+  route at once (resuming from their .part). And a mid-run restart
+  from 0 no longer wears the old pct: when the downloaded bytes
+  drop, the pinned pct resets to the honest value (flagged
+  rescaled, so the bar may fall with it).
+- N18: the quality list no longer depends on which player client
+  wins the info race. The rotation is a first-success-wins race,
+  and a capping client (tv/ios serve at most 1080p) winning it
+  capped the list at 1080p while the same video offers 2160p. A
+  capped win now earns one retry with the default client and the
+  format lists merge; a video that genuinely tops at 1080p keeps
+  its list.
+- N21: stale .part files can now be cleaned up from the Library.
+  The scan lists orphaned .part files only (no resumable row owns
+  them - a failed row retries from its .part too, so it protects
+  its file); the delete runs after a confirm showing the count and
+  size, and never touches a complete file or a live row's resume
+  state.
+
+### Not fixed (investigated, honestly reported)
+
+- N19: @BlenderFoundation 404s because the handle does not exist
+  (the channel's real handle is @BlenderOfficial, which resolves
+  fine; /c/ and /channel/ forms work too). The 404 is YouTube's
+  correct answer, surfaced clearly. Search is video-only by
+  design (ytsearch).
+- N20: Psiphon has no visible control because it is not in Kemend
+  at all - the tunnel recipes are MASQUE-only (masque-h2/masque-h3/
+  gool). A toggle would be a fake control.
+- N7: the title pin no longer changes the download folder. The
+  cap reserved the current run's variant tail, so the same video's
+  qualities landed in differently-truncated folders ("Short Fil"
+  vs "Short Film"), orphaning old .part files and hiding old
+  complete files from the skip. The cap now reserves the
+  worst-case variant tail on every run, and the subtitle pass
+  carries the same pin, so all qualities share one folder.
+- N8: a resume no longer restarts from byte 0. When yt-dlp
+  reports "[download] Unable to resume" (a tunnel egress
+  refusing byte ranges), the job's .part/.ytdl files are snapshotted
+  before each run and restored before the next run and before any
+  terminal failure, so the next attempt resumes from the pre-wipe
+  size; a run with a .part to resume also drops --http-chunk-size,
+  whose exact chunk-end demand a range-refusing server can never
+  meet. The resume loss is logged.
+- N10: a skip now reports the asked file's size. The thumbnail
+  check reads the probed file's own folder and stem (it used to
+  answer for the first folder's file), a skipped run reports the
+  probed file's size instead of the file yt-dlp found, and the
+  exact-tag match wins globally across folders - a BBB 240p
+  re-add no longer reports the 2160p file's 1.40 GB.
+- N11: a higher-quality download no longer overwrites the lower
+  file. Any re-download at a different quality - higher or lower -
+  lands as its own [Np]-tagged file in the same folder; the
+  force-overwrite flag, the downgrade-only variant, and the
+  preserve move are all replaced by the one unified decision.
+  The file on disk is never touched.
+- N3: one pin, one history entry, however far apart its two jobs
+  finish. Video/image entries for the same URL now merge
+  regardless of time (pin 498's video finished ~7 minutes after
+  its image skipped); same-kind pairs keep the 120 s window, so
+  a genuine re-download minutes later stays its own entry.
+- Pinterest 498: the 99% stall and the return to queue. A
+  progress line with no Destination line before it is a sidecar,
+  not media - the thumbnail's 21 KB no longer becomes the whole
+  download total; and the HLS fragment recovery now runs on the
+  error path too, so an exit-1 range-conflict run rebuilds the
+  complete file from its fragments instead of bouncing back to
+  the queue.
+- Pin 244: a pin-page fetch honours the remaining budget instead
+  of a fixed 20 s per attempt, so the ladder stays inside its
+  45 s deadline on a slow egress (the 162.3 s fetch).
+- B5: main-process crashes are now persisted to main-errors.log
+  (instrumentation only - the one-off crash was never
+  reproduced, so no fix is claimed for it).
+
 ## [6.1.21] - 2026-12-08
 
 Round 21: the five carried-forward candidates from the round-20
