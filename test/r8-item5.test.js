@@ -25,6 +25,26 @@
  * end. The first-three-emissions expectation below is updated
  * for that reason, and only that reason.
  *
+ * Round 18, item 2 changed it once more: a big rise (>25% over
+ * the shown total) now needs three repeats before it shows, so
+ * the clamped 24 MiB - a one-off spike on a single line - is
+ * held pending and never confirms. The display holds the first
+ * estimate (12 MiB) until the settled 6.18 MiB locks on; the
+ * 47 MiB phantom still never shows, and the shown peak is lower
+ * than before. The expectation below is updated for that reason,
+ * and only that reason.
+ *
+ * Round 19, item 2 changed it again: the FIRST estimate needs
+ * three repeats too, so nothing emits while the total is
+ * unconfirmed - the 12 MiB first line and the 47 MiB balloon
+ * never produce an emission at all. The fake therefore carries
+ * three more settled lines (60/70/80%): without them the
+ * settled total would confirm only on the 100% line and the
+ * run would emit a single progress event. A real download
+ * emits many lines at the settled total, so the repeats are
+ * realistic, and the expectation below is updated for that
+ * reason, and only that reason.
+ *
  * Scratch lives under ~/workspace/kt-r8/test-scratch (not /tmp: the
  * 512 MB tmpfs filled up once this round) and is removed afterwards.
  */
@@ -45,6 +65,9 @@ try { fs.writeFileSync(dest, Buffer.alloc(5913441, 7)); } catch (_) {}
 process.stdout.write('[download] Destination: ' + dest + '\\n');
 process.stdout.write('[download]  10.0% of   12.00MiB at    1.00MiB/s ETA 00:10\\n');
 process.stdout.write('[download]  50.0% of   47.00MiB at    1.00MiB/s ETA 00:05\\n');
+process.stdout.write('[download]  60.0% of    6.18MiB at    1.00MiB/s ETA 00:01\\n');
+process.stdout.write('[download]  70.0% of    6.18MiB at    1.00MiB/s ETA 00:01\\n');
+process.stdout.write('[download]  80.0% of    6.18MiB at    1.00MiB/s ETA 00:00\\n');
 process.stdout.write('[download]  90.0% of    6.18MiB at    1.00MiB/s ETA 00:01\\n');
 process.stdout.write('[download]  95.0% of    6.18MiB at    1.00MiB/s ETA 00:00\\n');
 process.stdout.write('[download] 100.0% of    6.18MiB at    1.00MiB/s ETA 00:00\\n');
@@ -93,12 +116,16 @@ test('r8 item5: ballooning HLS totals - emitted total is the latest estimate, do
     await new Promise((r) => setTimeout(r, 100));
   }
   const progress = events.filter((e) => e.type === 'progress');
-  assert.ok(progress.length >= 3, `expected >=3 progress emissions, got ${progress.length}: ${JSON.stringify(events.map((e) => e.type))}`);
-  // Stabilized totals, in KiB: 12 MiB, the 47 MiB balloon
-  // clamped to the 2x ceiling (24 MiB, round 17), then the
-  // locked 6.18 MiB once the settled total repeated three times.
-  const expectedTotals = [12 * 1024, 24 * 1024, 6.18 * 1024];
-  for (let i = 0; i < 3; i++) {
+  // Round 19, item 2: nothing emits while the total is
+  // unconfirmed, so the 12 MiB first line and the 47 MiB
+  // balloon never produce an emission at all. Once the settled
+  // 6.18 MiB confirms on its third repeat (the 80% line),
+  // every following line emits with the settled total. Four
+  // progress events fire (80/90/95/100%), all carrying the
+  // settled total, and downloaded never passes it.
+  assert.equal(progress.length, 4, `expected 4 progress emissions, got ${progress.length}: ${JSON.stringify(events.map((e) => e.type))}`);
+  const expectedTotals = [6.18 * 1024, 6.18 * 1024, 6.18 * 1024, 6.18 * 1024];
+  for (let i = 0; i < 4; i++) {
     assert.ok(Math.abs(progress[i].total - expectedTotals[i]) < 2,
       `emission ${i}: total must be the stabilized estimate ${expectedTotals[i]} KiB, got ${progress[i].total}`);
     assert.ok(progress[i].downloaded <= progress[i].total,

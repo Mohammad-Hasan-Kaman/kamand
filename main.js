@@ -2880,7 +2880,7 @@ ipcMain.handle('library:list', async () => {
     for (const e of entries) {
       const full = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 3 && out.length < 5000) walk(full, depth + 1); continue; }
-      if (e.name.endsWith('.part') || e.name.endsWith('.ytdl')) continue;
+      if (files.isLibraryIntermediate(e.name)) continue;
       const kind = mediaKind(path.extname(e.name).toLowerCase());
       if (!kind) continue;
       try {

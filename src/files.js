@@ -161,6 +161,29 @@ function composeJobDir(base, ownerName, subDir) {
 }
 
 /**
+ * True when a file name is a download intermediate, not a finished
+ * download (round 19, item 12): yt-dlp's fragment streams
+ * ("<stem>.f311.mp4", "<stem>.f604.mp4") and its part files
+ * (".part", ".part-Frag3", ".ytdl"). A killed download leaves
+ * the fragment behind while the matching .part audio is already
+ * hidden - the library listed the fragment as a finished video
+ * (round 19 hunt: "[720p].f311.mp4 | video | 159.9 MB" for a
+ * 167,627,944-byte fragment). The main process's library walk
+ * drops these; the renderer lists only what it returns.
+ * No auto-delete: these files are resume state for an
+ * interrupted job (the boot pump restarts it), so deleting them
+ * would destroy resumable progress - they are hidden, not
+ * removed.
+ */
+function isLibraryIntermediate(name) {
+  const n = String(name || '');
+  if (/\.part(-Frag\d*)?$/i.test(n)) return true;
+  if (/\.ytdl$/i.test(n)) return true;
+  if (/\.f\d+\.[a-z0-9]{2,5}$/i.test(n)) return true;
+  return false;
+}
+
+/**
  * The folder one content's files live in (r7c, #2): "<title> [<id>]",
  * the title the user reads (not an ID hash), made Windows-legal.
  * The title part is capped so the whole folder stays short enough
@@ -168,9 +191,14 @@ function composeJobDir(base, ownerName, subDir) {
  * Windows' 260-character path limit: 120 characters total.
  * An empty title falls back to the bare "[<id>]" so the folder is
  * never anonymous; with neither, 'download'.
+ * Round 19, item 21: runs of whitespace in the title collapse to
+ * one space first - a source title can carry them (Aparat's API
+ * returns "توسط  میمون" with two spaces), and the folder kept
+ * them. Only the spacing changes; the title itself is not
+ * rewritten.
  */
 function contentFolderName(title, id) {
-  const t = sanitizeFileName(String(title || '').trim());
+  const t = sanitizeFileName(String(title || '').trim().replace(/\s+/g, ' '));
   const tag = sanitizeFileName(String(id || '').trim());
   const base = t ? (tag ? `${t} [${tag}]` : t) : (tag ? `[${tag}]` : 'download');
   if (base.length <= 120) return base;
@@ -253,6 +281,6 @@ function matchFolderById(names, wantedName) {
   return hits.length === 1 ? hits[0] : null;
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById };
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

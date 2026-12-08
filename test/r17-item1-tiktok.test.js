@@ -208,13 +208,20 @@ test('r17 item 1c: friendlyError strips the IPC prefix and keeps 500 chars of th
     igAudioMissing: '', streamMatchFailed: '', botCheckHint: '',
     loginNeededHint: '', redditLoginNeeded: '', vimeoLoginNeeded: '',
     aparatChannelNotFound: '',
+    // Round 19, item 9: the TikTok 451 maps to a human string now.
+    errTikTokBlocked: 'TIKTOK BLOCKED',
   };
   const friendlyError = extractFunction(app, 'friendlyError', { T, accountOpts: () => null });
   const raw451 = 'ERROR: [TikTok] 1234567890123456789: HTTP Error 451: Unavailable For Legal Reasons';
   const out = friendlyError(`Error invoking remote method 'yt:info': ${raw451}`, TIKTOK);
   assert.ok(!out.includes('Error invoking remote method'), 'the IPC prefix is gone');
-  assert.ok(out.includes(raw451), 'the extractor message survives whole');
-  assert.ok(out.startsWith('FETCH FAILED — ERROR: [TikTok]'), 'the message follows the fetch-failed lead');
+  // Round 19, item 9 (updated): a TikTok 451 no longer survives
+  // whole after "FETCH FAILED —" - it maps to the human
+  // blocked-route wording instead; the raw text is never the main
+  // message any more. The 500-char fallback below still covers
+  // errors nobody mapped.
+  assert.equal(out, 'TIKTOK BLOCKED', 'the TikTok 451 maps to the human wording');
+  assert.ok(!out.includes('451'), 'no raw HTTP code remains in the mapped message');
   // A long raw message: 500 chars kept, the rest cut.
   const long = `Error invoking remote method 'yt:info': ${'x'.repeat(600)}`;
   assert.equal(friendlyError(long, TIKTOK).length, 'FETCH FAILED — '.length + 500,

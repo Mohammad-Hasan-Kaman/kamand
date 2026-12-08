@@ -4,6 +4,259 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.19] - 2026-12-08
+
+Round 19: the round-18 human test's four follow-ups - the
+boot pump spawning restored jobs before the tunnel settled,
+the download total's first estimate showing unconfirmed, a
+slow info fetch that looked identical to a video with no
+1080p, and TikTok still closed on the tunnel (evaluated, no
+change - see below).
+
+### Fixed
+
+- The boot no longer starts restored jobs before the tunnel
+  settles. The boot pump fired while the proxy was still '',
+  so in tunnel mode every restored job spawned with route ''
+  and failed at once with tunnel-unavailable - one zombie
+  failed row per launch (round 18 human test: 6 rows = 6
+  launches). A pure helper, shouldHoldBootPump, now holds the
+  boot pump only when the mode needs the tunnel, it has not
+  settled yet (still 'checking'), and a queued job exists: a
+  mode that never uses the tunnel, a tunnel already up, a
+  settled failure ('offline'/'error'), or an empty queue all
+  pump at once. When the tunnel comes up, the tunnel-status
+  handler pumps on its own; a bounded 45 s fallback pumps
+  anyway, so a tunnel that never settles cannot strand the
+  queue - those jobs then fail honestly, with retry buttons.
+  In 'auto' mode the hold never applies: an unsettled tunnel
+  there falls back to direct instead of throwing.
+- The download total's ceiling now also applies to the first
+  estimate. The first value used to show at once, so a loose
+  first line displayed unconfirmed: round 18, Rick Astley
+  720p, the feed was 43.7 MB against a real 30.0 MB file
+  (1.53x), and the 43.7 showed before the settled 30.5 ever
+  arrived. The first value now needs the same evidence a dip
+  or a big rise needs - three repeats inside ±10% - before it
+  shows: the 43.7 spike never repeats (31.1 follows) and never
+  shows, and the settled 30.5 locks on instead (1.02x real).
+  The total appears a couple of progress lines late; a
+  download that ends before then simply completes without
+  ever showing one.
+- A slow info fetch now shows it is still loading on the
+  status line itself. The line used to stay frozen on the
+  static "fetching info" text while the engine call ran, so
+  "still loading" read the same as a stuck page - the elapsed
+  clock lives in the small cancel row, not on the line the
+  user and the tests read. The line now ticks the elapsed time
+  in the same m:ss format as the cancel-row clock, and the
+  ticker is cleared on every fetch exit and never writes for
+  a stale fetch.
+- A merging download no longer wears frozen download numbers.
+  Big Buck Bunny [360p] sat at "99% | 35.9 MB / 35.9 MB |
+  4.2 MB/s | time left: 02:00" for 40+ s with no new progress
+  line, and Rick 480p kept download numbers next to "building
+  final file". While merging the row now shows no pct, sizes,
+  speed or ETA (the bar keeps its position), and a downloading
+  job that sends no progress line for 15 s drops its speed and
+  ETA too - the counts stay, they are the last known facts; the
+  rates go, they imply motion. A 5 s ticker repaints
+  downloading rows so the staleness takes effect between lines.
+- Cancel is now a labelled button on every active row. It used
+  to be an icon-only "x" the human test could not find - a text
+  search for cancel found nothing on a live download. Active
+  jobs (queued, downloading, merging, paused) now get a "Cancel"
+  text button; pause keeps its icon button and its behaviour.
+  The cancel path itself is unchanged and verified: cancelJob
+  calls the engine cancel for running jobs, and the engine kill
+  was confirmed to kill the running child and emit 'canceled'.
+- Raw engine errors no longer reach the user as the main
+  message. The zombie "Error invoking remote method
+  'yt:download': Error: tunnel-unavailable" now reads as the
+  tunnel-not-ready wording, TikTok's 451 as the blocked-route
+  wording, a Pinterest pin's "No video formats found" as "this
+  pin has no video" (without the yt-dlp GitHub-issue ask), and
+  a timeout as a slow fetch. The mappings live on both surfaces
+  (queue rows and the detail page), the TikTok and Pinterest
+  wordings are gated on their platform so another host never
+  borrows them, the pump's own invoke rejection goes through the
+  same mapping instead of landing raw, and unknown errors still
+  keep their capped raw wording. Five new strings in all seven
+  languages.
+- A download's first seconds no longer read as a bare "0%".
+  Rick 480p showed only "0%" for ~6 s and BBB 360p for ~6 s
+  before the first numbers arrived. A downloading job with no
+  bytes and no total yet now reads "starting download" with the
+  elapsed time since the pump started the attempt.
+- "Overall progress" is now byte-based and honest. One skipped
+  row alone used to read "overall 100%" with zero bytes moved,
+  and a skipped row plus a 61% download read 80% - the old bar
+  averaged per-row pct and counted skipped as 100%. The bar now
+  sums real bytes over jobs with a known total (a finished job
+  counts its whole total, its downloaded counter is video bytes
+  only), skipped rows are not counted at all, and the line hides
+  when nothing measurable is running instead of claiming a
+  percentage.
+- Download intermediates no longer list in the library as
+  finished videos. After killed downloads the library showed
+  "[720p].f311.mp4 | video | 159.9 MB" for a 167,627,944-byte
+  yt-dlp fragment stream, while the matching ".f258.m4a.part"
+  audio was already hidden. The library walk now drops
+  fragment streams (".f<digits>.<ext>"), every ".part" form
+  (including ".part-FragN") and ".ytdl" through one shared
+  helper in src/files.js. The files themselves are NOT deleted
+  at boot: they are resume state for an interrupted job (the
+  boot pump restarts it), so deleting them would destroy
+  resumable progress - they are hidden from the listing, not
+  removed.
+- Vimeo's "Log in on the site" button now opens Vimeo's real
+  sign-in page. It used to open the video page itself
+  (https://vimeo.com/76979871) while its label promised the
+  site's login; the window now opens https://vimeo.com/log_in
+  (the address the in-app web login already uses). The
+  sign-in watch still keys off the video URL's host, so the
+  completed sign-in is detected the same way. Other sites
+  keep opening the target page or their learned sign-in host.
+- Settings no longer carries a second language control, and
+  the nav buttons have names. The settings page duplicated
+  the header's language select (#s-lang beside #lang-select,
+  same 7 options, same value) - the settings row is gone and
+  the header's select is the one control. The five nav buttons
+  were icon-only with no aria-label and no title; each now
+  carries the same i18n key as its visible label as both a
+  title and an aria-label (a new data-i18n-aria hook in
+  applyStrings).
+- Aparat folder names no longer keep the source title's double
+  spaces. The live API title "توسط  میمون" (two spaces) made
+  a folder with two spaces; content folder names now collapse
+  runs of whitespace to one space. The title itself is not
+  rewritten.
+- A skipped download no longer touches the disk. Re-downloading
+  Pinterest pin 498140408800084351 ended "skipped" in 4.7 s,
+  but the skip path had already renamed the old base file to
+  [1280p].mp4, re-fetched the .jpg sidecar, and left a 0-byte
+  .mp4.part behind. The chain: the job asked for a higher
+  quality than the file on disk, so the base was preserved
+  aside before the run, and the run then ended skipped with
+  the file still aside. A run that ends skipped (or fails
+  terminally) now puts the preserved base back at its own
+  name and drops the empty .part it opened; the thumbnail
+  check also matches a preserved file by its plain stem, so
+  the sidecar is not re-fetched for a file the run never
+  downloads. A run that lands media keeps the preserved file
+  aside as before.
+- An info fetch now ends inside 60 s instead of 180 s. A
+  fetch that finds nothing in 90 s is already lost - the
+  slowest successful cold fetch in the hunt was 38.3 s - and
+  the 180 s budget left the page frozen on one line for a
+  minute and a half past that. The whole fetch (every route
+  the ladder tries) now rejects with the plain 'info-timeout'
+  inside a minute; the main process still spends no second
+  budget after it. Trade-off: a slow failure that used to
+  surface its own error past 60 s (TikTok's 451 at 69.1 s)
+  now surfaces as a timeout instead. The ladder's fallback
+  timer is also unref'd, so it no longer keeps a test process
+  alive for the whole budget after the race already settled.
+- One download no longer spawns two identical yt-dlp
+  processes. Golden Berry 240p ran with two PIDs on the same
+  command line: the guard checked _jobs only, but _jobs is
+  filled inside run(), after the async skip check - so two
+  download() calls for one id, overlapping in that check,
+  both passed it. The in-flight marker is now set
+  synchronously at the guard and cleared when run() takes the
+  job over (or the skip shortcut returns instead); a later
+  call for the same id still runs once the first finishes.
+  The paired spawns on TikTok info fetches are the rotation
+  race running every client at once, by design, and are
+  unchanged.
+- Quality buttons no longer show bitrate guesses up to ~2x
+  real. The row pick scored on tbr alone, so it took a
+  bitrate-only rendition (Rick 2160p: format 625, tbr 19117,
+  no size; Golden Berry 240p: format 604) while a sized
+  rendition of the same height existed - the button then
+  showed the tbr x duration guess (Rick 2160p ~485 MB
+  against a real 243.8 MB file). The pick now prefers a
+  format whose size is known at the same height (verified
+  live with yt-dlp -j: Rick 2160p takes 313 at 358,608,461
+  bytes exact, 1080p takes 137 at 80,911,999, Golden Berry
+  240p takes 133 at 3,790,699), so the button shows an exact
+  size - and it is the size of the format the button
+  downloads. With no sized rendition the old tbr pick stands,
+  still marked with '~'. The same change tightens the
+  download-total ceiling, which is anchored to these sizes:
+  Rick 480p's cap falls from 25.3 MB to 17.5 MB.
+- The download total no longer double-counts a restarted
+  file. yt-dlp re-prints a Destination line when it restarts
+  a file inside one run, so the same destination could hold
+  two part slots - and the progress total summed both (the
+  verifier already deduped destinations the same way). The
+  total now counts one slot per destination, latest wins.
+  This bounds the Rick 480p remainder spike (30.9 MB, 1.84x
+  real): with the tighter cap above, the worst shown total
+  for that feed is 21.9 MB, 1.24x real.
+- An image-only Pinterest pin no longer dies on the first
+  route's page fetch. Pin 244812929739519212 failed with
+  yt-dlp's raw "No video formats found!" in 30.2 s, although
+  the pin is image-only and the resolver extracts the picture
+  from the page. The page fetch used to run on the first route
+  only; it now rides the route ladder (tunnel, system proxy,
+  fresh draw, 45 s bound), so a dead tunnel egress is not the
+  end of the pin. A page no route serves still returns null,
+  and the caller rethrows the original extractor error.
+
+### Unchanged (evaluated)
+
+- TikTok through the tunnel is still closed, and the ladder
+  still has no way in: a fresh tunnel draw changes the exit
+  IP but stays inside the blocked 104.28/16 block, and the
+  app gets HTTP 451, never 403. The only routes around it
+  would break the round-17 contract (no fallback to direct
+  in tunnel mode) or need an exit outside that block, which
+  the app cannot choose - so no change was made. The user
+  can still check TikTok through his own VPN, which is the
+  one exit the app cannot provide.
+- The Aparat "144p" label still names the profile, not the
+  stream's real 148 px height. The live API
+  (/etc/api/video/videohash/j96oqjv, checked 2026-12-08)
+  carries no real dimensions: each file_link_all item has
+  only text/size/profile/urls, so 144 is the only height the
+  app can know without probing the stream itself. Fixing the
+  label would mean ffprobe-probing each rendition URL at info
+  time, a fetch-flow change, not a label fix - so no change
+  was made. The folder-name half of the same item is fixed
+  above.
+- A per-part audio clamp for the Rick 480p total spike is not
+  in this round. The hunt's suggestion - clamp the audio
+  part's total to info.audio.size x 1.25 - needs the audio
+  size on the job, and the job carries only the video+audio
+  size sum as sizeCap, never the audio size on its own;
+  plumbing it through the renderer is outside the engine.
+  The two engine-side bounds above (one slot per destination,
+  and the sized-row cap) already hold that feed to 21.9 MB
+  worst case, 1.24x real. A per-part clamp stays a round-20
+  candidate.
+- The trigger behind the Pinterest 498 skip is not
+  reproduced. The same steps on the VM with live yt-dlp
+  (1280p base, preserve aside, 1920p upgrade) succeed: the
+  fresh 1920p file lands at the base name (4,147,791 bytes)
+  in ~5 s. The PC run ended skipped in 4.7 s with a 0-byte
+  .part instead, so the trigger is tunnel- or
+  version-specific (bundled yt-dlp 2026.11.23 vs 2026.12.06
+  here). The skip itself is now harmless (see the fix
+  above); finding the trigger needs a PC-side capture of the
+  run's yt-dlp output, a round-20 human-test item.
+- An image-only Pinterest pin still needs its page fetch to
+  work. Pin 244812929739519212 is image-only (verified live:
+  yt-dlp fails "No video formats found!", the page carries
+  no video markers, and the resolver extracts the picture).
+  The resolver already worked on live page HTML; the in-app
+  failure was the page fetch on the first route (30.2 s fits
+  the extractor failing plus one 20 s curl timeout), so the
+  fetch now rides the route ladder (tunnel, system proxy,
+  fresh draw, 45 s bound). Whether the ladder actually
+  reaches the page on the PC's tunnel is unverified here -
+  it needs a human test on the PC.
+
 ## [6.1.18] - 2026-12-08
 
 Round 18: the round-17 human test's five follow-ups - the base

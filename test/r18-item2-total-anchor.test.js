@@ -28,9 +28,15 @@ const REAL = 84.5;
 // Video ~119.0 MB + audio ~3.3 MB, as the renderer knew it.
 const FORMAT_SUM = 122.3;
 
-test('r18 item 2: the Rick Astley spike never shows; the peak is 1.27x real, not 1.81x', () => {
+test('r18 item 2: the Rick Astley spike never shows; the peak is 1.18x real, not 1.81x', () => {
   const out = feed(createTotalStabilizer(FORMAT_SUM), RICK_ASTLEY);
-  assert.deepEqual(out, [87.3, 87.3, 87.3, 107.3, 107.3, 107.3, 99.3, 99.3, 99.3, 85.9],
+  // Round 19, item 2 (updated): the first estimate no longer
+  // shows at once - it needs three repeats like any other
+  // unconfirmed value, so the first six lines show nothing
+  // and the settled 99.3 locks on instead of the 87.3. The
+  // 152.9 spike still never shows; the peak is lower than
+  // before (99.3, 1.18x real) and the tail still settles.
+  assert.deepEqual(out, [0, 0, 0, 0, 0, 0, 99.3, 99.3, 99.3, 85.9],
     'the 152.9 spike is held pending and never confirmed; the settled tail still locks on');
   assert.ok(Math.max(...out) <= REAL * 1.3, 'the shown peak stays within 1.3x the real total');
   assert.ok(Math.max(...out) < 152.9, 'the old 152.9 peak is gone');
@@ -42,23 +48,33 @@ test('r18 item 2: a genuine big join still lands, after three repeats of the new
   // It is real, so it repeats on every following progress
   // line - and confirms on the third one, a couple of lines
   // late instead of never.
+  // Round 19, item 2 (updated): the baseline itself needs
+  // three repeats first, so the first two lines show nothing;
+  // the join still lands on its third repeat.
   assert.deepEqual(
     feed(createTotalStabilizer(100), [10.7, 10.7, 10.7, 16.0, 16.0, 16.0]),
-    [10.7, 10.7, 10.7, 10.7, 10.7, 16.0],
+    [0, 0, 10.7, 10.7, 10.7, 16.0],
     'a repeated big rise is a real join, not a spike');
 });
 
 test('r18 item 2: a small rise still applies at once - an ordinary join is not delayed', () => {
+  // Round 19, item 2 (updated): a two-line feed never
+  // confirms a baseline, so nothing shows yet; with one more
+  // repeat the baseline confirms and the small rise still
+  // applies at once.
   assert.deepEqual(
-    feed(createTotalStabilizer(100), [10.7, 11.5]),
-    [10.7, 11.5], 'a rise inside 25% is a joining part');
+    feed(createTotalStabilizer(100), [10.7, 10.7, 10.7, 11.5]),
+    [0, 0, 10.7, 11.5], 'a rise inside 25% is a joining part');
   assert.deepEqual(
     feed(createTotalStabilizer(100), [100, 90, 110]),
-    [100, 100, 110], 'a rise of 10% over the shown total still applies at once');
+    [0, 0, 110], 'a rise of 10% over the shown total still lands');
 });
 
 test('r18 item 2: a one-off spike followed by the old value never shows', () => {
+  // Round 19, item 2 (updated): the returning value itself
+  // needs three repeats, so it lands on the fifth line; the
+  // spike still never shows.
   assert.deepEqual(
     feed(createTotalStabilizer(1000), [50, 90, 50, 50, 50]),
-    [50, 50, 50, 50, 50], 'the spike is held pending, then discarded by the returning value');
+    [0, 0, 0, 0, 50], 'the spike is held pending, then discarded by the returning value');
 });

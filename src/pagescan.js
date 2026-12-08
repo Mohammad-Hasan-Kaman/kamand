@@ -474,6 +474,25 @@ function isLeafActivityPage(url) {
 }
 
 /**
+ * Where the in-app login window opens for a target URL (round 19,
+ * item 15): the target page itself, or a learned sign-in host's
+ * root - except Vimeo, whose sign-in lives at /log_in. The
+ * detail page's "Log in on the site" button opened the video
+ * page itself (https://vimeo.com/76979871), not a sign-in page,
+ * so the button's label promised a login page it never opened.
+ * The window still watches the target URL's host for the
+ * sign-in's arrival, so opening the real login page changes
+ * nothing about the watch - only where the window starts.
+ */
+function scanLoginOpenUrl(url, learnedHosts) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return String(url || ''); }
+  if (host === 'vimeo.com' || host === 'www.vimeo.com') return 'https://vimeo.com/log_in';
+  const learned = learnedHosts && learnedHosts[host];
+  return learned ? 'https://' + learned + '/' : String(url || '');
+}
+
+/**
  * Does the page link to a login page of its own site? (v5.0)
  * Some sites - an academy front page is the shape that bit us -
  * carry no files and no login form themselves; they only LINK to
@@ -1060,7 +1079,7 @@ const pageScanApi = {
   scanKindOf, scanExtOf, scanNameOf, scanResolve, parsePageFiles, parseFollowLinks,
   mergeFollowItems, webFileRetryDelayMs, webFileShouldRetry, runResumable, webFileResumeAction,
   parseContentRange,
-  hasLoginLink, isLoginRequiredError, isTransferPage, scanOutcome,
+  hasLoginLink, isLoginRequiredError, isTransferPage, scanOutcome, scanLoginOpenUrl,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
   probeSignInForm, updateCredBuffer,

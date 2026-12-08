@@ -21,13 +21,13 @@
 
       <nav class="nav" id="main-nav">
         <div class="nav-group" data-i18n="groupMain"></div>
-        <button class="nav-btn" data-page="home"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
+        <button class="nav-btn" data-page="home" data-i18n-title="navHome" data-i18n-aria="navHome"><span class="nav-ico" data-ico="home"></span><span data-i18n="navHome"></span></button>
         <div class="nav-group" data-i18n="groupLibrary"></div>
-        <button class="nav-btn" data-page="queue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
-        <button class="nav-btn" data-page="library"><span class="nav-ico" data-ico="library"></span><span data-i18n="navLibrary"></span></button>
+        <button class="nav-btn" data-page="queue" data-i18n-title="navQueue" data-i18n-aria="navQueue"><span class="nav-ico" data-ico="queue"></span><span data-i18n="navQueue"></span><span class="badge" id="queue-badge" hidden>0</span></button>
+        <button class="nav-btn" data-page="library" data-i18n-title="navLibrary" data-i18n-aria="navLibrary"><span class="nav-ico" data-ico="library"></span><span data-i18n="navLibrary"></span></button>
         <div class="nav-group" data-i18n="groupSystem"></div>
-        <button class="nav-btn" data-page="settings"><span class="nav-ico" data-ico="settings"></span><span data-i18n="navSettings"></span></button>
-        <button class="nav-btn" data-page="about"><span class="nav-ico" data-ico="info"></span><span data-i18n="navAbout"></span></button>
+        <button class="nav-btn" data-page="settings" data-i18n-title="navSettings" data-i18n-aria="navSettings"><span class="nav-ico" data-ico="settings"></span><span data-i18n="navSettings"></span></button>
+        <button class="nav-btn" data-page="about" data-i18n-title="navAbout" data-i18n-aria="navAbout"><span class="nav-ico" data-ico="info"></span><span data-i18n="navAbout"></span></button>
       </nav>
 
       <div class="sidebar-foot">
@@ -47,7 +47,7 @@
             <button class="seg-btn" data-theme-pick="light" data-i18n-title="themeLight"><span class="seg-ico" data-ico="sun"></span></button>
             <button class="seg-btn" data-theme-pick="system" data-i18n-title="themeSystem"><span class="seg-ico" data-ico="monitor"></span></button>
           </div>
-          <select class="lang-select" id="lang-select" aria-label="language">
+          <select class="lang-select" id="lang-select" aria-label="language" data-i18n-title="language">
             <option value="fa">فارسی</option>
             <option value="en">English</option>
             <option value="de">Deutsch</option>
@@ -310,20 +310,6 @@
           <div class="settings-grid">
             <div class="card set-card">
               <h3 class="set-title" data-i18n="secGeneral"></h3>
-              <div class="set-row">
-                <div class="set-text"><label for="s-lang" data-i18n="language"></label></div>
-                <div class="set-control">
-                  <select id="s-lang">
-                    <option value="fa" data-i18n="langFa"></option>
-                    <option value="en" data-i18n="langEn"></option>
-                    <option value="de" data-i18n="langDe"></option>
-                    <option value="ar" data-i18n="langAr"></option>
-                    <option value="es" data-i18n="langEs"></option>
-                    <option value="ru" data-i18n="langRu"></option>
-                    <option value="zh" data-i18n="langZh"></option>
-                  </select>
-                </div>
-              </div>
               <div class="set-row">
                 <div class="set-text"><label for="s-theme" data-i18n="theme"></label></div>
                 <div class="set-control">

@@ -52,14 +52,15 @@ const feed = (s, seq) => seq.map((v) => s(v));
 test('r16 item 3: the observed jump sequence holds 144.7 until 81.8 repeats three times', () => {
   const s = createTotalStabilizer();
   const out = feed(s, [144.7, 125.4, 94.5, 77.9, 81.8, 81.8, 81.8]);
-  // The first line establishes the total; the lines after it
-  // hold 144.7 until the settled plateau locks in. Round 17
+  // Round 19, item 2 (updated): the first estimate no longer
+  // shows at once - it needs three repeats like any other
+  // unconfirmed value, so no line shows 144.7 at all. Round 17
   // widened the repeat band to ±10%, so 77.9 -> 81.8 counts as
-  // the same plateau and the lock lands on the second 81.8,
-  // one line earlier than the old ±1% band - the denominator
-  // still never jumps, and the final value is still correct.
-  assert.deepEqual(out, [144.7, 144.7, 144.7, 144.7, 144.7, 81.8, 81.8]);
-  assert.equal(out.filter((v) => v === 144.7).length, 5, 'five lines show 144.7');
+  // the same plateau and the lock lands on the second 81.8 -
+  // the denominator still never jumps, and the final value is
+  // still correct.
+  assert.deepEqual(out, [0, 0, 0, 0, 0, 81.8, 81.8]);
+  assert.equal(out.filter((v) => v === 144.7).length, 0, 'no line shows the unconfirmed first estimate');
   assert.equal(out[out.length - 1], 81.8, 'the final value is the correct one');
 });
 
@@ -73,7 +74,10 @@ test('r16 item 3: the HLS balloon locks onto the settled total, not the peak', (
   // 12), so it is held pending and never confirms - the
   // display holds 12 instead of showing 24, and the settled
   // 6.18 still wins in the end.
-  assert.deepEqual(out, [12, 12, 12, 12, 6.18]);
+  // Round 19: the first estimate no longer shows at once
+  // either, so the display shows nothing until the settled
+  // 6.18 confirms on its third repeat.
+  assert.deepEqual(out, [0, 0, 0, 0, 6.18]);
   assert.equal(out[out.length - 1], 6.18, 'the 47 MB phantom peak is never the final total');
 });
 
@@ -81,16 +85,20 @@ test('r16 item 3: a genuine rise applies at once and a one-off dip does not stic
   const s = createTotalStabilizer();
   // A joining part raises the total legitimately (video done,
   // audio joins: ~10.7 MB -> ~11.5 MB inside one bucket).
-  assert.deepEqual(feed(s, [10.7, 11.5]), [10.7, 11.5]);
+  // Round 19, item 2 (updated): a two-line feed never
+  // confirms a baseline, so nothing shows yet; with one more
+  // repeat the baseline confirms and the joining part still
+  // applies at once.
+  assert.deepEqual(feed(s, [10.7, 10.7, 10.7, 11.5]), [0, 0, 10.7, 11.5]);
   // A single lower line, then a rise again: the dip never
-  // shows, and the rise is not held back by the pending dip.
+  // shows, and the rise lands on its third repeat.
   const t = createTotalStabilizer();
-  assert.deepEqual(feed(t, [100, 90, 110]), [100, 100, 110]);
+  assert.deepEqual(feed(t, [100, 90, 110]), [0, 0, 110]);
   // Values within ±10% of each other count as the same value
   // for the three-repeat rule (round 17: the old ±1% band never
   // locked onto a wobbling settled total).
   const u = createTotalStabilizer();
-  assert.deepEqual(feed(u, [100, 50.4, 50, 50.2]), [100, 100, 100, 50.2]);
+  assert.deepEqual(feed(u, [100, 50.4, 50, 50.2]), [0, 0, 0, 50.2]);
 });
 
 test('r16 item 3: the run wires one stabilizer per run and derives pct from it', () => {

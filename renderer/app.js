@@ -184,6 +184,10 @@ function applyStrings() {
   document.documentElement.dir = RTL ? 'rtl' : 'ltr';
   qsAll('[data-i18n]').forEach((el) => { const v = T[el.dataset.i18n]; if (v) el.textContent = v; });
   qsAll('[data-i18n-title]').forEach((el) => { const v = T[el.dataset.i18nTitle]; if (v) el.title = v; });
+  // Round 19, item 16: the nav buttons carry their label in a
+  // span, so a screen reader saw an icon-only button with no
+  // name - the same key now names the button too.
+  qsAll('[data-i18n-aria]').forEach((el) => { const v = T[el.dataset.i18nAria]; if (v) el.setAttribute('aria-label', v); });
   qs('#page-title').textContent = T[NAV_KEYS[page]] || '';
   qs('#home-url').placeholder = T.homeInputPh || '';
   qs('#search-input').placeholder = T.searchPlaceholder || '';
@@ -193,7 +197,6 @@ function applyStrings() {
   const scanUrl = qs('#scan-url'); if (scanUrl) scanUrl.placeholder = T.scanInputPh || '';
   const siteUrl = qs('#site-url'); if (siteUrl) siteUrl.placeholder = T.scanInputPh || '';
   const langSel = qs('#lang-select'); if (langSel) langSel.value = LANG;
-  const sel = qs('#s-lang'); if (sel) sel.value = LANG;
   if (page === 'platform' && curPlatform) {
     qs('#page-title').textContent = T[curPlatform.nameKey] || '';
     // The platform header is baked markup (name + note), not
@@ -500,6 +503,11 @@ function enqueue(input) {
     scKind: FL.soundCloudKind(input.originUrl || url, input.infoType),
     playlistTitle: input.playlistTitle || '',
     status: 'queued', pct: 0, downloadedKb: 0, totalKb: 0, speedKb: 0, eta: '', error: '',
+    // Round 19, items 6/17: per-attempt clocks, set by the pump
+    // when the job starts (0 until then). startedAt feeds the
+    // "starting download" elapsed time; lastProgressAt feeds the
+    // stalled-tail check in paintJobProgress.
+    startedAt: 0, lastProgressAt: 0,
     ...jobOptions(input),
     ...(input.subsMode ? { subsMode: input.subsMode } : {}),
     ...(input.thumbMode ? { thumbMode: input.thumbMode } : {}),
@@ -643,6 +651,13 @@ async function pump() {
       for (const j of batch) {
         j.status = 'downloading';
         j.retryAt = 0;
+        // Round 19, item 17: the attempt's own clock - the row's
+        // "starting download" state counts from here, and the
+        // staleness check in paintJobProgress counts from the
+        // last progress line. Both reset per attempt, never
+        // carried over a retry.
+        j.startedAt = Date.now();
+        j.lastProgressAt = 0;
         // Route per job (v4.1): an explicit route flip (geo-block
         // retry) pins direct; otherwise the URL's policy decides
         // (v6.0.0: the measured per-site policy under the user's
@@ -717,7 +732,11 @@ async function pump() {
           }, j.route);
         } catch (e) {
           j.status = 'failed';
-          j.error = String(e && e.message || e).slice(0, 240);
+          // Round 19, item 9: the invoke rejection used to land
+          // raw on the row ("Error invoking remote method
+          // 'yt:download': Error: tunnel-unavailable") - it goes
+          // through the same human mapping as engine errors.
+          j.error = terminalErrorText(j, String(e && e.message || e));
           paintJob(j);
           pushHistory(j);
         }
@@ -750,6 +769,12 @@ function pushHistory(j) {
  * route that failed.
  */
 function terminalErrorText(j, em) {
+  // Round 19, item 9: a queue row showed the raw IPC rejection
+  // ("Error invoking remote method 'yt:download': Error:
+  // tunnel-unavailable") - strip the invoke prefix and the bare
+  // "Error:" first, then map the known engine failures to short
+  // human words below; the raw text never stays the main message.
+  em = String(em || '').replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, '');
   if (/integrity check failed/i.test(em)) {
     return T.playIntegrity || em.slice(0, 240);
   }
@@ -757,6 +782,22 @@ function terminalErrorText(j, em) {
     && /aria2c exited|curl download failed|curl: \(|HTTP 403|HTTP 404|errorCode=22|status=403|timed out|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(em)) {
     return T.playRouteHint || em.slice(0, 240);
   }
+  // Round 19, item 9: known engine failures, in the user's own
+  // words. The tunnel-not-ready code is the zombie-row text from
+  // the round-19 hunt; the 451 is TikTok's tunnel-egress refusal
+  // (gated on TikTok, so another site's 451 never borrows the
+  // wording); "No video formats found" is the Pinterest pin with
+  // no video - other hosts fall back to the existing no-media
+  // string, since YouTube answers the same words while rotating
+  // clients. A timeout is a slow fetch, not a wrong link.
+  if (/tunnel-unavailable/.test(em)) return T.errTunnelNotReady || em.slice(0, 240);
+  if (/451|Unavailable For Legal Reasons/.test(em) && ((j && j.platform === 'tiktok') || /TikTok/i.test(em))) return T.errTikTokBlocked || em.slice(0, 240);
+  if (/No video formats found/i.test(em)) {
+    return ((j && j.platform === 'pinterest') || /Pinterest/i.test(em))
+      ? (T.errNoVideoFormats || em.slice(0, 240))
+      : (T.noMediaFound || em.slice(0, 240));
+  }
+  if (/timed out|ETIMEDOUT|\btimeout\b/i.test(em)) return T.errFetchTimeout || em.slice(0, 240);
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
   if (/^rename-failed/.test(em)) return T.renameFailedHint || em.slice(0, 240);
   if (/Sign in to confirm|not a bot/i.test(em)) return T.botCheckHint || em.slice(0, 240);
@@ -793,6 +834,7 @@ K.onYtEvent((e) => {
     const rawSpeed = e.speed || 0;
     j.speedEma = j.speedEma ? Math.round(j.speedEma * 0.7 + rawSpeed * 0.3) : rawSpeed;
     j.speedKb = j.speedEma; j.eta = zeroEta(e.eta) ? '' : (e.eta || '');
+    j.lastProgressAt = Date.now();
     paintJobProgress(j);
     updateOverall();
     // The Automatic concurrency sampler (v6.1.0): a lone
@@ -980,13 +1022,23 @@ function paintJob(j) {
     b.addEventListener('click', fn);
     act.appendChild(b);
   };
+  // Round 19, item 7: cancel used to be an icon-only "x" the
+  // human test could not find - an active job now gets a labelled
+  // text button instead, so cancel is visible without hovering
+  // for a tooltip. Pause keeps its icon button, unchanged.
+  const mkText = (label, fn, title) => {
+    const b = document.createElement('button');
+    b.className = 'btn btn-small'; b.textContent = label; if (title) b.title = title;
+    b.addEventListener('click', fn);
+    act.appendChild(b);
+  };
   if (j.status === 'downloading' || j.status === 'merging') mk('pause', () => pauseJob(j), T.pause);
   if (j.status === 'paused' || j.status === 'failed' || j.status === 'canceled') mk('play', () => resumeJob(j), j.status === 'failed' ? T.retry : T.resume);
   if (j.status === 'queued') {
     mk('up', () => bumpPriority(j, 1), T.priorityUp);
     mk('down', () => bumpPriority(j, -1), T.priorityDown);
   }
-  if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mk('x', () => cancelJob(j), T.cancel);
+  if (['queued', 'downloading', 'merging', 'paused'].includes(j.status)) mkText(T.cancel, () => cancelJob(j), T.cancel);
   mk('folder', () => K.openFolder(j.fileDir || j.outDir || downloadsDir), T.openFolder);
   if (['done', 'skipped', 'failed', 'canceled'].includes(j.status)) mk('trash', () => removeJob(j), T.remove);
   paintJobProgress(j);
@@ -1019,11 +1071,47 @@ function paintJobProgress(j) {
   // and the terminal branches below clear the stored values too.
   const running = j.status === 'downloading' || j.status === 'merging';
   qs('[data-f="fill"]', el).style.width = (j.pct || 0) + '%';
+  // Round 19, item 6: a merging job's numbers are frozen by
+  // definition - the bytes are all in, only the final file is
+  // being built - so the row shows no pct, sizes, speed or ETA
+  // next to "building final file"; the bar keeps its position.
+  if (j.status === 'merging') {
+    qs('[data-f="pct"]', el).textContent = '';
+    qs('[data-f="sizes"]', el).textContent = '';
+    qs('[data-f="speed"]', el).textContent = '';
+    qs('[data-f="eta"]', el).textContent = '';
+    return;
+  }
+  // Round 19, item 17: a download with no bytes and no total yet
+  // is still starting, not "0%" - say so, with the time since
+  // the pump started this attempt.
+  if (j.status === 'downloading' && !(j.downloadedKb > 0) && !(j.totalKb > 0)) {
+    qs('[data-f="pct"]', el).textContent = j.startedAt
+      ? `${T.downloadStarting || ''} ${scanElapsedText(Date.now() - j.startedAt)}`
+      : (T.downloadStarting || '');
+    qs('[data-f="sizes"]', el).textContent = '';
+    qs('[data-f="speed"]', el).textContent = '';
+    qs('[data-f="eta"]', el).textContent = '';
+    return;
+  }
+  // Round 19, item 6 (stalled tail): a downloading job that has
+  // sent no progress line for 15 s shows its last speed and ETA
+  // as if they were live - Big Buck Bunny sat at "99% | 4.2 MB/s |
+  // 02:00 left" for 40+ s with no new line. The counts stay (they
+  // are the last known facts); the rates go, they imply motion.
+  const stale = j.status === 'downloading' && j.lastProgressAt && (Date.now() - j.lastProgressAt > 15000);
   qs('[data-f="pct"]', el).textContent = running ? Math.floor(j.pct || 0) + '%' : '';
   qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : '';
-  qs('[data-f="speed"]', el).textContent = running && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
-  qs('[data-f="eta"]', el).textContent = running && j.eta ? `${T.eta}: ${j.eta}` : '';
+  qs('[data-f="speed"]', el).textContent = running && !stale && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
+  qs('[data-f="eta"]', el).textContent = running && !stale && j.eta ? `${T.eta}: ${j.eta}` : '';
 }
+// Round 19, item 6: the staleness above only matters if the row is
+// repainted while no progress line arrives - a 5 s ticker repaints
+// downloading rows so a stalled tail drops its frozen speed and ETA
+// instead of wearing them for minutes.
+setInterval(() => {
+  for (const j of jobs.values()) if (j.status === 'downloading') paintJobProgress(j);
+}, 5000);
 
 /**
  * Display order mirrors start order (priority desc, insertion asc).
@@ -1132,13 +1220,25 @@ function updateQueueChrome() {
 }
 function updateOverall() {
   paintPlaylistHeads();
-  const act = [...jobs.values()].filter((j) => ['downloading', 'merging', 'queued', 'done', 'skipped'].includes(j.status));
+  // Round 19, item 20: the old bar averaged per-row pct and
+  // counted a skipped row as 100% - one skipped row alone read
+  // "overall 100%" with zero bytes moved, and a skipped row plus
+  // a 61% download read 80%. The bar is now byte-based over jobs
+  // with a known total, skipped rows are not counted at all, and
+  // the line hides when nothing measurable is running instead of
+  // claiming a percentage. A finished job counts its whole total
+  // (its downloaded counter is video bytes only, per the hunt).
+  const counted = [...jobs.values()].filter((j) =>
+    ['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status) && (j.totalKb > 0));
   const wrap = qs('#queue-overall');
-  if (!act.length) { wrap.hidden = true; return; }
+  if (!counted.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
-  // Round 14, item 1: a skipped job is finished work (100%),
-  // like a fresh download - it must not drag the overall bar.
-  const pct = act.reduce((a, j) => a + ((j.status === 'done' || j.status === 'skipped') ? 100 : j.pct || 0), 0) / act.length;
+  let doneBytes = 0; let totalBytes = 0;
+  for (const j of counted) {
+    totalBytes += j.totalKb;
+    doneBytes += j.status === 'done' ? j.totalKb : Math.min(j.downloadedKb || 0, j.totalKb);
+  }
+  const pct = totalBytes > 0 ? (doneBytes / totalBytes) * 100 : 0;
   qs('#queue-overall-fill').style.width = pct + '%';
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
@@ -2856,6 +2956,17 @@ function friendlyError(raw, url) {
   // the route is dead, not the link. Say the wait ended, not
   // that the link is wrong.
   if (/info-timeout/.test(m)) return T.infoTimeout || m;
+  // Round 19, item 9: the same known engine failures, mapped
+  // here for the detail page as terminalErrorText maps them for
+  // queue rows - the raw extractor text never stays the answer.
+  if (/tunnel-unavailable/.test(m)) return T.errTunnelNotReady || m;
+  if (/451|Unavailable For Legal Reasons/.test(m) && (/TikTok/i.test(m) || /tiktok/i.test(String(url || '')))) return T.errTikTokBlocked || m;
+  if (/No video formats found/i.test(m)) {
+    return (/Pinterest/i.test(m) || /pinterest/i.test(String(url || '')))
+      ? (T.errNoVideoFormats || m)
+      : (T.noMediaFound || m);
+  }
+  if (/timed out|ETIMEDOUT|\btimeout\b/i.test(m)) return T.errFetchTimeout || m;
   // Round 15, item 1: a cancelled check says it was cancelled,
   // never the generic fetch failure.
   if (/info-cancelled/.test(m)) return T.fetchCancelled || m;
@@ -2915,8 +3026,7 @@ function mountLoginOffer(mount, url, errText) {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      const learned = scanLoginHosts[scanHostOf(url)];
-      const openUrl = learned ? 'https://' + learned + '/' : url;
+      const openUrl = PSC.scanLoginOpenUrl(url, scanLoginHosts);
       await runScanLogin(openUrl, url, (res) => {
         if (!res || res.loggedIn) {
           detailScanHosts.add(scanHostOf(url));
@@ -3007,6 +3117,14 @@ async function startFetch(raw, dest, from) {
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
   setFetchRunningUi(true);
+  // Round 19, item 4: a slow fetch looks frozen - the line
+  // never moves while the engine call runs, so "still loading"
+  // reads the same as a stuck page. Tick the elapsed seconds
+  // onto the line until this fetch no longer owns the page.
+  const fetchT0 = Date.now();
+  const fetchTick = setInterval(() => {
+    if (mySeq === fetchSeq) status.textContent = `${T.fetchingInfo} ${scanElapsedText(Date.now() - fetchT0)}`;
+  }, 1000);
   try {
     // A shallow copy: accountOpts may hand back a stored entry,
     // and the fromScan flag below must not leak into settings.
@@ -3111,6 +3229,7 @@ async function startFetch(raw, dest, from) {
     status.hidden = false; status.className = 'status-line err';
     status.textContent = friendlyError(e && e.message, url);
   } finally {
+    clearInterval(fetchTick);
     if (mySeq === fetchSeq) setFetchRunningUi(false);
   }
 }
@@ -3232,8 +3351,7 @@ async function runScanLogin(openUrl, targetUrl, afterLogin) {
 }
 qs('#scan-login-btn').addEventListener('click', async () => {
   const targetUrl = qs('#scan-url').value.trim();
-  const learned = scanLoginHosts[scanHostOf(targetUrl)];
-  await runScanLogin(learned ? 'https://' + learned + '/' : targetUrl, targetUrl);
+  await runScanLogin(PSC.scanLoginOpenUrl(targetUrl, scanLoginHosts), targetUrl);
 });
 /* The manual route to the same window: sign-in happens on
  * another site, the user names it, and the window opens there
@@ -3749,16 +3867,16 @@ qs('#s-conc').addEventListener('change', async (e) => {
 // per platform on its page and per download in the preview. A
 // stored defaultQuality from older versions is simply never
 // read again.
+// Round 19, item 16: the Settings language row is gone too -
+// the header's #lang-select is the one language control now, so
+// there is no second select to keep in sync. Its change
+// listener lives with the other topbar controls below.
 /* (The clipboard link catcher toggle that lived here was removed
  * with the feature in v4.10, at the owner's order.) */
 // v4.6: the IDM-style download settings that used to live here
 // (concurrency, speed limit, retry count, the start scheduler)
 // are gone from Settings - the values are core policy on cfg and
 // the scheduler is removed. See the download-core note above pump().
-qs('#s-lang').addEventListener('change', async (e) => {
-  const r = await K.langSet(e.target.value);
-  if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); renderConnCards(); }
-});
 /* The v4.2 personalization block (accent presets, density,
  * thumbnail size, Home section toggles, start page) was removed in
  * v4.5 at the owner's order: the design keeps its one built-in
@@ -3898,7 +4016,19 @@ async function loadVersions() {
   // as 'queued' sat in the queue forever after a restart - every other
   // pump() call site is an enqueue or a download event that never comes
   // for a restored job.
-  pump();
+  // Round 19, item 1: not before the tunnel settles. The boot
+  // pump used to fire while proxy was still '', so in tunnel
+  // mode every restored job spawned with route '' and failed at
+  // once with tunnel-unavailable - one zombie failed row per
+  // launch. When the tunnel comes up, the tunnel-status
+  // handler pumps on its own; the bounded fallback pumps
+  // anyway, so a tunnel that never settles cannot strand the
+  // queue - those jobs then fail honestly, with retry buttons.
+  if (R.shouldHoldBootPump(cfg.connMode, proxy, net.state, [...jobs.values()].some((j) => j.status === 'queued'))) {
+    setTimeout(() => pump(), R.BOOT_PUMP_TUNNEL_WAIT_MS);
+  } else {
+    pump();
+  }
   // The app always starts on Home (the v4.2 start-page choice was
   // removed with the rest of personalization in v4.5).
   go('home');

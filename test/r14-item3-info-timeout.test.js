@@ -8,8 +8,8 @@
  * withRouteFallback (a second full attempt on the other route) -
  * up to ~12 minutes of "fetching info" with no error at all, and
  * a TikTok fetch was still spinning past 2:53. Now the whole
- * fetch ends inside INFO_TIMEOUT_MS (180 s) with 'info-timeout':
- * each route gets the time left as its budget, the main process
+ * fetch ends inside INFO_TIMEOUT_MS (60 s since round 19, item
+ * 10; was 180 s) with 'info-timeout': each route gets the time left as its budget, the main process
  * spends no second budget on the other route, and the detail page
  * does not probe the other endpoint after a timeout. Cancelling
  * the check is untouched (the renderer only abandons its own
@@ -35,8 +35,12 @@ function makeSvc() {
   return new YtdlpService('/nonexistent-vendor-dir');
 }
 
-test('r14 item 3: the budget is 180 s, exported for the tests and the report', () => {
-  assert.equal(INFO_TIMEOUT_MS, 180000);
+test('r14 item 3: the budget is 60 s, exported for the tests and the report', () => {
+  // Round 19, item 10: was 180 s - a fetch that finds nothing
+  // in 90 s is already lost (slowest successful cold fetch in
+  // the round-19 hunt: 38.3 s), and 180 s left the page frozen
+  // on one line for a minute and a half past that.
+  assert.equal(INFO_TIMEOUT_MS, 60000);
 });
 
 test('r14 item 3: a past deadline stops the ladder before any attempt', async () => {

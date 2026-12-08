@@ -33,16 +33,18 @@ const PLAYER_CLIENTS = ['tv', 'ios', 'web_safari'];
  * Round 14, item 3: the whole info fetch - every route the ladder
  * tries, including the main process's second attempt - must end
  * inside this budget with a plain 'info-timeout' error instead of
- * spinning on "fetching info" until the user gives up. 180 s: a
- * single route's rotation race is capped at 90 s, so two full
- * routes get their chance (a cold tunnel fetch measured ~45 s;
- * the second route is the known-good recovery for a dead first
- * one), and the third and fourth draws - the ones that stretched
- * a TikTok fetch past 2:53 with no error at all - never start.
- * A healthy fetch finishes in seconds, so the budget only cuts
- * ladders that were already lost.
+ * spinning on "fetching info" until the user gives up. 60 s (round
+ * 19, item 10; was 180 s): a fetch that finds nothing in 90 s is
+ * already lost - the slowest successful cold fetch in the round-19
+ * hunt was 38.3 s - and the 180 s budget left the page frozen on
+ * one line for a minute and a half past that. A single route's
+ * rotation race is capped at 90 s, so the budget, not the race,
+ * is now the binding limit; the second route still gets its
+ * chance inside it when the first fails fast. A healthy fetch
+ * finishes in seconds, so the budget only cuts ladders that
+ * were already lost.
  */
-const INFO_TIMEOUT_MS = 180000;
+const INFO_TIMEOUT_MS = 60000;
 
 function isBotWall(msg) {
   const m = String(msg || '');
@@ -225,6 +227,33 @@ function isInfoRetryable(msg, youtube) {
 }
 
 /**
+ * Aggregate one total per destination file (round 19, item 2
+ * remainder): yt-dlp re-prints a Destination line when it
+ * restarts a file inside one run, so the same file can hold two
+ * part slots - summing both counted its total twice (the
+ * verifier already dedupes destinations the same way). The
+ * latest slot per destination wins; a slot with no destination
+ * (progress before the first Destination line) counts once.
+ * Each part contributes its LATEST estimate (finalKb), not its
+ * biggest (totalKb): HLS/DASH totals balloon mid-download.
+ * Pure (no I/O), exported for the unit test.
+ */
+function sumPartTotals(parts, partDests) {
+  const seen = new Set();
+  let tot = 0;
+  let down = 0;
+  for (let i = (parts || []).length - 1; i >= 0; i--) {
+    const d = partDests ? partDests[i] : '';
+    if (d) { if (seen.has(d)) continue; seen.add(d); }
+    const p = parts[i] || {};
+    const t = p.finalKb || p.totalKb || 0;
+    tot += t;
+    down += Math.min(p.downKb || 0, t);
+  }
+  return { tot, down };
+}
+
+/**
  * Round 16, item 3: a stabilizer for the queue row's
  * "downloaded / total". yt-dlp's per-part total estimate jumps
  * mid-download (observed: 144.7 -> 125.4 -> 94.5 -> 77.9 ->
@@ -275,6 +304,16 @@ function isInfoRetryable(msg, youtube) {
  * considered and rejected: yt-dlp's percentage is computed
  * from the same estimate, so downloaded / pct just reproduces
  * the estimate - it cannot bound it from above.
+ *
+ * Round 19, item 2: the first estimate showed at once, so a
+ * loose first line (round 18, Rick Astley 720p: 43.7 MB
+ * against a real 30.0 MB file, 1.53x) displayed unconfirmed.
+ * The first value now needs the same evidence a dip or a big
+ * rise needs - three repeats inside ±10% - before it shows:
+ * the 43.7 spike never repeats (31.1 follows) and never
+ * shows, and the settled 30.5 locks on instead. The total
+ * appears a couple of progress lines late; a download that
+ * ends before then simply completes without ever showing one.
  */
 function createTotalStabilizer(capBytes) {
   const cap = Number(capBytes) || 0;
@@ -289,11 +328,10 @@ function createTotalStabilizer(capBytes) {
   return (estimate) => {
     let est = Number(estimate) || 0;
     if (est <= 0) return shown;
-    if (!shown) {
-      first = est;
-      shown = Math.min(est, ceiling());
-      return shown;
-    }
+    // Round 19, item 2: the first estimate no longer shows at
+    // once - with shown still 0 it falls through to the repeat
+    // gate below, like any other unconfirmed value.
+    if (!first) first = est;
     if (est > ceiling()) est = ceiling();
     if (est >= shown) {
       // Round 18, item 2: a small rise is a joining part and
@@ -439,6 +477,12 @@ class YtdlpService extends EventEmitter {
     this._ffmpeg = null;
     this._aria2 = undefined;
     this._jobs = new Map(); // id -> child process
+    // Round 19, item 14: ids between the double-spawn guard and
+    // the first spawn - the guard below used to check _jobs only,
+    // but _jobs is filled inside run(), after the async skip
+    // check, so two calls for one id both passed it and spawned
+    // two identical yt-dlp processes.
+    this._startingJobs = new Set();
     // Cancellation registry (v5.0.4, team review F1/F2): every run of
     // download()/_downloadFile() creates a fresh control object and
     // registers it here; cancel() flips its flag. Engine close/error
@@ -757,8 +801,8 @@ class YtdlpService extends EventEmitter {
     // Round 16, item 1b: a hook between attempts (tunnel
     // bring-up, up to 300 s in main, or the system-proxy probe)
     // used to run unbounded against the deadline - a slow tunnel
-    // start between routes could push the whole call past 180 s
-    // without ever producing info-timeout. Each hook now races
+    // start between routes could push the whole call past the
+    // budget without ever producing info-timeout. Each hook now races
     // the time left; on expiry it yields '' so the ladder moves
     // on, and a spent budget after the hook ends the ladder with
     // info-timeout. Without a deadline the race is skipped, so
@@ -767,10 +811,17 @@ class YtdlpService extends EventEmitter {
       const left = remainingMs();
       if (left === undefined) return hook();
       if (left <= 0) throw new Error('info-timeout');
-      return Promise.race([
-        hook(),
-        new Promise((res) => setTimeout(() => res(''), left)),
-      ]);
+      // The fallback timer is unref'd: once the race has
+      // settled it must not keep the process alive for the
+      // whole budget on its own (an info-timeout test file
+      // used to sit out the full 60 s after its assertions
+      // had already passed). Unref changes nothing while the
+      // call is live - the timer still fires on schedule.
+      const fallback = new Promise((res) => {
+        const t = setTimeout(() => res(''), left);
+        if (typeof t.unref === 'function') t.unref();
+      });
+      return Promise.race([hook(), fallback]);
     };
     const checkLeft = () => {
       const left = remainingMs();
@@ -1270,14 +1321,21 @@ class YtdlpService extends EventEmitter {
       }
     }
 
-    // best variant per height: prefer muxed (has audio), then highest bitrate.
-    // Height-less formats (Facebook sd/hd) group under their own
-    // format id instead of collapsing into one height-0 row.
+    // best variant per height: prefer muxed (has audio), then a
+    // format whose size is known (filesize/filesize_approx), then
+    // highest bitrate. Round 19, item 11: the old tbr-only score
+    // picked a bitrate-only rendition (Rick 2160p: format 625,
+    // tbr 19117, no size) while a sized rendition of the same
+    // height existed (401, 240 MB) - the button showed the
+    // tbr x duration guess, ~2x the file the download lands.
+    // A sized format's size is exact, and it is also the format
+    // the button downloads, so the label and the file agree.
     const byHeight = {};
     for (const f of formats) {
       const key = f.height || ('id:' + (f.format_id || ''));
       const muxed = f.acodec && f.acodec !== 'none';
-      const score = (muxed ? 1e6 : 0) + (f.tbr || f.fps || 0);
+      const sized = (f.filesize || f.filesize_approx) ? 1e6 : 0;
+      const score = (muxed ? 1e9 : 0) + sized + (f.tbr || f.fps || 0);
       const cur = byHeight[key];
       if (!cur || score > cur._s) { f._s = score; byHeight[key] = f; }
     }
@@ -1503,7 +1561,25 @@ class YtdlpService extends EventEmitter {
   }
 
   async _pinterestInfo(url, proxy, signal) {
-    const pin = await this._pinterestPin(url, proxy, signal);
+    // Round 19, item 19: the pin page used to be fetched on the
+    // first route only - a dead tunnel egress ended an image-only
+    // pin with yt-dlp's raw "No video formats found!" (30.2 s on
+    // the PC, pin 244812929739519212). The page fetch now rides
+    // the route ladder (tunnel, system proxy, fresh draw), so a
+    // walled egress is not the end of the pin; a page that no
+    // route serves still returns null, and the caller rethrows
+    // the original extractor error as before.
+    let pin = null;
+    try {
+      pin = await this._withTunnelFallback(async (routeProxy) => {
+        const p = await this._pinterestPin(url, routeProxy, signal);
+        if (!p) throw new Error('Connection timed out');
+        return p;
+      }, proxy, false, url, Date.now() + 45000);
+    } catch (e) {
+      if (e && e.message === 'info-cancelled') throw e;
+      pin = null;
+    }
     if (!pin) return null;
     return {
       type: 'image',
@@ -1980,6 +2056,26 @@ class YtdlpService extends EventEmitter {
     } else if (job.maxHeight) {
       const h = parseInt(job.maxHeight, 10);
       args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
+    } else if (job.requestedHeight) {
+      // Round 19, item 5 (hunt #5, critical): 'best' must
+      // download what the picker showed, not the true best. When
+      // the info fetch resolves with a degraded format list (top
+      // height 360p on a 2160p video), the picker labels the job
+      // "Best (360p)" and requestedHeight is 360 - but the
+      // default selector below ignored it and downloaded the true
+      // best (2160p av1, 732 MB) into a file tagged [360p],
+      // with a 35.9 MB ceiling (28.7 x 1.25) that froze the row
+      // at 99% for four minutes. Capping 'best' at the requested
+      // height makes the download match its label and its tag;
+      // for a complete info list the cap equals the true top
+      // height, so a normal download is unchanged. The relaxed
+      // retry form is capped the same way, or a retry would
+      // silently download the true best again. Explicit format
+      // picks and the playlist maxHeight cap above are unaffected.
+      const h = parseInt(job.requestedHeight, 10);
+      args.push('-f', relaxedFormat
+        ? `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`
+        : `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else {
       // Relaxed form (v6.1.3 fix, Pinterest video 2026-12-02): the
       // pinned mp4+m4a selector matches nothing on sites whose only
@@ -2174,8 +2270,27 @@ class YtdlpService extends EventEmitter {
     // probe is dropped with the flag. A failed or skipped move
     // keeps the old behaviour: the flag stays and the run
     // overwrites in place.
+    // Round 19, item 13: the preserved-aside path, so a run that
+    // ends without fetching anything can put the base file back
+    // instead of leaving it renamed as a [Np] variant. The
+    // restore also drops the empty .part the run opened at the
+    // base name - a 0-byte .part holds nothing to resume from.
+    // Only terminal paths call it (skipped, failed start,
+    // exhausted ladder): a run that landed media keeps the
+    // preserved file where it is.
+    let preserved = null;
+    const restorePreserved = () => {
+      if (!preserved) return;
+      const base = preserved.replace(/\s\[\d+p\](\.[^.]+)$/, '$1');
+      try {
+        if (base !== preserved && !fs.existsSync(base)) fs.renameSync(preserved, base);
+        const part = `${base}.part`;
+        if (fs.existsSync(part) && fs.statSync(part).size === 0) fs.rmSync(part, { force: true });
+      } catch (_) { /* the renamed file stays where it is */ }
+      preserved = null;
+    };
     if (forceOverwrite) {
-      const preserved = await this._preserveBaseBeforeUpgrade(job, outDir, preProbe).catch(() => null);
+      preserved = await this._preserveBaseBeforeUpgrade(job, outDir, preProbe).catch(() => null);
       if (preserved) { forceOverwrite = false; preProbe = null; }
     }
     // Round 14, item 2: a re-download at a LOWER quality than the
@@ -2199,7 +2314,13 @@ class YtdlpService extends EventEmitter {
     // re-entered while a spawn is in flight, and two yt-dlp processes on
     // one output file interleave their progress lines (the bar jumped
     // back and forth) and corrupt each other's .part files.
-    if (this._jobs.has(id)) return id;
+    // Round 19, item 14: the check used to cover _jobs only, but
+    // _jobs is filled inside run() - after the async skip check
+    // below - so two calls for one id both passed it. The marker
+    // is set here, synchronously, and cleared when run() takes
+    // the job over or when the skip shortcut returns instead.
+    if (this._jobs.has(id) || this._startingJobs.has(id)) return id;
+    this._startingJobs.add(id);
     const ctl = this._newCtl(id);
 
     const send = (e) => this.emit('event', { id, ...e, url: job.url, title: job.title });
@@ -2336,12 +2457,14 @@ class YtdlpService extends EventEmitter {
             if (!ctl.canceled) r = await fetchSubsOnce();
           }
           this._ctls.delete(id);
+          this._startingJobs.delete(id);
           if (ctl.canceled) return id;
           if (!r.ok) send({ type: 'warning', message: 'subtitles-failed' });
           send(doneEv);
           return id;
         }
         this._ctls.delete(id);
+        this._startingJobs.delete(id);
         if (ctl.canceled) return id;
         send(doneEv);
         return id;
@@ -2355,6 +2478,9 @@ class YtdlpService extends EventEmitter {
     // The HLS fragment recovery (v6.1.4, PIN1): at most once per job.
     let hlsRecovered = false;
     const run = (useAria, client) => {
+      // Round 19, item 14: this run owns the job from here - the
+      // _jobs entry below is the guard from now on.
+      this._startingJobs.delete(id);
       activeClient = client || null;
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
@@ -2438,15 +2564,12 @@ class YtdlpService extends EventEmitter {
         // whose total is unknown (live/HLS downloads), which used to
         // leave the watchdog blind until it killed a healthy job.
         lastProgress = Date.now();
-        let tot = 0;
-        let down = 0;
-        // Display total = the LATEST estimate per part (finalKb), not
-        // the biggest one ever seen (totalKb): HLS/DASH totals balloon
-        // mid-download (12 -> 47 MiB before settling at 6.18 for a
-        // 5.64 MiB file), and summing the maxima showed e.g. ~38 MB
-        // for a ~5.5 MB SoundCloud track (round 8, item 5). Each
-        // part's downloaded is clamped to its own display total.
-        for (const p of parts) { const t = p.finalKb || p.totalKb || 0; tot += t; down += Math.min(p.downKb || 0, t); }
+        // Round 19, item 2 remainder: one total per destination
+        // (see sumPartTotals) - a re-printed Destination line
+        // used to double-count the restarted file's total.
+        const summed = sumPartTotals(parts, partDests);
+        let tot = summed.tot;
+        let down = summed.down;
         if (!tot) return;
         // Round 16, item 3: the total on screen is the
         // stabilized one (see createTotalStabilizer), and pct
@@ -2572,6 +2695,7 @@ class YtdlpService extends EventEmitter {
           settled = true;
           if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
           this._ctls.delete(id);
+          restorePreserved();
           send({ type: 'error', message: `failed to start yt-dlp: ${(err && err.message) || err}` });
         }
       });
@@ -2649,6 +2773,7 @@ class YtdlpService extends EventEmitter {
           if (wall) {
             const failJob = () => {
               this._ctls.delete(id);
+              restorePreserved();
               send({ type: 'error', message: lastError || `exited with code ${code}` });
             };
             const tryFreshOrFail = () => {
@@ -2721,6 +2846,7 @@ class YtdlpService extends EventEmitter {
             return;
           }
           this._ctls.delete(id);
+          restorePreserved();
           send({ type: 'error', message: lastError || `exited with code ${code}` });
           return;
         }
@@ -2780,6 +2906,10 @@ class YtdlpService extends EventEmitter {
         // never fetched. A thumbnail re-fetch alone does not
         // clear it (see mediaAlready / mediaDownloaded above).
         const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: mediaAlready && !mediaDownloaded };
+        // Round 19, item 13: a run that moved 0 bytes of media
+        // must leave the disk as it found it - the preserved base
+        // goes back to its own name (see restorePreserved).
+        if (doneEv.skipped) restorePreserved();
         if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
         // The media is complete; subtitles follow as their own step. A
         // rate-limited (429) pass is retried once after a pause; any other
@@ -2960,8 +3090,10 @@ class YtdlpService extends EventEmitter {
     // from the picker for the check alone: it also steers the
     // format selector and gates the relaxed-format retry
     // (_usesDefaultFormat), so a display fact would change
-    // what gets downloaded. requestedHeight feeds only this
-    // check.
+    // what gets downloaded. requestedHeight feeds this check
+    // and, since round 19 item 5, caps the 'best' format
+    // selector too - deliberately, so a 'best' download
+    // matches the label the picker showed.
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return false;
@@ -3080,6 +3212,12 @@ class YtdlpService extends EventEmitter {
       const variant = names.find((n) => mediaRe.test(n) && n.includes(`[${vid}]`) && n.includes(`[${q}p]`));
       if (!variant) return false;
       stem = path.basename(variant).replace(/\.[^.]+$/, '');
+    } else {
+      // Round 19, item 13: the base may have been preserved
+      // aside as `... [Np].mp4` while its sidecar keeps the
+      // plain stem - match that stem too, or a skipped run
+      // re-fetches the thumbnail for nothing.
+      stem = stem.replace(/\s\[\d+p\]$/, '');
     }
     let names = [];
     try { names = fs.readdirSync(dir); } catch (_) { return false; }
@@ -4150,4 +4288,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

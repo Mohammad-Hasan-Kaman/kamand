@@ -127,8 +127,9 @@ test('r15 item 2: a cancel during the ladder is info-cancelled, never a timeout'
   await assert.rejects(p, (e) => e.message === 'info-cancelled');
 });
 
-test('r15 item 2: the budget is still 180 s and the mapping lives in the ladder', () => {
-  assert.equal(INFO_TIMEOUT_MS, 180000);
+test('r15 item 2: the budget is 60 s and the mapping lives in the ladder', () => {
+  // Round 19, item 10: was 180 s - see r14-item3 above.
+  assert.equal(INFO_TIMEOUT_MS, 60000);
   assert.ok(ytSrc.includes("if (err && err.killed) return reject(new Error('exec-timeout'));"),
     '_exec names a timeout kill as exec-timeout');
   assert.ok(ytSrc.includes("|| /^exec-timeout$/.test(m);"),

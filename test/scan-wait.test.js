@@ -170,7 +170,12 @@ test('v501 cross-host login: the renderer files and reuses the learned sign-in h
     'a newly learned pairing is saved under the scanLoginHosts key');
   assert.match(appJs, /res\.formHost !== scannedHost/,
     'a pairing is only filed when the form host differs from the scanned host');
-  assert.match(appJs, /learned \? 'https:\/\/' \+ learned \+ '\/' : targetUrl/,
+  // Round 19, item 15 (updated): the learned-host choice no
+  // longer lives inline in the button - the pure helper
+  // PSC.scanLoginOpenUrl makes it (still https://<formHost>/
+  // for a learned host, except Vimeo's /log_in), and the button
+  // opens whatever the helper returns.
+  assert.match(appJs, /await runScanLogin\(PSC\.scanLoginOpenUrl\(targetUrl, scanLoginHosts\), targetUrl\);/,
     'with a learned host, the login button opens https://<formHost>/ directly');
   assert.match(appJs, /if \(!res \|\| res\.loggedIn\) \{[\s\S]{0,700}?runScan\(\);/,
     'the rescan runs on the reported sign-in, as it did on the old bare true (v5.0.4: via the pendingLoginCheck bookkeeping)');

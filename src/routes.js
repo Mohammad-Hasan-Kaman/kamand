@@ -182,6 +182,27 @@ function routeArg(policy, tunnelProxy) {
 }
 
 /**
+ * Round 19, item 1: whether the boot pump must wait for the
+ * tunnel to settle instead of starting restored jobs at once.
+ * The boot used to pump while the proxy was still '', so in
+ * tunnel mode every restored job spawned with route '' and
+ * failed at once with tunnel-unavailable - one zombie failed
+ * row per launch (round 18 human test: 6 rows = 6 launches).
+ * Hold only when the mode needs the tunnel, it has not
+ * settled yet (still 'checking'), and a queued job exists:
+ * a mode that never uses the tunnel, a tunnel already up, a
+ * settled failure ('offline'/'error'), or an empty queue all
+ * pump at once. The tunnel-status handler pumps when the
+ * tunnel comes up; the caller re-pumps after
+ * BOOT_PUMP_TUNNEL_WAIT_MS so a tunnel that never settles
+ * cannot strand the queue - those jobs then fail honestly.
+ */
+const BOOT_PUMP_TUNNEL_WAIT_MS = 45000;
+function shouldHoldBootPump(connMode, tunnelProxy, tunnelState, hasQueuedJobs) {
+  return connMode === 'tunnel' && !tunnelProxy && tunnelState === 'checking' && !!hasQueuedJobs;
+}
+
+/**
  * The yt-dlp --proxy value for one Electron resolveProxy answer
  * (v6.1.6, TikTok): resolveProxy reports the OS proxy as
  * "PROXY host:port", "SOCKS5 host:port", "SOCKS host:port" or
@@ -208,6 +229,6 @@ function systemProxyForResolveProxy(raw) {
   return `socks5h://${host}`; // SOCKS / SOCKS5
 }
 
-const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy, systemProxyForResolveProxy };
+const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy, systemProxyForResolveProxy, shouldHoldBootPump, BOOT_PUMP_TUNNEL_WAIT_MS };
 if (typeof module !== 'undefined' && module.exports) module.exports = routesApi;
 if (typeof window !== 'undefined') window.KamanRoutes = routesApi;

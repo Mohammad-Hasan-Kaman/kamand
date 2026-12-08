@@ -10,6 +10,12 @@
  * with its own string in all seven languages, the overall bar and
  * playlist progress count it as finished work, and the history row
  * shows the same text in the finished colour.
+ *
+ * Round 19, item 20 (updated): the overall bar no longer counts a
+ * skipped row at all - one skipped row alone used to read "overall
+ * 100%" with zero bytes moved. The bar is byte-based over jobs
+ * with a known total now; playlist progress still counts a skipped
+ * job as finished, and the row/history parts below are unchanged.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -46,10 +52,19 @@ test('r14 item 1: the done handler keeps a skipped run out of "done"', () => {
 test('r14 item 1: a skipped job is finished everywhere the row is counted or cleared', () => {
   assert.ok(app.includes("['done', 'skipped', 'failed', 'canceled'].includes(j.status)) mk('trash'"),
     'the row offers remove for a skipped job');
-  assert.ok(app.includes("['downloading', 'merging', 'queued', 'done', 'skipped'].includes(j.status)"),
-    'the overall bar counts a skipped job as active-then-finished');
-  assert.ok(app.includes("(j.status === 'done' || j.status === 'skipped') ? 100 : j.pct || 0"),
-    'the overall bar counts a skipped job as 100%');
+  // Round 19, item 20 (updated): the overall bar no longer counts
+  // a skipped job at all - a skipped row alone used to read
+  // "overall 100%" with zero bytes moved, and a skipped row plus a
+  // 61% download read 80%. It is byte-based over jobs with a known
+  // total now, and hides when none is running.
+  assert.ok(!app.includes("['downloading', 'merging', 'queued', 'done', 'skipped'].includes(j.status)"),
+    'the overall bar must not count a skipped job');
+  assert.ok(app.includes("['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status) && (j.totalKb > 0)"),
+    'the overall bar counts only jobs with a known total, skipped excluded');
+  assert.ok(app.includes("doneBytes += j.status === 'done' ? j.totalKb : Math.min(j.downloadedKb || 0, j.totalKb);"),
+    'the overall bar is byte-based, not a per-row pct average');
+  assert.ok(!app.includes("(j.status === 'done' || j.status === 'skipped') ? 100 : j.pct || 0"),
+    'no skipped-as-100% term remains in the overall bar');
   assert.ok(app.includes("h.status === 'skipped' ? (T.statusSkipped || '')"),
     'the history row shows the skip text instead of the failure text');
 });

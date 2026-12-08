@@ -124,6 +124,10 @@ test('r13 item 1: runScanLogin takes an after-login callback (detail re-fetch)',
     'the callback replaces the scan rescan when given');
   // The scan page's own callers pass nothing, so their behaviour
   // (pendingLoginCheck + runScan) is untouched.
-  assert.ok(app.includes("await runScanLogin(learned ? 'https://' + learned + '/' : targetUrl, targetUrl);"),
-    'the scan button call is unchanged');
+  // Round 19, item 15 (updated): the scan button no longer
+  // inlines the learned-host choice - it asks the pure helper,
+  // which still opens the learned host's root, except Vimeo,
+  // whose sign-in lives at /log_in.
+  assert.ok(app.includes('await runScanLogin(PSC.scanLoginOpenUrl(targetUrl, scanLoginHosts), targetUrl);'),
+    'the scan button call opens the helper-chosen login page');
 });

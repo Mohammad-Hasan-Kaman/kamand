@@ -57,8 +57,11 @@ test('item 9: one subtitle select, no subtitle-mode select', () => {
 
 test('item 19: eta/speed clear on every completion path', () => {
   has(app, "const running = j.status === 'downloading' || j.status === 'merging';", 'guard');
-  has(app, "qs('[data-f=\"eta\"]', el).textContent = running && j.eta", 'eta guarded');
-  has(app, "qs('[data-f=\"speed\"]', el).textContent = running && j.speedKb", 'speed guarded');
+  // Round 19, item 6 (updated): the guard gained a staleness
+  // term - a downloading job with no progress line for 15 s drops
+  // its speed and ETA; the running-only guard itself is unchanged.
+  has(app, "qs('[data-f=\"eta\"]', el).textContent = running && !stale && j.eta", 'eta guarded');
+  has(app, "qs('[data-f=\"speed\"]', el).textContent = running && !stale && j.speedKb", 'speed guarded');
   assert.ok(count(app, "j.eta = ''; j.speedKb = 0;") >= 6, 'clears on done/canceled/failed/retry/resume');
 });
 
