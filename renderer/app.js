@@ -475,6 +475,11 @@ function enqueue(input) {
     // engine's landing checks hold the file to both.
     duration: input.duration || 0,
     expectedSize: input.expectedSize || 0,
+    // Round 17, item 2: the selected formats' size sum (bytes),
+    // the download total's ceiling - 0 when the caller did not
+    // know it (playlist/scan/file jobs), and the engine falls
+    // back to 2x the first estimate.
+    sizeCap: input.sizeCap || 0,
     // Page-scan picks carry this flag so the engine downloads them
     // through the scan session (v4.9) - without it the flag the
     // scan card sets never reaches the main process.
@@ -697,6 +702,7 @@ async function pump() {
             sha1: j.sha1 || undefined,
             duration: j.duration || undefined,
             expectedSize: j.expectedSize || undefined,
+            sizeCap: j.sizeCap || undefined,
             // Round 10 (Agent A finding, fixed here): the engine
             // reads these four fields, but the pump dropped them.
             // A Play bundle reached the engine with no parts, so
@@ -1358,7 +1364,7 @@ function mountPreview(mount, info, sourceUrl) {
   // "Best quality" hides what will really be downloaded.
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
-  let chosen = { formatId: 'best', label: bestLabel, height: topHeight };
+  let chosen = { formatId: 'best', label: bestLabel, height: topHeight, size: 0 };
   const mkQ = (formatId, label, size, estimated, height) => {
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
@@ -1366,7 +1372,7 @@ function mountPreview(mount, info, sourceUrl) {
     // real filesize reported) carry a '~', like other download tools.
     b.innerHTML = `${esc(label)}${size ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(size / 1024))}</small>` : ''}`;
     b.addEventListener('click', () => {
-      chosen = { formatId, label, height };
+      chosen = { formatId, label, height, size };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
       b.classList.add('selected');
       // The pick is this download's choice only (v4.10): nothing
@@ -1417,12 +1423,24 @@ function mountPreview(mount, info, sourceUrl) {
     sourceId: info.id || undefined,
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
   });
+  // Round 17, item 2: the size sum of the formats this download
+  // will fetch - the chosen video row plus the best audio track -
+  // rides the job as sizeCap, the stabilizer's ceiling. 'best'
+  // carries no row size, so it takes the top row's. A combined
+  // (muxed) row already holds its audio, so the sum may count the
+  // audio twice: the ceiling only loosens, it never cuts below
+  // the real total.
+  const videoSizeCap = () => {
+    let v = chosen.size || 0;
+    if (!v) v = (quals[0] && quals[0].size) || 0;
+    return v + ((info.audio && info.audio.size) || 0);
+  };
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined }));
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined, sizeCap: videoSizeCap() || undefined }));
     go('queue');
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly }));
+    toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly, sizeCap: (info.audio && info.audio.size) || undefined }));
     go('queue');
   });
   // Copy direct link (v4.1): resolves the signed stream URL of the
@@ -2804,7 +2822,14 @@ function skeletonPreview(mount) {
     </div>`;
 }
 function friendlyError(raw, url) {
-  const m = String(raw || '');
+  // Round 17, item 1c: an IPC rejection arrives prefixed with
+  // "Error invoking remote method 'yt:info': " - the prefix
+  // alone eats the raw-message budget below, so the useful tail
+  // (the extractor's own words) was cut mid-word. Strip it
+  // first, then match and cut on the real message. The cap is
+  // 500 chars now, not 160: a raw extractor error needs its
+  // reason and its URL/host to be identifiable.
+  const m = String(raw || '').replace(/^Error invoking remote method '[^']+':\s*/, '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
   if (/ig-account-needed/.test(m)) return T.igAccountNeeded || m;
   if (/play-paid/.test(m)) return T.playPaid || m;
@@ -2838,7 +2863,7 @@ function friendlyError(raw, url) {
   // never the user's answer: collapse it to the plain message
   // instead of leaking engine wording into the UI.
   if (/Cannot read properties|is not a function|is not defined|undefined is not an object/.test(m)) return T.fetchFailed;
-  return T.fetchFailed + ' — ' + m.slice(0, 160);
+  return T.fetchFailed + ' — ' + m.slice(0, 500);
 }
 
 /* Hosts whose detail fetch already went through the in-app

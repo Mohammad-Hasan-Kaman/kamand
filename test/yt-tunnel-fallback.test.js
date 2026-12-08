@@ -120,7 +120,15 @@ test('_withTunnelFallback: no tunnel available -> the original bot-wall error', 
     (e) => isBotWall(e.message));
 });
 
-test('_withTunnelFallback: hook returning the same proxy -> the original error, no loop', async () => {
+test('_withTunnelFallback: hook returning the same proxy for a fresh draw -> one more attempt, no loop', async () => {
+  // Round 17, item 1b changed this contract: a fresh draw
+  // rebuilds the tunnel behind the same local port, so the
+  // hook's same-URL answer for the fresh step is a new egress,
+  // not the same route - it earns its one attempt instead of
+  // being discarded as already-tried. The no-loop guarantee is
+  // now "exactly one fresh attempt per call", not "never retry
+  // a seen URL": the call below still ends on the original
+  // error once the fresh attempt fails too.
   const svc = svcWithHook(async () => TUNNEL_PROXY);
   let calls = 0;
   await assert.rejects(
@@ -129,7 +137,7 @@ test('_withTunnelFallback: hook returning the same proxy -> the original error, 
       throw new Error(BOT_WALL);
     }, TUNNEL_PROXY),
     (e) => isBotWall(e.message));
-  assert.equal(calls, 1, 'the same-proxy call must not be retried');
+  assert.equal(calls, 2, 'the initial attempt plus the one fresh-draw attempt');
 });
 
 test('_withTunnelFallback: a non-bot-wall tunnel error wins over the original', async () => {
@@ -883,7 +891,9 @@ test('main.js: the YtdlpService is constructed with a getTunnelProxy hook that b
   const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const at = mainSrc.indexOf('getTunnelProxy:');
   assert.notEqual(at, -1, 'main.js must wire a getTunnelProxy hook');
-  const block = mainSrc.slice(at, at + 1600);
+  // Round 17: the fresh branch grew (egress verification with
+  // one extra rebuild), so the window must cover the whole hook.
+  const block = mainSrc.slice(at, at + 2800);
   assert.match(block, /tunnel\.ensureForced\(\)/, 'the hook must bring the tunnel up on demand');
   assert.match(block, /tunnelMode.*direct/, 'the hook must refuse in direct mode');
   assert.match(block, /tunnel\.proxyUrl\(\)/, 'the hook must hand back the live proxy');

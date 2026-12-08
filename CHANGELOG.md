@@ -4,6 +4,63 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.17] - 2026-12-08
+
+Round 17: the TikTok fetch failure, end to end - a too-early
+info fetch, a fresh tunnel draw that was never tried, the
+download total's spike, and the raw error text cut mid-word.
+
+### Fixed
+
+- An info fetch fired while the tunnel is still coming up no
+  longer fails at once in 'tunnel' mode: the route list is
+  empty while the tunnel is down, so the call threw 'request
+  failed' without spawning yt-dlp once. The main process now
+  waits up to 30 s for an in-flight bring-up to settle before
+  resolving the route again, in both the info and playlist
+  handlers. A tunnel that is down with nothing in flight still
+  fails at once, as before.
+- The fresh tunnel draw is now actually tried, and actually
+  fresh. The rebuild rebinds the same local port, so the drawn
+  URL equalled an already-tried route and the tried set
+  discarded it in both the info ladder and the download
+  ladder - the ladder paid for a rebuild and then threw the
+  draw away, so the 451 on the old egress looked like a dead
+  end. A same-URL draw is now attempted as the new egress it
+  is, and the main process verifies the exit IP changed after
+  the rebuild, with one extra rebuild when it did not. The
+  WARP identity is never archived for this: that could trade a
+  tunnel that fails one host for no tunnel at all. In 'tunnel'
+  mode the ladder still never falls back to direct.
+- The TikTok-only HTTP 403 rule from round 16 is removed. Its
+  hypothesis was wrong: the live check showed the app getting
+  a 451, not a 403, on the tunnel egress, while the same video
+  worked direct (5.0 s) and through the 10808 tunnel proxy
+  (4.1 s). No egress has ever answered a TikTok 403, and the
+  rule only burned the whole ladder on a genuinely private
+  video. The 451 rule is the observed egress refusal.
+- The download total no longer spikes to 7.4x the real size.
+  The 3-repeat gate could not hold a spike because an inflated
+  estimate repeats on consecutive progress lines too (observed:
+  74.6, 109.0, 246.7, 341.3 MB for a 46.0 MB file). The
+  stabilizer now has a ceiling: the selected formats' size sum
+  x 1.25 when the renderer knew it, else 2x the first estimate.
+  A joining part inside the ceiling still applies at once;
+  same-part inflation above it is clamped. The repeat band
+  widened from 1% to 10%, because real estimates wobble about
+  10% line to line and the old band never locked onto the
+  settled total.
+- The raw error text on a failed fetch is no longer cut
+  mid-word: the Electron IPC prefix is stripped first and the
+  cap is 500 chars, not 160.
+
+### Added
+
+- Unit and integration tests for the search retry branch (the
+  tunnel settle waiter, run against a fake tunnel snapshot)
+  and for the info-timeout display path, plus the exact live
+  scenarios for phase 3 in the test headers.
+
 ## [6.1.16] - 2026-12-08
 
 Round 16: TikTok fetch diagnosis, the skipped row's full shortcut, a

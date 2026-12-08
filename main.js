@@ -96,16 +96,45 @@ if (!gotLock) {
       getTunnelProxy: async (fresh) => {
         if (!tunnel) return '';
         if (state.get('tunnelMode', 'auto') === 'direct') return '';
-        if (fresh) {
-          tunnel.stop();
-          await new Promise((r) => setTimeout(r, 2000));
-        } else if (tunnel.usingTunnel && tunnel.port) {
-          return tunnel.proxyUrl();
-        }
-        const ok = await Promise.race([
+        const bringUp = () => Promise.race([
           tunnel.ensureForced().catch(() => false),
           new Promise((r) => setTimeout(() => r(false), 300000)),
         ]).catch(() => false);
+        if (fresh) {
+          // Round 17, item 1b: a fresh draw must hand back a
+          // really fresh egress, not the same exit behind a new
+          // process. The rebuild reuses the stored WARP identity
+          // and the cached recipe, so Cloudflare may hand back
+          // the same exit IP - and the 451 that triggered the
+          // draw would repeat on it. The exit IP is read before
+          // the stop and compared after the rebuild (cleared
+          // first, so a stale value cannot read as "same"); one
+          // extra rebuild is allowed when the egress did not
+          // change. The identity itself is never archived: that
+          // could trade a tunnel that fails one host for no
+          // tunnel at all. A draw that still lands on the same
+          // egress is returned anyway - the 451 may have been
+          // transient, and in 'tunnel' mode there is no other
+          // route to offer (direct is never used there).
+          const prevExit = tunnel.exitIp || null;
+          tunnel.stop();
+          await new Promise((r) => setTimeout(r, 2000));
+          tunnel.exitIp = null;
+          tunnel.exitCountry = null;
+          let ok = await bringUp();
+          if (ok && prevExit && tunnel.exitIp && tunnel.exitIp === prevExit) {
+            tunnel.stop();
+            await new Promise((r) => setTimeout(r, 2000));
+            tunnel.exitIp = null;
+            tunnel.exitCountry = null;
+            ok = await bringUp();
+          }
+          return ok && tunnel.usingTunnel && tunnel.port ? tunnel.proxyUrl() : '';
+        }
+        if (tunnel.usingTunnel && tunnel.port) {
+          return tunnel.proxyUrl();
+        }
+        const ok = await bringUp();
         return ok && tunnel.usingTunnel && tunnel.port ? tunnel.proxyUrl() : '';
       },
       // The user's own OS proxy as a route (v6.1.6, TikTok):
@@ -640,6 +669,23 @@ async function settleRoute(proxy) {
       ]);
     } catch (_) { /* proceed on current route */ }
   }
+}
+/**
+ * Round 17, item 1a: wait until an in-flight tunnel bring-up
+ * settles (tunnel up, or the attempt over with the tunnel still
+ * down), capped at capMs. Resolves true when the tunnel came up.
+ * Only for a bring-up that is actually running: when nothing is
+ * in flight the attempt already ended, so there is nothing to
+ * wait for and it resolves false at once.
+ */
+async function waitForTunnelUp(capMs = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < capMs) {
+    if (tunnel && tunnel.usingTunnel && tunnel.port) return true;
+    if (!tunnel || !tunnel.ensureRunning) return false;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return !!(tunnel && tunnel.usingTunnel && tunnel.port);
 }
 function routeOrder() {
   // The connection mode bounds the fallback (v6.0.0): 'direct'
@@ -1395,6 +1441,16 @@ async function githubInfo(url) {
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
+  // Round 17, item 1a: in 'tunnel' mode with the tunnel still
+  // coming up, routeOrder() is [] and withRouteFallback throws
+  // 'request failed' without spawning yt-dlp once - the same
+  // too-early failure the search retry fixed in the renderer
+  // (round 16, item 4). Give the in-flight bring-up up to 30 s
+  // to settle, then resolve the route again; a tunnel that is
+  // down with nothing in flight fails at once, as before.
+  if (!proxy && tunnel && routeOrder().length === 0 && tunnel.ensureRunning) {
+    await waitForTunnelUp(30000);
+  }
   opts = await resolveSessionOpts(opts || null);
   // Round 13: a fetch that follows an in-app sign-in rides the
   // scan session's cookies - the same file the download handler
@@ -1434,6 +1490,12 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   await settleRoute(proxy);
+  // Round 17, item 1a: same empty-route wait as yt:info above -
+  // the detail page probes the playlist endpoint right after
+  // info, so it meets the same too-early failure.
+  if (!proxy && tunnel && routeOrder().length === 0 && tunnel.ensureRunning) {
+    await waitForTunnelUp(30000);
+  }
   opts = await resolveSessionOpts(opts || null);
   // Round 13: same scan-session cookies as yt:info above - a
   // playlist behind a sign-in re-fetches on the logged-in

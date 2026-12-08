@@ -18,6 +18,13 @@
  * repeat is realistic, and without it the stabilizer could never
  * lock within this short fixture.
  *
+ * Round 17, item 2 changed it again: the stabilizer now has a
+ * ceiling (2x the first estimate without a format-size cap), so
+ * the 47 MiB phantom never shows at all - the 50% line is
+ * clamped to 24 MiB, and the settled 6.18 MiB still wins in the
+ * end. The first-three-emissions expectation below is updated
+ * for that reason, and only that reason.
+ *
  * Scratch lives under ~/workspace/kt-r8/test-scratch (not /tmp: the
  * 512 MB tmpfs filled up once this round) and is removed afterwards.
  */
@@ -87,9 +94,10 @@ test('r8 item5: ballooning HLS totals - emitted total is the latest estimate, do
   }
   const progress = events.filter((e) => e.type === 'progress');
   assert.ok(progress.length >= 3, `expected >=3 progress emissions, got ${progress.length}: ${JSON.stringify(events.map((e) => e.type))}`);
-  // Stabilized totals, in KiB: 12 MiB, the held 47 MiB, then the
+  // Stabilized totals, in KiB: 12 MiB, the 47 MiB balloon
+  // clamped to the 2x ceiling (24 MiB, round 17), then the
   // locked 6.18 MiB once the settled total repeated three times.
-  const expectedTotals = [12 * 1024, 47 * 1024, 6.18 * 1024];
+  const expectedTotals = [12 * 1024, 24 * 1024, 6.18 * 1024];
   for (let i = 0; i < 3; i++) {
     assert.ok(Math.abs(progress[i].total - expectedTotals[i]) < 2,
       `emission ${i}: total must be the stabilized estimate ${expectedTotals[i]} KiB, got ${progress[i].total}`);

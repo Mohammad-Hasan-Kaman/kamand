@@ -92,7 +92,7 @@ function isMedia403(msg) {
  * video fails with those words on any host, and only on YouTube
  * is it also a wall answer.
  */
-function isSoftWall(msg, youtube, tiktok) {
+function isSoftWall(msg, youtube) {
   const m = String(msg || '');
   return isBotWall(m) || isMedia403(m)
     || /the page needs to be reloaded/i.test(m)
@@ -103,23 +103,15 @@ function isSoftWall(msg, youtube, tiktok) {
     // Before, the ladder stopped at the 451 and the working
     // route was never tried.
     || /HTTP Error 451\b/i.test(m)
-    // HTTP 403 on TikTok only (round 16, item 1j): the same
-    // egress problem in another code - TikTok refusing this
-    // egress, not the video (the phase-1 analysis: the ~20 s
-    // fetch failure matches yt-dlp's 15 s socket timeout plus
-    // its retries, and the ladder stopped after the first
-    // route on a non-retryable extractor error). Gated to the
-    // TikTok host exactly like the YouTube-only rules below:
-    // a 403 elsewhere stays terminal - a genuinely private
-    // video on another host must still fail fast. The risk
-    // is the same as the YouTube "Video unavailable" rule: a
-    // truly private TikTok video now burns the whole ladder
-    // (bounded by the 180 s info budget) instead of failing
-    // at once. Engineered guess, not a confirmed diagnosis:
-    // the raw extractor error text has not been seen yet
-    // (item 1a now surfaces it), so phase 3 must confirm
-    // the 403 before this rule is trusted.
-    || (!!tiktok && /HTTP Error 403\b/i.test(m))
+    // Round 17, item 1d: the TikTok-only 403 rule from round 16
+    // (item 1j) is gone. Its hypothesis was wrong: the live
+    // check on 2026-12-08 showed the app getting a 451, not a
+    // 403, on the tunnel egress, while the same video worked
+    // direct (5.0 s) and through the 10808 tunnel proxy (4.1 s).
+    // No egress has ever answered a TikTok 403, and a 403 from
+    // bot detection would repeat on every egress anyway, so the
+    // rule only burned the whole ladder on a genuinely private
+    // video. The 451 rule above is the observed egress refusal.
     || (!!youtube && /no video formats found/i.test(m))
     // "Video unavailable" on YouTube (v6.1.3 fix, run E/F): the
     // wall in another form - verified on the PC 2026-12-02, the
@@ -200,8 +192,8 @@ function isTransportError(msg) {
  * fails the call outright. youtube=true lets the YouTube-only
  * "No video formats found!" count (see isSoftWall).
  */
-function isRetryable(msg, youtube, tiktok) {
-  return isSoftWall(msg, youtube, tiktok) || isTransportError(msg);
+function isRetryable(msg, youtube) {
+  return isSoftWall(msg, youtube) || isTransportError(msg);
 }
 
 /**
@@ -228,8 +220,8 @@ function isNoFormats(msg, youtube) {
 
 /** Retryable for an info-style call: a soft block, a transport
  *  break, or a YouTube no-formats answer (see isNoFormats). */
-function isInfoRetryable(msg, youtube, tiktok) {
-  return isRetryable(msg, youtube, tiktok) || isNoFormats(msg, youtube);
+function isInfoRetryable(msg, youtube) {
+  return isRetryable(msg, youtube) || isNoFormats(msg, youtube);
 }
 
 /**
@@ -244,24 +236,52 @@ function isInfoRetryable(msg, youtube, tiktok) {
  * So: one instance per run, fed the aggregate estimate on
  * every progress line. A new estimate at or above the shown
  * total applies at once (a joining part legitimately raises
- * it); a lower one applies only once the same value (±1%)
+ * it); a lower one applies only once the same value (±10%)
  * repeats on 3 consecutive lines, then locks onto it. Pure
  * (no I/O), exported for the unit test.
+ *
+ * Round 17, item 2: the 3-repeat gate alone cannot hold a
+ * spike, because an inflated estimate repeats on consecutive
+ * progress lines too - each fresh plateau passed the gate
+ * (observed: 74.6 -> 109.0 -> 246.7 -> 341.3 -> 59.6 -> 44.2
+ * -> 50.6 -> 47.4 -> 49.4 MB for a 46.0 MB file, a 7.4x peak).
+ * The gate now has a ceiling, and repetition is no longer the
+ * only evidence a rise is real. capBytes is the sum of the
+ * selected formats' sizes in the same units as the fed
+ * estimates (0 when unknown): no estimate above cap x 1.25 is
+ * ever shown, so a joining part (inside the cap) still applies
+ * at once while same-part inflation (above it) is clamped.
+ * Without a cap the ceiling is 2x the first estimate - looser,
+ * but it still blocks the 246.7/341.3 plateaus. The repeat
+ * band is ±10%, not ±1%: the tail above wobbles ~±10% line to
+ * line, so a 1% band never locked onto the settled total.
  */
-function createTotalStabilizer() {
+function createTotalStabilizer(capBytes) {
+  const cap = Number(capBytes) || 0;
+  let first = 0;
+  // The ceiling is fixed by the first estimate, never by the
+  // shown total: a ceiling of 2x the current total would ratchet
+  // up with every clamped spike and stop bounding anything.
+  const ceiling = () => (cap > 0 ? cap * 1.25 : first * 2);
   let shown = 0;
   let pending = 0;
   let pendingCount = 0;
   return (estimate) => {
-    const est = Number(estimate) || 0;
+    let est = Number(estimate) || 0;
     if (est <= 0) return shown;
-    if (!shown || est >= shown) {
+    if (!shown) {
+      first = est;
+      shown = Math.min(est, ceiling());
+      return shown;
+    }
+    if (est > ceiling()) est = ceiling();
+    if (est >= shown) {
       shown = est;
       pending = 0;
       pendingCount = 0;
       return shown;
     }
-    if (pending && Math.abs(est - pending) <= pending * 0.01) pendingCount += 1;
+    if (pending && Math.abs(est - pending) <= pending * 0.10) pendingCount += 1;
     else { pending = est; pendingCount = 1; }
     if (pendingCount >= 3) {
       // The freshest reading of the repeated value wins.
@@ -311,17 +331,6 @@ function isYouTubeHost(url) {
   try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
   catch (_) { return false; }
   return ['youtube.com', 'youtu.be', 'music.youtube.com', 'youtube-nocookie.com']
-    .some((x) => h === x || h.endsWith('.' + x));
-}
-
-/** TikTok host check (round 16, item 1j): the host gate for
- *  the TikTok-only 403 rule in isSoftWall - same shape as
- *  isYouTubeHost above. */
-function isTikTokHost(url) {
-  let h = '';
-  try { h = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); }
-  catch (_) { return false; }
-  return ['tiktok.com', 'vt.tiktok.com', 'vm.tiktok.com']
     .some((x) => h === x || h.endsWith('.' + x));
 }
 
@@ -680,14 +689,14 @@ class YtdlpService extends EventEmitter {
    * never used there.
    *
    * A fresh proxy is trusted as a new connection even when its
-   * port matches an old one - the hook only returns one when
-   * the restart actually happened - but never when it is a
-   * route already tried above: the tried set, not a single
-   * comparison, is what stops the loop (v6.1.5 asked the hook
-   * for a fresh connection when the call started on the tunnel
-   * because the hook returned the same proxy - verified on the
-   * PC 2026-12-04: TikTok timeouts died at once although the
-   * download path's fresh retry exists).
+   * URL matches an old one: the fresh draw rebuilds the tunnel,
+   * so the same local port fronts a new egress behind it (round
+   * 17, item 1b - the tried set used to discard exactly that
+   * draw, so the rebuilt tunnel's route was never tried and the
+   * 451 on the old egress looked like a dead end; the old
+   * process dying slowly could still hand out a new port, which
+   * is why the draw sometimes worked). The fresh step runs once
+   * per call, so allowing the repeat URL cannot loop.
    */
   async _withTunnelFallback(fn, proxy, youtube, url, deadline) {
     const tried = new Set([proxy || '']);
@@ -701,14 +710,13 @@ class YtdlpService extends EventEmitter {
     // deadline (every caller outside info/playlist) keeps the old
     // unbounded ladder exactly.
     const remainingMs = () => (deadline ? deadline - Date.now() : undefined);
-    const tiktok = isTikTokHost(url);
     const attempt = async (p) => {
       const left = remainingMs();
       if (left !== undefined && left <= 0) throw new Error('info-timeout');
       try {
         return { ok: true, value: await fn(p, left) };
       } catch (e) {
-        if (!isInfoRetryable(e && e.message, youtube, tiktok)) throw e;
+        if (!isInfoRetryable(e && e.message, youtube)) throw e;
         if (!firstErr) firstErr = e;
         return { ok: false };
       }
@@ -760,11 +768,15 @@ class YtdlpService extends EventEmitter {
         if (r.ok) return r.value;
       }
     }
-    // One fresh tunnel draw: a new egress from the pool.
+    // One fresh tunnel draw: a new egress from the pool. The
+    // draw is attempted even when its URL equals one already
+    // tried (see the note above): the rebuild puts a new egress
+    // behind the same local port, and skipping it would throw
+    // away the draw the ladder just paid for.
     if (this._getTunnelProxy) {
       const fp = await raceHook(() => this._getTunnelProxy(true)).catch(() => '');
       checkLeft();
-      if (fp && !tried.has(fp)) {
+      if (fp) {
         r = await attempt(fp);
         if (r.ok) return r.value;
       }
@@ -2339,7 +2351,12 @@ class YtdlpService extends EventEmitter {
       // Round 16, item 3: one stabilizer per run (see
       // createTotalStabilizer) - the displayed total is the
       // stabilized one, so pct and "X / Y" never disagree.
-      const totalStabilizer = createTotalStabilizer();
+      // Round 17, item 2: the job carries the selected formats'
+      // size sum when the renderer knew it (job.sizeCap, bytes),
+      // which becomes the stabilizer's ceiling - without it the
+      // ceiling falls back to 2x the first estimate.
+      const totalStabilizer = createTotalStabilizer(
+        job && job.sizeCap ? Number(job.sizeCap) / 1024 : 0);
       let lastSentBucket = -1;
       let lastSentTot = 0;
       let lastDest = '';
@@ -2478,7 +2495,7 @@ class YtdlpService extends EventEmitter {
             lastError = line.trim().slice(0, 240);
             // Remember the wall for the whole job (see sawWall):
             // the final line alone may be its mask.
-            if (isRetryable(line, isYouTubeHost(job.url), isTikTokHost(job.url))) sawWall = true;
+            if (isRetryable(line, isYouTubeHost(job.url))) sawWall = true;
             // Remember an HLS range conflict for the whole job
             // (see sawRangeConflict): the final line alone may be
             // its mask ("The downloaded file is empty").
@@ -2521,7 +2538,7 @@ class YtdlpService extends EventEmitter {
           // from the whole run (sawWall), not just the last line:
           // a mid-download wall ends masked as "Requested format
           // is not available" (run C), which alone is terminal.
-          const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url), isTikTokHost(job.url));
+          const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url));
           // Bot wall: extraction died before any byte moved, so the
           // downloader choice is irrelevant - rotate the player
           // client first (tv -> ios -> web_safari, three attempts).
@@ -2585,7 +2602,14 @@ class YtdlpService extends EventEmitter {
                 tunnelFreshTried = true;
                 this._getTunnelProxy(true).then((fp) => {
                   if (ctl.canceled) return;
-                  if (!fp || fp === routeProxy) { failJob(); return; }
+                  // Round 17, item 1b: the fresh draw rebuilds the
+                  // tunnel behind the same local port, so its URL
+                  // equals the failed route's - that is a new egress,
+                  // not the same route, and discarding it (the old
+                  // `fp === routeProxy` check) failed the job on a
+                  // draw that was never tried. Only an empty draw
+                  // fails the job now.
+                  if (!fp) { failJob(); return; }
                   routeProxy = fp;
                   routeIsTunnel = true;
                   // The job moved routes mid-download (v6.1.5):
@@ -4027,4 +4051,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, isTikTokHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer };
