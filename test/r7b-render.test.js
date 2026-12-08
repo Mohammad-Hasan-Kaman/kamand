@@ -60,8 +60,11 @@ test('item 19: eta/speed clear on every completion path', () => {
   // Round 19, item 6 (updated): the guard gained a staleness
   // term - a downloading job with no progress line for 15 s drops
   // its speed and ETA; the running-only guard itself is unchanged.
-  has(app, "qs('[data-f=\"eta\"]', el).textContent = running && !stale && j.eta", 'eta guarded');
-  has(app, "qs('[data-f=\"speed\"]', el).textContent = running && !stale && j.speedKb", 'speed guarded');
+  // Round 20, item 6 (updated): the guard gained a frozen term
+  // too - the engine flags values repeated unchanged for 5 s, and
+  // the rates go at once instead of waiting out the 15 s.
+  has(app, "qs('[data-f=\"eta\"]', el).textContent = running && !stale && !frozen && j.eta", 'eta guarded');
+  has(app, "qs('[data-f=\"speed\"]', el).textContent = running && !stale && !frozen && j.speedKb", 'speed guarded');
   assert.ok(count(app, "j.eta = ''; j.speedKb = 0;") >= 6, 'clears on done/canceled/failed/retry/resume');
 });
 

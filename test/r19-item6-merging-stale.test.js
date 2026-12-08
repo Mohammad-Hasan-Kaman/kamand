@@ -33,12 +33,24 @@ test('item 6: a merging job shows no stale numbers next to the merging status', 
 test('item 6: a downloading job with no progress line for 15 s drops its speed and ETA', () => {
   assert.ok(appSrc.includes('const stale = j.status === \'downloading\' && j.lastProgressAt && (Date.now() - j.lastProgressAt > 15000);'),
     'paintJobProgress must define staleness as 15 s without a progress line');
-  assert.ok(appSrc.includes('qs(\'[data-f="speed"]\', el).textContent = running && !stale && j.speedKb ?'),
-    'the speed line must hide when stale');
-  assert.ok(appSrc.includes('qs(\'[data-f="eta"]\', el).textContent = running && !stale && j.eta ?'),
-    'the ETA line must hide when stale');
+  // Round 20, item 6 (updated): the same rates also go the moment
+  // the engine flags the values frozen (identical for 5 s) - the
+  // 15 s staleness alone never fired inside the 8-12 s freeze.
+  assert.ok(appSrc.includes('qs(\'[data-f="speed"]\', el).textContent = running && !stale && !frozen && j.speedKb ?'),
+    'the speed line must hide when stale or frozen');
+  assert.ok(appSrc.includes('qs(\'[data-f="eta"]\', el).textContent = running && !stale && !frozen && j.eta ?'),
+    'the ETA line must hide when stale or frozen');
   assert.ok(!appSrc.includes('qs(\'[data-f="speed"]\', el).textContent = running && j.speedKb ?'),
     'no unguarded speed line may remain');
+});
+
+test('item 6: a frozen progress event sets the flag, a live one clears it (round 20, item 6)', () => {
+  assert.ok(appSrc.includes('j.frozen = !!e.frozen;'),
+    'the progress handler must take the frozen flag from the event');
+  assert.ok(appSrc.includes("const frozen = j.status === 'downloading' && j.frozen;"),
+    'paintJobProgress must define frozen from the flag');
+  assert.ok(appSrc.includes('j.startedAt = Date.now();\n        j.lastProgressAt = 0;\n        j.frozen = false;'),
+    'the pump must reset the frozen flag per attempt');
 });
 
 test('item 6: the progress handler stamps every line, and a ticker repaints between lines', () => {

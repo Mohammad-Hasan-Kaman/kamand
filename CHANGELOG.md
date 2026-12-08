@@ -4,6 +4,113 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.20] - 2026-12-08
+
+Round 20: the round-19 human test's four FAILs and the fresh
+follow-ups, hunted on the installed 6.1.19 and fixed here.
+Decision #8 (owner, 2026-12-08): when the requested quality
+exactly matches a file on disk, the download skips and says
+"already downloaded" - the skip is back. Item 14 was resolved
+by measurement, not a fix: the paired yt-dlp processes are the
+PyInstaller one-file bootloader plus its inner process (the
+child's ParentProcessId is the first process; the child does
+the work), one download, two OS processes - process counting
+must use parentage, not raw count. Item 13 was reclassified:
+the Pinterest re-download to the plain name is the correct
+upgrade path (best asks 1920p, the disk holds 1280p), and the
+".jpg re-fetch" is the video job's thumbnail sidecar on a
+forced-overwrite run; the picture job itself already skipped
+through yt-dlp.
+
+### Fixed
+
+- The exact-quality skip is back (decision #8). The probe
+  used to return the largest media file in the folder, so the
+  732 MB [360p] orphan (av1 2160p content) hijacked every
+  decision: a 1080p request against the true 1080p base file
+  read as a downgrade and really downloaded, and a 720p
+  request spawned yt-dlp only for it to skip on its own. The
+  probe now prefers the plain base file first, then the
+  variant tagged with the asked quality, then the largest
+  file; an audio-only file sharing the plain stem never
+  answers a video probe. A re-add at the exact quality now
+  skips in the app with no yt-dlp spawn at all (hunt: the
+  Rick 360p re-add on 6.1.19 spawned a full download run
+  that yt-dlp itself skipped; the [360p] mtime never moved).
+- A frozen download now says so at once. The 99% freeze
+  (Big Buck Bunny 1080p: 12 s on "99% | 269.1/298.5 |
+  2.5 MB/s | ETA 03:49") is shorter than the 15 s no-event
+  staleness, so it never fired - the engine suppressed
+  identical progress lines, so the renderer never saw a
+  line at all. The engine now detects repeated unchanged
+  displayed values itself: identical for 5 s earns one
+  frozen progress event, the renderer hides the speed and
+  ETA at once, and a changed value re-arms it. A healthy
+  download whose values move never earns one.
+- The overall progress no longer shows a phantom 100%.
+  Active rows with no total were dropped from the
+  denominator, so a starting row plus a 21 KB row at 99%
+  read as 100%. The counted set now includes every active
+  and done row; an active row with an unknown total counts
+  as 0% (it holds the bar back and adds no phantom bytes),
+  and the bar caps at 99% while any row is downloading,
+  merging, queued, or paused.
+- The quality buttons now show the size of the file the
+  user will get. They showed the video-only size, but the
+  download merges the best audio track too - at low heights
+  the audio dwarfs the video (Big Buck Bunny 144p: 5.2 MB
+  video, 30.6 MB audio, 36.6 MB file - the button read
+  0.14x the file). The button now shows video plus audio
+  for video-only rows and as-is for muxed rows (a muxed
+  format already holds its audio: YouTube format 18, the
+  360p row). With the fix the labels land within 1% of the
+  real files at every Big Buck Bunny height (144p 36.2/36.6,
+  480p 71.8/72.2, 720p 190.8/191.1, 1080p 313.0/313.3,
+  1440p 552.7/553.2 MB). The size the ceiling uses stays
+  video-only, so the audio is never counted twice.
+- A finished row now shows the real file size. The row's
+  total was the last progress estimate, and it ended below
+  the file (Golden Berry best: row 201.9/210.1 MB, file
+  215.9 MB; the Pinterest video row ended on its 21 KB
+  thumbnail-part total). The done event now carries the
+  landed file's verified size, and the renderer sets
+  downloaded and total to it when the job finishes or is
+  skipped.
+- A pin's cover picture no longer re-downloads on every
+  re-run. The video skip shortcut is video-only, so the
+  image job always spawned yt-dlp and rewrote the same
+  bytes (the .jpg kept its 251,109 bytes and only its mtime
+  moved). An image already on disk at the plain name now
+  skips the same way, with no spawn. A thumbnail .webp
+  never stands for the photo, and one photo of a
+  multi-photo post never stands for another.
+- Cancelling a download on Linux no longer crashes the
+  process. The tree-kill spawned taskkill unguarded, and a
+  spawn of a missing binary does not throw - it emits an
+  async 'error' event with no listener, which kills the
+  whole process with an unhandled 'error'. The VM suite
+  caught it live (the item-6 test hung for 20 minutes).
+  Tree-kill is Windows-only now, with an error listener
+  and a SIGTERM fallback; everywhere else the child gets a
+  plain SIGTERM.
+- A canceled or failed row gets a labelled "try again"
+  button, and a paused row a labelled "resume" button. The
+  icon-only play button on queue rows is gone - after "لغو
+  شد" there was no discoverable way to continue.
+- A fresh Aparat video gets its own folder, but the file
+  inside it lost its [id]: it landed as "Title [.mp4".
+  --trim-filenames 200 cuts the whole path-minus-extension
+  to 200 chars from the end, and the title rides the output
+  template twice (folder + file), so a long title eats the
+  file's [id] tail - the fbkpalt path-minus-extension
+  measured exactly 200. The title pinned into
+  --replace-in-metadata is now capped so folder + file +
+  outDir fit under the trim with the [id] intact (cut the
+  title, never the identifier), and whitespace runs collapse
+  first - Aparat titles carry double spaces, and the round-19
+  folder fix only covers app-built names, not yt-dlp's
+  template.
+
 ## [6.1.19] - 2026-12-08
 
 Round 19: the round-18 human test's four follow-ups - the

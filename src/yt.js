@@ -1356,6 +1356,14 @@ class YtdlpService extends EventEmitter {
         size: sz.size,
         sizeEstimated: sz.estimated,
         hdr: (f.dynamic_range || 'SDR') !== 'SDR',
+        // Round 20, item 11: the button shows this row's video
+        // size only, but the download merges the best audio track
+        // too - at low heights the audio dwarfs the video (Big
+        // Buck Bunny 144p: 5.2 MB video, 30.6 MB audio, 36.6 MB
+        // file), so the label understates the file up to 7x. The
+        // renderer adds the audio size for video-only rows; a
+        // muxed row already holds its audio and shows as-is.
+        muxed: !!(f.acodec && f.acodec !== 'none'),
       };
     });
 
@@ -2013,13 +2021,28 @@ class YtdlpService extends EventEmitter {
       // (hash + signed-token junk). Pin title/id to the resolved
       // page's own values so the per-video folder and file carry the
       // real title. '^.*$' (not '.*', which matches twice in re.sub).
-      const safeTitle = String(job.title || 'video').replace(/\\/g, '\\\\');
-      // The resolved page's own id (Pinterest pin id; Aparat hash
-      // below). Without it a Pinterest image landed as "[aparat]".
+      // Round 20, item 21: the title rides the output template
+      // twice (folder + file), and --trim-filenames 200 cuts the
+      // whole path-minus-extension to 200 chars from the END - a
+      // long title eats the file's [id] tail (an Aparat 144p file
+      // landed as "Title [.mp4": the path-minus-extension measured
+      // exactly 200). Cap the title so folder + file + outDir fit
+      // under the trim with the [id] intact (same rule as
+      // contentFolderName: cut the title, never the identifier),
+      // and collapse whitespace runs first - Aparat titles carry
+      // double spaces, and the round-19 folder fix only covers
+      // app-built names, not yt-dlp's template.
       const vid = (job.sourceId && String(job.sourceId))
         || aparat.aparatHash(job.url)
         || reddit.redditVideoId(job.url)
         || (isStreamUrl ? 'stream' : 'aparat');
+      const cleanTitle = String(job.title || 'video').replace(/\s+/g, ' ').trim();
+      const tailLen = 3 + String(vid).length + (qualityVariant ? String(qualityVariant).length + 4 : 0);
+      const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
+      const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
+      const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
+      // The resolved page's own id (Pinterest pin id; Aparat hash
+      // below). Without it a Pinterest image landed as "[aparat]".
       args.push('--replace-in-metadata', 'title', '^.*$', safeTitle,
         '--replace-in-metadata', 'id', '^.*$', String(vid));
     }
@@ -2445,7 +2468,9 @@ class YtdlpService extends EventEmitter {
         lastDest: existing, parts: [], partDests: [],
       }).catch(() => ({ ok: false }));
       if (verdict.ok) {
-        const doneEv = { type: 'done', title: job.title, dir: path.dirname(existing), skipped: true };
+        // Round 20, item 2: the skipped row shows the file that
+        // is actually on disk, not the last progress estimate.
+        const doneEv = { type: 'done', title: job.title, dir: path.dirname(existing), skipped: true, size: verdict.size || 0 };
         const stem = path.basename(existing).replace(/\.[^.]+$/, '');
         const srtMissing = subArgs.length > 0 && job.subLang
           && !fs.existsSync(path.join(path.dirname(existing), `${stem}.${job.subLang}.srt`));
@@ -2467,6 +2492,24 @@ class YtdlpService extends EventEmitter {
         this._startingJobs.delete(id);
         if (ctl.canceled) return id;
         send(doneEv);
+        return id;
+      }
+    }
+
+    // Round 20, item 13 follow-up: the image twin of the video
+    // shortcut above - a pin's cover picture already on disk at
+    // the plain name skips without spawning yt-dlp at all (the
+    // old code re-downloaded it on every re-run: same bytes,
+    // fresh mtime). No subtitle step for pictures.
+    if (job.kind === 'image') {
+      const existingImg = this._findExistingImage(outDir, job);
+      if (existingImg) {
+        this._ctls.delete(id);
+        this._startingJobs.delete(id);
+        if (ctl.canceled) return id;
+        let imgSize = 0;
+        try { imgSize = fs.statSync(existingImg).size; } catch (_) { /* size stays 0 */ }
+        send({ type: 'done', title: job.title, dir: path.dirname(existingImg), skipped: true, size: imgSize });
         return id;
       }
     }
@@ -2505,8 +2548,24 @@ class YtdlpService extends EventEmitter {
           this._jobs.delete(id);
           this._ctls.delete(id);
           settled = true;
-          const { spawn: sp } = require('child_process');
-          try { sp('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { child.kill('SIGTERM'); }
+          // Round 20, item 6 follow-up: taskkill is a Windows-only
+          // binary, and a spawn of a missing binary does NOT throw -
+          // it emits an async 'error' event with no listener, which
+          // crashes the whole process with an unhandled 'error'.
+          // The VM suite caught it: cancelling a download on Linux
+          // killed the test process outright. Tree-kill only on
+          // Windows (where taskkill always exists, and the
+          // PyInstaller bootloader needs it); everywhere else a
+          // plain SIGTERM reaches the real child.
+          if (process.platform === 'win32') {
+            const { spawn: sp } = require('child_process');
+            try {
+              const tk = sp('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+              tk.on('error', () => { try { child.kill('SIGTERM'); } catch (_) {} });
+            } catch (_) { child.kill('SIGTERM'); }
+          } else {
+            child.kill('SIGTERM');
+          }
           send({ type: 'error', message: 'download stalled (no progress for 3 min) - tunnel reconnecting' });
         }
       }, 30000);
@@ -2531,6 +2590,11 @@ class YtdlpService extends EventEmitter {
         job && job.sizeCap ? Number(job.sizeCap) / 1024 : 0);
       let lastSentBucket = -1;
       let lastSentTot = 0;
+      // Round 20, item 6: the values the row shows, and when
+      // they last changed - see pushProgress below.
+      let lastShown = null;
+      let shownSince = 0;
+      let frozenSent = false;
       let lastDest = '';
       // Completion evidence (v6.1.0): where the run's output
       // actually landed. lastDest is the last part yt-dlp wrote;
@@ -2585,6 +2649,34 @@ class YtdlpService extends EventEmitter {
         // each part already is to its own display total above.
         down = Math.min(down, tot);
         shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
+        // Round 20, item 6: the 99% freeze - yt-dlp keeps
+        // printing the SAME progress line (same pct, sizes,
+        // speed, ETA) for seconds while the last fragment or
+        // the merge prep runs, and the row wears those frozen
+        // numbers as if they were live. The bucket gate below
+        // swallows identical lines, so the renderer never
+        // learns they repeat - and the 15 s no-event staleness
+        // is longer than the freeze (8-12 s), so it never fires
+        // either. When the displayed values repeat unchanged
+        // for 5 s, one frozen progress event goes out; the
+        // renderer hides the speed and ETA at once instead of
+        // waiting out the staleness. A changed value re-arms it.
+        const now = Date.now();
+        const values = { pct: shownPct, down, tot, speed: speedKb || 0, eta: eta || '' };
+        const same = lastShown
+          && lastShown.pct === values.pct && lastShown.down === values.down
+          && lastShown.tot === values.tot && lastShown.speed === values.speed
+          && lastShown.eta === values.eta;
+        if (same) {
+          if (!frozenSent && now - shownSince >= 5000) {
+            frozenSent = true;
+            send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true });
+          }
+        } else {
+          lastShown = values;
+          shownSince = now;
+          frozenSent = false;
+        }
         // Round 15, item 4: the bucket alone swallows a whole part -
         // the audio joins after the video is done, so the total moves
         // ~10.7 MB to ~11.5 MB inside one bucket. A total moved >2% earns a send too.
@@ -2875,6 +2967,7 @@ class YtdlpService extends EventEmitter {
           job, outDir, lastDest, mergedPath, alreadyPath, sawAlready, parts, partDests,
         }).catch(() => ({ ok: true })); // a broken verifier must not hang the queue slot
         if (ctl.canceled) return; // F1/F2: cancel already spoke for this run
+        let recoveredSize = 0;
         if (!verdict.ok) {
           // HLS fragment recovery (v6.1.4, PIN1): a run whose HLS
           // byte-ranges are shifted leaves its fragments on disk
@@ -2890,6 +2983,7 @@ class YtdlpService extends EventEmitter {
             const rec = await this._recoverHlsFragments({ job, outDir, lastDest }).catch(() => null);
             if (rec && rec.ok) {
               recovered = true;
+              recoveredSize = rec.size || 0;
               send({ type: 'log', message: `recovered the complete file from ${rec.fragments} HLS fragments (${rec.duration}s, ${rec.size} bytes)` });
             }
           }
@@ -2905,7 +2999,13 @@ class YtdlpService extends EventEmitter {
         // instead of "download finished" for a file that was
         // never fetched. A thumbnail re-fetch alone does not
         // clear it (see mediaAlready / mediaDownloaded above).
-        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: mediaAlready && !mediaDownloaded };
+        // Round 20, item 2: the done event carries the landed
+        // file's verified size, so the finished row shows the
+        // file that is actually on disk - the last progress
+        // estimate ends below it (Golden Berry best: row
+        // 201.9/210.1 MB, file 215.9 MB; the Pinterest video row
+        // ended on its 21 KB thumbnail-part total).
+        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: mediaAlready && !mediaDownloaded, size: recoveredSize || verdict.size || 0 };
         // Round 19, item 13: a run that moved 0 bytes of media
         // must leave the disk as it found it - the preserved base
         // goes back to its own name (see restorePreserved).
@@ -3067,6 +3167,95 @@ class YtdlpService extends EventEmitter {
    * same file with two sequential ffprobe spawns. One shared
    * probe answers both - { existing, probe, want }, or null on doubt.
    */
+  /**
+   * Round 20, item 8 (decision #8: the same quality on disk
+   * skips, it never re-downloads): which on-disk file answers
+   * "what quality do we already have?" The old answer was the
+   * LARGEST media file in the folder - so a mislabelled orphan
+   * (the 732 MB [360p] file that is really 2160p content)
+   * hijacked every decision: a 1080p request against a true
+   * 1080p base file read as a downgrade and really downloaded,
+   * and a 720p request spawned yt-dlp only for it to skip on
+   * its own. Preference now: the plain base file first (it IS
+   * the destination a normal run writes, so it is the file the
+   * skip/upgrade checks must judge), then the variant tagged
+   * with the asked quality, then the largest file as before. A
+   * tag that lies (content height != tag) is still caught by
+   * the probe - the preference only picks WHICH file gets
+   * probed. Video files win over audio-only ones at every step:
+   * an audio-only download shares the plain stem, and probing
+   * it would answer height 0 for a video question.
+   */
+  _findExistingMedia(outDir, vid, job, want) {
+    if (!outDir || !vid) return '';
+    const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
+    const videoRe = /\.(mp4|mkv|webm|mov|m4v|ts)$/i;
+    const tagRe = /\s\[\d+p\]$/;
+    let entries = [];
+    try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return ''; }
+    const needle = `[${vid}]`;
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.includes(needle)) continue;
+      const dir = path.join(outDir, e.name);
+      let files = [];
+      try { files = fs.readdirSync(dir); } catch (_) { continue; }
+      const media = [];
+      for (const name of files) {
+        if (/\.part$/i.test(name) || !mediaRe.test(name)) continue;
+        const p = path.join(dir, name);
+        let s = -1;
+        try { const st = fs.statSync(p); s = st.isFile() ? st.size : -1; } catch (_) { s = -1; }
+        if (s < 0) continue;
+        media.push({ path: p, size: s, stem: path.basename(name).replace(/\.[^.]+$/, ''), video: videoRe.test(name) });
+      }
+      if (!media.length) continue;
+      const video = media.filter((m) => m.video);
+      const pool = video.length ? video : media;
+      const largest = (list) => list.reduce((b, m) => (m.size > b.size ? m : b), list[0]);
+      const base = pool.filter((m) => !tagRe.test(m.stem));
+      if (base.length) return largest(base).path;
+      if (want > 0) {
+        const exact = pool.filter((m) => m.stem.endsWith(`[${want}p]`));
+        if (exact.length) return largest(exact).path;
+      }
+      return largest(pool).path;
+    }
+    return '';
+  }
+
+  // Round 20, item 13 follow-up: the pin's cover picture
+  // re-downloaded on every re-run - the video skip shortcut is
+  // video-only, so the image job always spawned yt-dlp and
+  // rewrote the same bytes (the .jpg kept its size, only its
+  // mtime moved). The photo lives at the plain name, Title
+  // [id].jpg, in the content's own folder; a file already there
+  // skips the same way. .webp is the thumbnail sidecar, never
+  // the photo, and a [Np] tag would be a video variant - both
+  // are excluded, so a video folder's sidecars never fake a
+  // photo, and one photo of a multi-photo post never stands
+  // for another (each photo's stem ends with its own id).
+  _findExistingImage(outDir, job) {
+    if (!outDir || !job || job.kind !== 'image') return '';
+    const sid = job.sourceId && String(job.sourceId);
+    if (!sid) return '';
+    const needle = `[${sid}]`;
+    let entries = [];
+    try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return ''; }
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.includes(needle)) continue;
+      let files = [];
+      try { files = fs.readdirSync(path.join(outDir, e.name)); } catch (_) { continue; }
+      for (const name of files) {
+        if (!/\.(jpe?g|png)$/i.test(name)) continue;
+        const stem = name.replace(/\.[^.]+$/, '');
+        if (!stem.endsWith(needle)) continue;
+        const p = path.join(outDir, e.name, name);
+        try { if (fs.statSync(p).isFile() && fs.statSync(p).size > 0) return p; } catch (_) { /* next */ }
+      }
+    }
+    return '';
+  }
+
   async _existingMediaProbe(job, outDir) {
     if (!job || job.kind !== 'video') return null;
     const want = parseInt(job.requestedHeight, 10)
@@ -3075,7 +3264,7 @@ class YtdlpService extends EventEmitter {
     const vid = (job.sourceId && String(job.sourceId))
       || this._youTubeIdFromUrl(job.url);
     if (!vid) return null;
-    const existing = this._findByVideoId(outDir, vid, job);
+    const existing = this._findExistingMedia(outDir, vid, job, want);
     if (!existing) return null;
     const probe = await this._probeMedia(existing).catch(() => null);
     if (!probe) return null;
@@ -4211,9 +4400,18 @@ class YtdlpService extends EventEmitter {
   /** Kill one tracked child (process tree on Windows). */
   _killChild(c) {
     if (!c) return;
-    if (c.pid) {
+    // Round 20, item 6 follow-up: taskkill exists only on Windows,
+    // and a spawn of a missing binary does NOT throw - it emits an
+    // async 'error' event with no listener, which crashes the whole
+    // process. The VM suite caught it: cancelling a download on
+    // Linux killed the test process outright. Tree-kill only on
+    // Windows; everywhere else a plain SIGTERM reaches the child.
+    if (c.pid && process.platform === 'win32') {
       const { spawn: sp } = require('child_process');
-      try { sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }); } catch (_) { c.kill('SIGTERM'); }
+      try {
+        const tk = sp('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true });
+        tk.on('error', () => { try { c.kill('SIGTERM'); } catch (_) {} });
+      } catch (_) { c.kill('SIGTERM'); }
     } else if (typeof c.kill === 'function') {
       c.kill();
     }

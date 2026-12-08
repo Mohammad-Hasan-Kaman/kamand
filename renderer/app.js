@@ -658,6 +658,7 @@ async function pump() {
         // carried over a retry.
         j.startedAt = Date.now();
         j.lastProgressAt = 0;
+        j.frozen = false;
         // Route per job (v4.1): an explicit route flip (geo-block
         // retry) pins direct; otherwise the URL's policy decides
         // (v6.0.0: the measured per-site policy under the user's
@@ -835,6 +836,10 @@ K.onYtEvent((e) => {
     j.speedEma = j.speedEma ? Math.round(j.speedEma * 0.7 + rawSpeed * 0.3) : rawSpeed;
     j.speedKb = j.speedEma; j.eta = zeroEta(e.eta) ? '' : (e.eta || '');
     j.lastProgressAt = Date.now();
+    // Round 20, item 6: the engine flags a progress event whose
+    // values repeated unchanged for 5 s - the row's speed and ETA
+    // are frozen, not live. A normal event clears the flag.
+    j.frozen = !!e.frozen;
     paintJobProgress(j);
     updateOverall();
     // The Automatic concurrency sampler (v6.1.0): a lone
@@ -857,6 +862,14 @@ K.onYtEvent((e) => {
     // own row status instead of borrowing "done": the row says
     // "already downloaded", the toast already did since round 13.
     j.status = e.skipped ? 'skipped' : 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
+    // Round 20, item 2: the row's total is the last progress
+    // estimate, and it can end below the real file (Golden Berry
+    // best: row 201.9/210.1 MB, file 215.9 MB; the Pinterest
+    // video row ended on its 21 KB thumbnail-part total). The
+    // engine verified the landed file, so the done event carries
+    // its real size: the finished row shows the file that is
+    // actually on disk, downloaded and total alike.
+    if (e.size > 0) { j.totalKb = Math.round(e.size / 1024); j.downloadedKb = j.totalKb; }
     if (e.dir) j.fileDir = e.dir; // the video's own folder (v3.2)
     // Round 13, item 2: a run that moved 0 bytes of media - the
     // file was already on disk at the asked quality - says so.
@@ -1033,7 +1046,13 @@ function paintJob(j) {
     act.appendChild(b);
   };
   if (j.status === 'downloading' || j.status === 'merging') mk('pause', () => pauseJob(j), T.pause);
-  if (j.status === 'paused' || j.status === 'failed' || j.status === 'canceled') mk('play', () => resumeJob(j), j.status === 'failed' ? T.retry : T.resume);
+  // Round 20 (cancel follow-up): a canceled job's only way back
+  // was an icon-only play button the human test could not find -
+  // the same class as round 19's cancel button. A canceled or
+  // failed row now gets a labelled text button («تلاش دوباره»),
+  // a paused row «ادامه», like cancel did.
+  if (j.status === 'failed' || j.status === 'canceled') mkText(T.retry, () => resumeJob(j), T.retry);
+  else if (j.status === 'paused') mkText(T.resume, () => resumeJob(j), T.resume);
   if (j.status === 'queued') {
     mk('up', () => bumpPriority(j, 1), T.priorityUp);
     mk('down', () => bumpPriority(j, -1), T.priorityDown);
@@ -1099,11 +1118,15 @@ function paintJobProgress(j) {
   // as if they were live - Big Buck Bunny sat at "99% | 4.2 MB/s |
   // 02:00 left" for 40+ s with no new line. The counts stay (they
   // are the last known facts); the rates go, they imply motion.
+  // Round 20, item 6: the same lie in a shorter freeze - the
+  // engine flags values that repeated unchanged for 5 s, and the
+  // rates go at once instead of waiting out the 15 s above.
   const stale = j.status === 'downloading' && j.lastProgressAt && (Date.now() - j.lastProgressAt > 15000);
+  const frozen = j.status === 'downloading' && j.frozen;
   qs('[data-f="pct"]', el).textContent = running ? Math.floor(j.pct || 0) + '%' : '';
   qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : '';
-  qs('[data-f="speed"]', el).textContent = running && !stale && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
-  qs('[data-f="eta"]', el).textContent = running && !stale && j.eta ? `${T.eta}: ${j.eta}` : '';
+  qs('[data-f="speed"]', el).textContent = running && !stale && !frozen && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
+  qs('[data-f="eta"]', el).textContent = running && !stale && !frozen && j.eta ? `${T.eta}: ${j.eta}` : '';
 }
 // Round 19, item 6: the staleness above only matters if the row is
 // repainted while no progress line arrives - a 5 s ticker repaints
@@ -1140,7 +1163,7 @@ async function pauseJob(j) {
   persistQueue(); pump(); updateOverall();
 }
 async function resumeJob(j) {
-  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+  j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false;
   j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
   paintJob(j); persistQueue(); pump();
 }
@@ -1228,17 +1251,32 @@ function updateOverall() {
   // the line hides when nothing measurable is running instead of
   // claiming a percentage. A finished job counts its whole total
   // (its downloaded counter is video bytes only, per the hunt).
+  // Round 20, item 20: the round-19 rule still lied in two
+  // shapes the human test caught - an active row with no numbers
+  // yet (totalKb 0, still starting) was dropped from the
+  // denominator, so a skipped row plus a starting row read
+  // "overall 100%", and a row at 21/21 KB read 100% while still
+  // downloading. An active row with no total now counts as 0%
+  // of an unknown total (it holds the bar back without adding
+  // phantom bytes), and the bar never reads 100% while any row
+  // is still downloading, merging, queued or paused - 100% means
+  // nothing is left running.
   const counted = [...jobs.values()].filter((j) =>
-    ['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status) && (j.totalKb > 0));
+    ['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status));
   const wrap = qs('#queue-overall');
   if (!counted.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
-  let doneBytes = 0; let totalBytes = 0;
+  let doneBytes = 0; let totalBytes = 0; let active = false;
   for (const j of counted) {
-    totalBytes += j.totalKb;
-    doneBytes += j.status === 'done' ? j.totalKb : Math.min(j.downloadedKb || 0, j.totalKb);
+    if (j.status === 'done') { doneBytes += j.totalKb || 0; totalBytes += j.totalKb || 0; continue; }
+    active = true;
+    if (j.totalKb > 0) {
+      totalBytes += j.totalKb;
+      doneBytes += Math.min(j.downloadedKb || 0, j.totalKb);
+    }
   }
-  const pct = totalBytes > 0 ? (doneBytes / totalBytes) * 100 : 0;
+  let pct = totalBytes > 0 ? (doneBytes / totalBytes) * 100 : 0;
+  if (active) pct = Math.min(pct, 99);
   qs('#queue-overall-fill').style.width = pct + '%';
   qs('#queue-overall-pct').textContent = Math.floor(pct) + '%';
 }
@@ -1465,12 +1503,20 @@ function mountPreview(mount, info, sourceUrl) {
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
   let chosen = { formatId: 'best', label: bestLabel, height: topHeight, size: 0 };
-  const mkQ = (formatId, label, size, estimated, height) => {
+  // Round 20, item 11: the button used to show the video-only
+  // size, but the download merges the best audio track too - the
+  // label is the size of the FILE the user will get, video plus
+  // audio for video-only rows, as-is for muxed rows. chosen.size
+  // stays video-only: videoSizeCap adds the audio itself, and a
+  // display sum stored here would count it twice.
+  const audioSize = (info.audio && info.audio.size) || 0;
+  const mkQ = (formatId, label, size, estimated, height, muxed) => {
+    const displaySize = size ? (muxed ? size : size + audioSize) : 0;
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
     // Sizes the extractor only estimated (bitrate x duration, no
     // real filesize reported) carry a '~', like other download tools.
-    b.innerHTML = `${esc(label)}${size ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(size / 1024))}</small>` : ''}`;
+    b.innerHTML = `${esc(label)}${displaySize ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(displaySize / 1024))}</small>` : ''}`;
     b.addEventListener('click', () => {
       chosen = { formatId, label, height, size };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
@@ -1487,7 +1533,7 @@ function mountPreview(mount, info, sourceUrl) {
     mkQ('best', bestLabel, 0, false, topHeight);
     // A combined format with no height (TikTok's 'download'
     // fallback) is the best available, not "0p".
-    for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height);
+    for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height, q.muxed);
     qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
     // Round 18, item 5: when the video simply has no 1080p,
     // say so outright. The human test (round 17) polled the

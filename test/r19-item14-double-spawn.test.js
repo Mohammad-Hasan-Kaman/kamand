@@ -1,15 +1,20 @@
 'use strict';
-// Round 19, item 14 (hunt #14): two identical yt-dlp processes
-// for one download - Golden Berry 240p, PIDs 5404 and 23772
-// with the same command line, and paired spawns on TikTok info
-// fetches too. The info pairing is the rotation race running
-// every client at once (by design). The download pairing is a
-// real double-spawn: the guard checked _jobs only, but _jobs is
-// filled inside run(), after the async skip check - so two
-// download() calls for one id, overlapping in that check, both
-// passed it and both spawned. The in-flight marker is now set
-// synchronously at the guard and cleared when run() takes the
-// job over (or the skip shortcut returns instead).
+// Round 19, item 14 (hunt #14), CORRECTED in round 20: two
+// identical yt-dlp processes for one download - Golden Berry
+// 240p, PIDs 5404 and 23772 with the same command line, and
+// paired spawns on TikTok info fetches too. The info pairing is
+// the rotation race running every client at once (by design).
+// The download pairing is NOT a double-spawn: round 20 measured
+// it (e11-item14, BBB 720p, PIDs 1976 + 8308) - the second
+// process's ParentProcessId IS the first, the first's parent is
+// the Electron main process, and the child does the work (CPU
+// +484 ms vs the parent's +31 ms over 7.4 s). It is the
+// PyInstaller one-file bootloader plus its inner process: one
+// download, two OS processes, identical cmdlines from the first
+// sample. Process counting must use parentage, not raw count.
+// The guard below stays as defense-in-depth - two download()
+// calls for one id must still spawn once - but it chased a
+// ghost, not the observed pairing.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -52,16 +52,22 @@ test('r14 item 1: the done handler keeps a skipped run out of "done"', () => {
 test('r14 item 1: a skipped job is finished everywhere the row is counted or cleared', () => {
   assert.ok(app.includes("['done', 'skipped', 'failed', 'canceled'].includes(j.status)) mk('trash'"),
     'the row offers remove for a skipped job');
-  // Round 19, item 20 (updated): the overall bar no longer counts
-  // a skipped job at all - a skipped row alone used to read
-  // "overall 100%" with zero bytes moved, and a skipped row plus a
-  // 61% download read 80%. It is byte-based over jobs with a known
-  // total now, and hides when none is running.
+  // Round 20, item 20 (updated): the round-19 bar still lied -
+  // an active row with no numbers yet was dropped from the
+  // denominator, so a skipped row plus a starting row read
+  // "overall 100%". The counted set now holds every active and
+  // done row (skipped still excluded, as before); a row with no
+  // total adds no bytes, and the bar caps at 99% while anything
+  // is still active, so 100% means nothing is left running.
   assert.ok(!app.includes("['downloading', 'merging', 'queued', 'done', 'skipped'].includes(j.status)"),
     'the overall bar must not count a skipped job');
-  assert.ok(app.includes("['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status) && (j.totalKb > 0)"),
-    'the overall bar counts only jobs with a known total, skipped excluded');
-  assert.ok(app.includes("doneBytes += j.status === 'done' ? j.totalKb : Math.min(j.downloadedKb || 0, j.totalKb);"),
+  assert.ok(app.includes("['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status)"),
+    'the overall bar counts active and done rows, skipped excluded');
+  assert.ok(!app.includes("['downloading', 'merging', 'queued', 'paused', 'done'].includes(j.status) && (j.totalKb > 0)"),
+    'no total gate on the counted set: a starting row counts as 0%, not as absent');
+  assert.ok(app.includes("if (active) pct = Math.min(pct, 99);"),
+    'the bar never reads 100% while a row is still active');
+  assert.ok(app.includes("if (j.status === 'done') { doneBytes += j.totalKb || 0; totalBytes += j.totalKb || 0; continue; }"),
     'the overall bar is byte-based, not a per-row pct average');
   assert.ok(!app.includes("(j.status === 'done' || j.status === 'skipped') ? 100 : j.pct || 0"),
     'no skipped-as-100% term remains in the overall bar');
