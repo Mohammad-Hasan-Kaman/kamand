@@ -232,9 +232,14 @@ test('r15 item 4e: a full download run probes once before the spawn, not twice',
     ], argsFile);
     const svc = new YtdlpService(vendor, { jsRuntime: '' });
     let calls = 0;
-    svc._probeMedia = async () => {
+    // Round 20, item 8: the probe answers per file, as ffprobe
+    // would - a constant height for every file would make the
+    // [144p] variant "lie" about its tag and earn a second probe
+    // from the lying-tag fallback.
+    svc._probeMedia = async (file) => {
       calls += 1;
-      return { streams: 1, duration: 19, hasVideo: true, hasAudio: true, height: 1080 };
+      const h = /\[144p\]/.test(String(file || '')) ? 144 : 1080;
+      return { streams: 1, duration: 19, hasVideo: true, hasAudio: true, height: h };
     };
     const doneP = waitForDone(svc);
     svc.download({

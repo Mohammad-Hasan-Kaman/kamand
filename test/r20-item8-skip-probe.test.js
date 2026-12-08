@@ -5,10 +5,15 @@
 // file that is really 2160p content) hijacked every decision: a
 // 1080p request against a true-1080p base file read as a downgrade
 // and really downloaded, and a 720p request spawned yt-dlp only
-// for it to skip on its own. The probe now prefers the plain base
-// file, then the variant tagged with the asked quality, then the
-// largest file - so have==want is judged against the file the
-// request would actually land on.
+// for it to skip on its own. The probe now takes the variant
+// tagged with the asked quality first - a re-request at a quality
+// that already exists as a file must see that file, or the skip
+// never fires - then the plain base file, then the largest file.
+// (Phase-3 correction: the first version of this fix preferred
+// the base first, and a Rick 360p re-add read the 2160p base as
+// a downgrade and spawned yt-dlp, which then skipped on its own.)
+// A tag that lies about its content (the orphan's [360p] tag on
+// 2160p content) never answers for its tag: the base decides.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -74,13 +79,34 @@ test('item 8: a 720p request finds the real [720p] file, not the orphan', async 
     });
     const found = await svc._existingMediaProbe(jobFor(720), root);
     assert.ok(found);
-    // The base is 1080p, so a 720p request is a downgrade to a
-    // [720p] variant - and the variant already exists, so the
-    // probe must see the BASE (have 1080 > want 720), not the
-    // orphan (have 2160): either way it is a variant, but the
-    // variant decision must rest on the base file.
-    assert.equal(path.basename(found.existing), 'T [vid1].mp4');
-    assert.equal(await svc._lowerQualityVariant(jobFor(720), root, found), 720);
+    // The [720p] file already exists at the asked quality, so the
+    // probe must see IT - have==want, no variant, the skip fires
+    // in the app with no spawn. (The first version of this fix
+    // probed the base instead, so the re-add read a downgrade
+    // and spawned yt-dlp, which then skipped on its own.)
+    assert.equal(path.basename(found.existing), 'T [vid1] [720p].mp4');
+    assert.equal(found.probe.height, 720);
+    assert.equal(await svc._lowerQualityVariant(jobFor(720), root, found), 0, 'same quality: no variant, skip applies');
+    assert.equal(await svc._needsForceOverwrite(jobFor(720), root, found), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('item 8: a lying tag never answers for its tag - the base decides', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r20-item8f-'));
+  try {
+    makeFolder(root, [
+      ['T [vid1].mp4', 1000], // the true 1080p base
+      ['T [vid1] [360p].mp4', 5000], // the orphan: 2160p content, [360p] tag
+    ]);
+    const svc = makeSvc({ 'T [vid1].mp4': 1080, 'T [vid1] [360p].mp4': 2160 });
+    const found = await svc._existingMediaProbe(jobFor(360), root);
+    assert.ok(found);
+    assert.equal(path.basename(found.existing), 'T [vid1].mp4',
+      'the orphan claims [360p] but probes 2160p, so the base decides');
+    assert.equal(found.probe.height, 1080);
+    assert.equal(await svc._lowerQualityVariant(jobFor(360), root, found), 360, 'base 1080p > want 360p: variant');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

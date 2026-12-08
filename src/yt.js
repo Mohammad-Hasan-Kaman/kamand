@@ -3228,7 +3228,7 @@ class YtdlpService extends EventEmitter {
    * an audio-only download shares the plain stem, and probing
    * it would answer height 0 for a video question.
    */
-  _findExistingMedia(outDir, vid, job, want) {
+  _findExistingMedia(outDir, vid, job, want, exclude) {
     if (!outDir || !vid) return '';
     const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
     const videoRe = /\.(mp4|mkv|webm|mov|m4v|ts)$/i;
@@ -3254,13 +3254,25 @@ class YtdlpService extends EventEmitter {
       const video = media.filter((m) => m.video);
       const pool = video.length ? video : media;
       const largest = (list) => list.reduce((b, m) => (m.size > b.size ? m : b), list[0]);
-      const base = pool.filter((m) => !tagRe.test(m.stem));
-      if (base.length) return largest(base).path;
+      // Round 20, item 8 (corrected in phase 3): the variant
+      // tagged with the asked quality comes FIRST - a re-request
+      // at a quality that already exists as a file must see that
+      // file, or the skip never fires (the base-first order made
+      // a Rick 360p re-add read the 2160p base as a downgrade and
+      // spawn yt-dlp, which then skipped on its own). Then the
+      // plain base file (its height drives upgrade/downgrade),
+      // then the largest file. A file can be excluded (see
+      // _existingMediaProbe's lying-tag fallback below).
+      const rest = exclude ? pool.filter((m) => m.path !== exclude) : pool;
+      if (!rest.length) continue;
+      const largestRest = (list) => list.reduce((b, m) => (m.size > b.size ? m : b), list[0]);
       if (want > 0) {
-        const exact = pool.filter((m) => m.stem.endsWith(`[${want}p]`));
-        if (exact.length) return largest(exact).path;
+        const exact = rest.filter((m) => m.stem.endsWith(`[${want}p]`));
+        if (exact.length) return largestRest(exact).path;
       }
-      return largest(pool).path;
+      const base = rest.filter((m) => !tagRe.test(m.stem));
+      if (base.length) return largestRest(base).path;
+      return largestRest(rest).path;
     }
     return '';
   }
@@ -3308,8 +3320,22 @@ class YtdlpService extends EventEmitter {
     if (!vid) return null;
     const existing = this._findExistingMedia(outDir, vid, job, want);
     if (!existing) return null;
-    const probe = await this._probeMedia(existing).catch(() => null);
+    let probe = await this._probeMedia(existing).catch(() => null);
     if (!probe) return null;
+    // Round 20, item 8 (phase-3 correction): a tag that lies
+    // about its content must not answer for its tag - the 732 MB
+    // [360p] orphan is really 2160p content, so a 360p request
+    // that takes it reads a 2160p file as a downgrade. When the
+    // tagged file's probed height is not the asked height, let
+    // the base file decide instead.
+    const stem = path.basename(existing).replace(/\.[^.]+$/, '');
+    if (want > 0 && stem.endsWith(`[${want}p]`) && Number(probe.height) !== want) {
+      const second = this._findExistingMedia(outDir, vid, job, want, existing);
+      if (second) {
+        const probe2 = await this._probeMedia(second).catch(() => null);
+        if (probe2) return { existing: second, probe: probe2, want };
+      }
+    }
     return { existing, probe, want };
   }
 

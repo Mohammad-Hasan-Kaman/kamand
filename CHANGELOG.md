@@ -30,13 +30,18 @@ through yt-dlp.
   decision: a 1080p request against the true 1080p base file
   read as a downgrade and really downloaded, and a 720p
   request spawned yt-dlp only for it to skip on its own. The
-  probe now prefers the plain base file first, then the
-  variant tagged with the asked quality, then the largest
-  file; an audio-only file sharing the plain stem never
-  answers a video probe. A re-add at the exact quality now
-  skips in the app with no yt-dlp spawn at all (hunt: the
-  Rick 360p re-add on 6.1.19 spawned a full download run
-  that yt-dlp itself skipped; the [360p] mtime never moved).
+  probe now takes the variant tagged with the asked quality
+  first - a re-request at a quality that already exists as a
+  file must see that file, or the skip never fires - then the
+  plain base file, then the largest file; an audio-only file
+  sharing the plain stem never answers a video probe. A tag
+  that lies about its content (the orphan's [360p] tag on
+  2160p content) never answers for its tag: the base decides.
+  (Phase-3 correction: the first version of this fix preferred
+  the base first, and a Rick 360p re-add read the 2160p base
+  as a downgrade and spawned a full yt-dlp run, which then
+  skipped on its own. A re-add at the exact quality now skips
+  in the app with no yt-dlp spawn at all.)
 - A frozen download now says so at once. The 99% freeze
   (Big Buck Bunny 1080p: 12 s on "99% | 269.1/298.5 |
   2.5 MB/s | ETA 03:49") is shorter than the 15 s no-event
