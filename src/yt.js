@@ -2800,6 +2800,18 @@ class YtdlpService extends EventEmitter {
     // per job - a run that hit the HLS "Conflicting range" error
     // retries once with ffmpeg as the HLS downloader.
     let ffmpegHls = false;
+    // Round 25, N25b: cross-attempt progress memory. A retry run
+    // starts with fresh per-run state, but the ROW still wears the
+    // dead attempt's last numbers until a new event arrives - and
+    // the ffmpeg-HLS retry prints no progress lines at all, so the
+    // row froze at 8% / 3.1 MB / 36.7 MB for 16.4 s on pin 498.
+    // lastTotalKb is the last stabilized total any run showed (the
+    // disk ticker's denominator, and the retry reset's total);
+    // anyProgressSent says a row already has numbers to reset;
+    // attemptCount numbers the runs (0 = first).
+    let attemptCount = 0;
+    let lastTotalKb = 0;
+    let anyProgressSent = false;
     // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
     // the egress IP mid-download - the run already saw the wall
     // ("Sign in to confirm you're not a bot", media 403s, reloads)
@@ -2958,6 +2970,9 @@ class YtdlpService extends EventEmitter {
       // Round 19, item 14: this run owns the job from here - the
       // _jobs entry below is the guard from now on.
       this._startingJobs.delete(id);
+      // Round 25, N25b: which run of the job this is (0 = first).
+      const isRetryAttempt = attemptCount > 0;
+      attemptCount += 1;
       activeClient = client || null;
       // Round 22, N8: a previous run may have wiped the .part
       // (resume-lost) - hand the snapshot back before this run
@@ -2994,6 +3009,17 @@ class YtdlpService extends EventEmitter {
           }
         }
       } catch (_) { /* best-effort: never block the spawn */ }
+      // Round 25, N25b: the ffmpeg-HLS retry downloads silently
+      // (no progress lines) - without this the row wears the dead
+      // attempt's last numbers (pin 498: 8% / 3.1 MB / 36.7 MB)
+      // for the whole retry. Reset the row to the new attempt's
+      // honest zero at once; the disk ticker below keeps it moving
+      // off real bytes. Native retries keep their resume display
+      // above (their .part state is real resume state; the ffmpeg
+      // retry rewrites from scratch, so its orphans are not).
+      if (ffmpegHls && isRetryAttempt && anyProgressSent && lastTotalKb > 0) {
+        send({ type: 'progress', pct: 0, downloaded: 0, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+      }
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
@@ -3033,9 +3059,10 @@ class YtdlpService extends EventEmitter {
       // the row is requeued with backoff rather than failed.
       let stallBudget = 90000;
       const hangWatch = setInterval(() => {
-        if (ctl.canceled) { clearInterval(hangWatch); return; }
+        if (ctl.canceled) { clearInterval(hangWatch); clearDiskWatch(); return; }
         if (Date.now() - lastRealProgress > stallBudget) {
           clearInterval(hangWatch);
+          clearDiskWatch();
           this._jobs.delete(id);
           this._ctls.delete(id);
           settled = true;
@@ -3061,6 +3088,67 @@ class YtdlpService extends EventEmitter {
         }
       }, 15000);
       child.once('exit', () => clearInterval(hangWatch));
+      // Round 25, N25b: the ffmpeg-HLS retry prints no progress
+      // lines at all (ffmpeg downloads silently) - the row froze
+      // at the dead attempt's last values for 16.4 s on pin 498
+      // while the file grew on disk. A disk ticker keeps the row
+      // alive through any silent phase: every 3 s, when no
+      // progress event has gone out for 5 s, it sums the bytes
+      // actually on disk for this run's Destination files (the
+      // file itself, plus its .part sibling - the assembled .part
+      // stays 0 bytes during native HLS, the fragments live in
+      // .part-FragN.part files until assembly, so those are
+      // deliberately NOT counted: a retry orphans them, and
+      // counting them would resurrect the dead attempt's bytes).
+      // Growth refreshes the watchdog (a long silent ffmpeg phase
+      // is not a stall) and emits a progress event off the disk
+      // truth, capped at the last known total. Quiet while lines
+      // flow; cleared with the watchdog.
+      let diskWatch = null;
+      const clearDiskWatch = () => { if (diskWatch) { clearInterval(diskWatch); diskWatch = null; } };
+      child.once('exit', () => clearDiskWatch());
+      let prevDiskKb = -1;
+      let prevDiskAt = 0;
+      let tickerSent = false;
+      const diskBytesKb = () => {
+        const seen = new Set();
+        let sum = 0;
+        const addFile = (p) => {
+          if (!p || seen.has(p)) return;
+          seen.add(p);
+          try { const st = fs.statSync(p); if (st.isFile()) sum += st.size / 1024; } catch (_) { /* missing */ }
+        };
+        for (const d of partDests) { if (!d) continue; addFile(d); addFile(`${d}.part`); }
+        try { for (const f of resumeStateFiles()) addFile(f); } catch (_) { /* best-effort */ }
+        return sum;
+      };
+      diskWatch = setInterval(() => {
+        if (settled || ctl.canceled) { clearDiskWatch(); return; }
+        if (child.exitCode !== null && child.exitCode !== undefined) { clearDiskWatch(); return; }
+        const now = Date.now();
+        const diskKb = diskBytesKb();
+        if (prevDiskKb < 0) { prevDiskKb = diskKb; prevDiskAt = now; return; }
+        const grew = diskKb > prevDiskKb;
+        const speedKb = grew && now > prevDiskAt ? (diskKb - prevDiskKb) / ((now - prevDiskAt) / 1000) : 0;
+        prevDiskKb = diskKb; prevDiskAt = now;
+        if (!grew) return;
+        // Disk growth is real progress even when yt-dlp is silent.
+        lastRealProgress = now;
+        if (now - lastSentAt < 5000) return;
+        const tot = lastTotalKb;
+        if (!tot) return;
+        const down = Math.min(diskKb, tot);
+        const pct = Math.min(99, (down / tot) * 100);
+        const bucket = Math.floor(pct * 10);
+        if (tickerSent && bucket === lastSentBucket && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
+        lastSentBucket = bucket;
+        lastSentTot = tot;
+        lastSentAt = now;
+        progressSent = true;
+        tickerSent = true;
+        anyProgressSent = true;
+        send({ type: 'progress', pct, downloaded: down, total: tot, speed: speedKb, eta: '', rescaled: true, ...(ffmpegHls ? { phase: 'ffmpeg' } : {}) });
+      }, 3000);
 
       // Progress is aggregated across every file of the job (video, audio,
       // thumbnail...): yt-dlp reports a per-file percentage, so the raw
@@ -3112,6 +3200,17 @@ class YtdlpService extends EventEmitter {
       let shownSince = 0;
       let frozenSent = false;
       let lastDest = '';
+      // Round 25, N25b: per-run progress-truth state. downMaxKb is
+      // the aggregate-downloaded high-water mark (see the clamp in
+      // pushProgress); restartObserved says a real restart was
+      // seen, so one honest drop may pass; seenDests is the set of
+      // Destination paths this run already printed (a re-print is
+      // the restart signal); lastSentAt is when the last progress
+      // event went out (the disk ticker's silence clock).
+      let restartObserved = false;
+      let downMaxKb = 0;
+      let lastSentAt = Date.now();
+      const seenDests = new Set();
       // Round 22, Pinterest 498: has any Destination line been
       // seen in this run? A progress line before the first one
       // is a sidecar (the thumbnail), never media - see the
@@ -3221,6 +3320,18 @@ class YtdlpService extends EventEmitter {
         // aggregate downloaded to the stabilized total, like
         // each part already is to its own display total above.
         down = Math.min(down, tot);
+        // Round 25, N25b: HLS/DASH progress lines wobble - the
+        // line's pct x latest estimate goes up AND down (pin 498:
+        // 2.5 -> 1.7 MB while the total held 6.4 MB), and the
+        // rescale below read each dip as a restart, so the row's
+        // pct fell 38 -> 26 -> 8. Within one run the aggregate
+        // downloaded bytes never honestly fall: hold them at
+        // their max unless a restart was actually observed (a
+        // Destination re-printed for a seen path, or an
+        // "Unable to resume" line). A real restart still drops
+        // through once (round 22, N17) and re-arms the max.
+        if (restartObserved) { restartObserved = false; downMaxKb = down; }
+        else { down = Math.max(down, downMaxKb); downMaxKb = down; }
         // Round 24, N17: only a CHANGED (downloaded, total)
         // counts as progress for the watchdog - a re-printed
         // line with identical values (the frozen row's diet,
@@ -3295,6 +3406,7 @@ class YtdlpService extends EventEmitter {
           if (!frozenSent && now - shownSince >= 5000) {
             frozenSent = true;
             progressSent = true;
+            lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
             send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true, ...(phase ? { phase } : {}) });
           }
         } else {
@@ -3310,6 +3422,7 @@ class YtdlpService extends EventEmitter {
         lastSentBucket = bucket;
         lastSentTot = tot;
         progressSent = true;
+        lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
       child.stdout.on('data', (chunk) => {
@@ -3331,6 +3444,7 @@ class YtdlpService extends EventEmitter {
           // snapshot restore (see sawResumeLost), and say so in
           // the log once per job: the row's byte count restarting
           // is otherwise silent.
+          if (/\[download\] Unable to resume/i.test(line)) restartObserved = true;
           if (/\[download\] Unable to resume/i.test(line) && !sawResumeLost) {
             sawResumeLost = true;
             send({ type: 'log', message: 'resume lost: the server refused the byte range, the partial file restarted from 0' });
@@ -3338,6 +3452,13 @@ class YtdlpService extends EventEmitter {
           const dest = /\[download\] Destination: (.+)$/.exec(line);
           if (dest) {
             sawDestination = true;
+            // Round 25, N25b: a Destination re-printed for a path
+            // this run already saw means yt-dlp restarted that file
+            // from 0 (round 22, N17) - the aggregate-down clamp in
+            // pushProgress lets the drop through once. A first
+            // Destination never counts as a restart.
+            if (seenDests.has(dest[1].trim())) restartObserved = true;
+            seenDests.add(dest[1].trim());
             curPart = parts.length;
             parts.push({ totalKb: 0, downKb: 0 });
             // Round 24, N17: a NEW part starting is real forward
@@ -3402,8 +3523,17 @@ class YtdlpService extends EventEmitter {
             pushProgress(aria.speedKb, aria.eta);
             continue;
           }
-          const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s ETA (\d+):(\d+)/.exec(line)
-            || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+([\d.]+)(KiB|MiB|GiB)\/s/.exec(line);
+          // Round 25, N25b: yt-dlp prints "at N/A/s ETA -1:56:12"
+          // while HLS fragments retry (383 of 912 lines in the pin
+          // 498 VM repro) - the old regex demanded a numeric speed
+          // and dropped every one, even though the line still
+          // carries pct and total. N/A speed reads as 0, a
+          // negative ETA as none. Same family: a missing speed is
+          // spelled "Unknown B/s" and a missing ETA "ETA Unknown"
+          // (yt-dlp's None spellings; ETA Unknown is in the pin
+          // 498 repro log twice) - both read as 0 / none too.
+          const m = /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+(?:([\d.]+)(KiB|MiB|GiB)|N\/A|Unknown B)\/s ETA (?:(-?\d+):(\d+)|Unknown)/.exec(line)
+            || /\[download\]\s+([\d.]+)% of\s+~?\s*([\d.]+)(KiB|MiB|GiB) at\s+(?:([\d.]+)(KiB|MiB|GiB)|N\/A|Unknown B)\/s/.exec(line);
           if (m) {
             // Round 22, Pinterest 498: a progress line with no
             // Destination before it is a sidecar, not media.
@@ -3447,7 +3577,7 @@ class YtdlpService extends EventEmitter {
             p.downKb = (p.finalKb || totalKb) * (parseFloat(m[1]) / 100);
             // Round 13, item 2: a re-fetched thumbnail is not media.
             if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
-            pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
+            pushProgress((parseFloat(m[4]) || 0) * units[m[5] || 'KiB'], m[6] && !String(m[6]).startsWith('-') ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
             lastRealProgress = Date.now();
             stallBudget = 600000; // post-processing may run silently for minutes (F4)
@@ -3479,6 +3609,7 @@ class YtdlpService extends EventEmitter {
         // no terminal event ever reaches the renderer, the job stays
         // 'downloading' forever and its queue slot leaks.
         clearInterval(hangWatch);
+        clearDiskWatch();
         this._jobs.delete(id);
         // A cancelled run stays silent (F1/F2): cancel() already
         // emitted the only terminal event this run may produce.

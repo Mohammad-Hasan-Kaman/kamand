@@ -4,6 +4,38 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.28] - 2026-12-09
+
+Round 25 follow-up: the live human test (H4pin2) found the pin-498
+1152p row freezing at 8% / 3.1 MB / 36.7 MB for 16.4 s while the file
+kept growing, with pct falling 38 -> 26 -> 8 along the way.
+
+### Fixed
+
+- N25b (frozen row on the ffmpeg-HLS retry): the native HLS attempt
+  fails on every fragment with "Conflicting range", so the job retries
+  once with ffmpeg as the HLS downloader - and ffmpeg prints no
+  progress lines at all while it works. Entering that retry now resets
+  the row to the new attempt's honest zero (rescaled, phase 'ffmpeg'),
+  and a 3 s disk ticker keeps it moving off the bytes actually on disk
+  (the ffmpeg output file itself, plus its .part sibling; fragment
+  files are not counted - a retry orphans them). Disk growth also
+  refreshes the stall watchdog, so a long silent ffmpeg phase is not
+  mistaken for a stall.
+- N25b (N/A progress lines dropped): yt-dlp prints "at N/A/s ETA
+  -1:56:12" while HLS fragments retry (383 of 912 lines in the repro);
+  the progress regex demanded a numeric speed and dropped them all.
+  N/A speed now reads as 0 and a negative ETA as none - the lines
+  still carry pct and total. The same-family "Unknown B/s" speed and
+  "ETA Unknown" (yt-dlp's spellings when it has neither) read as
+  0 / none too.
+- N25b (pct falling on HLS wobble): the line's pct x latest estimate
+  goes up and down, and the rescale read each dip as a restart.
+  Aggregate downloaded bytes are now monotonic within a run unless a
+  restart was actually observed (a Destination re-printed for a seen
+  path, or an "[download] Unable to resume" line); a real restart
+  still drops through once.
+
 ## [6.1.27] - 2026-12-09
 
 Round 24 follow-up 2: the live human test (H3c) found the N7

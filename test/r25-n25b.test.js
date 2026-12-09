@@ -1,0 +1,258 @@
+'use strict';
+/**
+ * Round 25 follow-up (v6.1.28): N25b - the pin-498 1152p row froze at
+ * 8% / 3.1 MB / 36.7 MB for 16.4 s while the file kept growing, and its
+ * pct fell 38 -> 26 -> 8 along the way (r24 H4pin2).
+ *
+ * Root cause (see ~/workspace/kemend-r25-build/r25-n25b-diagnosis.md):
+ * the native HLS attempt fails on every fragment with "Conflicting
+ * range", so the job retries once with --hls-prefer-ffmpeg - and the
+ * ffmpeg downloader prints NO progress lines at all while it works,
+ * so the row wears the dead attempt's last numbers until the merge.
+ * Two more defects in the same path: progress lines with speed N/A
+ * (383 of 912 lines in the VM repro) were dropped by the regex, and
+ * the HLS estimate wobble (pct x latest total goes up AND down) was
+ * read as a restart by the round-22 N17 rescale, so pct fell.
+ *
+ * Fix (src/yt.js only): F1 parses N/A- or Unknown-speed /
+  * negative- or Unknown-ETA lines;
+ * F2 holds aggregate downloaded bytes monotonic within a run unless a
+ * restart was actually observed (re-printed Destination, or
+ * "Unable to resume"); F3 resets the row at the ffmpeg retry and
+ * keeps it moving off a disk ticker through silent phases.
+ */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { YtdlpService } = require('../src/yt');
+
+const PIN = 'https://www.pinterest.com/pin/498140408800084351/';
+const PIN_ID = '498140408800084351';
+const PIN_TITLE = 'Pinterest video #498140408800084351';
+
+// A stand-in yt-dlp: prints the canned stdout/stderr lines, runs
+// the extra shell commands, exits with the given code. argv is
+// appended to argsFile when given.
+function installFakeYtDlpEx(vendorDir, { stdout = [], stderr = [], code = 0, extra = '', argsFile = '' }) {
+  const dir = path.join(vendorDir, 'yt-dlp');
+  fs.mkdirSync(dir, { recursive: true });
+  const fake = path.join(dir, 'yt-dlp.exe');
+  const script = '#!/bin/sh\n'
+    + (argsFile ? `echo "$@" >> ${JSON.stringify(argsFile)}\n` : '')
+    + stdout.map((l) => `printf '%s\\n' ${JSON.stringify(l)}`).join('\n') + '\n'
+    + stderr.map((l) => `printf '%s\\n' ${JSON.stringify(l)} >&2`).join('\n') + '\n'
+    + (extra ? `${extra}\n` : '')
+    + `exit ${code}\n`;
+  fs.writeFileSync(fake, script, { mode: 0o755 });
+  return fake;
+}
+
+function collectEvents(svc, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    const timer = setTimeout(() => reject(new Error(`no done event within timeout; got: ${JSON.stringify(events.map((e) => e.type))}`)), timeoutMs);
+    const onEv = (e) => {
+      if (!e) return;
+      events.push(e);
+      if (e.type === 'done') { clearTimeout(timer); svc.off('event', onEv); resolve(events); }
+      if (e.type === 'error') { clearTimeout(timer); svc.off('event', onEv); reject(new Error(`unexpected error event: ${e.message}; events: ${JSON.stringify(events)}`)); }
+    };
+    svc.on('event', onEv);
+  });
+}
+
+function makePinJob(outDir, extra = {}) {
+  return {
+    id: `r25-n25b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    url: PIN, title: PIN_TITLE, kind: 'video',
+    formatId: 'V_HLSV4-1254', outDir,
+    subsMode: 'disabled', thumbMode: 'separate',
+    sourceId: PIN_ID, requestedHeight: 1152, ...extra,
+  };
+}
+
+// --- F1: N/A-speed / negative-ETA lines still carry pct + total ---
+
+test('N25b F1: HLS lines with N/A / Unknown speed and negative / Unknown ETA still produce progress events', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f1-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f1-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    fs.mkdirSync(folder, { recursive: true });
+    const final = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    // The VM repro's shape: N/A speed + negative ETA, totals wobbling.
+    // Three repeats of the same total let the stabilizer confirm it.
+    installFakeYtDlpEx(vendor, {
+      stdout: [
+        `[download] Destination: ${final}`,
+        '[download]   8.4% of ~   1.72MiB at        N/A/s ETA -1:56:12 (frag 0/11)',
+        '[download]   8.7% of ~   1.76MiB at        N/A/s ETA -1:56:12 (frag 0/11)',
+        '[download]   8.3% of ~   1.85MiB at        N/A/s ETA -1:56:12 (frag 0/11)',
+        // Same family: yt-dlp spells a missing speed "Unknown B/s"
+        // and a missing ETA "ETA Unknown" (its None spellings; the
+        // repro log shows ETA Unknown twice). Three identical lines
+        // so the stabilizer confirms the 6.40 MiB total.
+        '[download]  12.0% of   6.40MiB at        Unknown B/s ETA Unknown (frag 0/11)',
+        '[download]  12.0% of   6.40MiB at        Unknown B/s ETA Unknown (frag 0/11)',
+        '[download]  12.0% of   6.40MiB at        Unknown B/s ETA Unknown (frag 0/11)',
+        '[download]  45.0% of ~   6.40MiB at    1.20MiB/s ETA 00:03 (frag 0/11)',
+        `[Merger] Merging formats into "${final}"`,
+      ],
+      extra: `truncate -s 19342439 ${JSON.stringify(final)}`,
+    });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const prog = events.filter((e) => e.type === 'progress');
+    assert.ok(prog.length >= 1, `expected progress events from N/A lines, got ${JSON.stringify(prog)}`);
+    assert.ok(prog.some((e) => e.pct > 0 && e.downloaded > 0 && e.total > 0),
+      `no event carries pct+downloaded+total: ${JSON.stringify(prog)}`);
+    assert.ok(prog.every((e) => Number.isFinite(e.speed) && e.speed >= 0),
+      `N/A speed must read as 0, got ${JSON.stringify(prog.map((e) => e.speed))}`);
+    assert.ok(prog.every((e) => !String(e.eta || '').startsWith('-')),
+      `negative ETA must read as none, got ${JSON.stringify(prog.map((e) => e.eta))}`);
+    assert.ok(prog.every((e) => e.eta !== 'Unknown'),
+      `Unknown ETA must read as none, got ${JSON.stringify(prog.map((e) => e.eta))}`);
+    // The Unknown lines are the only 0-speed lines in the 12-45%
+    // band (N/A lines sit at ~8%, the numeric line at 45% with a
+    // real speed), so this event can only come from them.
+    assert.ok(prog.some((e) => e.speed === 0 && e.pct >= 12 && e.pct < 45),
+      `no event from the Unknown-speed lines: ${JSON.stringify(prog)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});
+
+// --- F2: HLS wobble without a restart never moves pct backwards ---
+
+test('N25b F2: a falling HLS estimate with no restart never lowers pct or downloaded', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f2-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f2-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    fs.mkdirSync(folder, { recursive: true });
+    const final = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    // The live shape (r24 H4pin2 t=3.6 -> 4.1 -> 6.1): 38% at 2.5 MB,
+    // then 26% at 1.7 MB, then 24% at 1.6 MB - no re-Destination, no
+    // "Unable to resume". The old code rescaled pct down each time.
+    installFakeYtDlpEx(vendor, {
+      stdout: [
+        `[download] Destination: ${final}`,
+        '[download]  38.0% of   6.40MiB at    1.20MiB/s ETA 00:16',
+        '[download]  38.0% of   6.40MiB at    1.20MiB/s ETA 00:16',
+        '[download]  38.0% of   6.40MiB at    1.20MiB/s ETA 00:16',
+        '[download]  26.0% of   6.40MiB at    1.20MiB/s ETA 00:17',
+        '[download]  27.0% of   6.40MiB at    1.10MiB/s ETA 00:18',
+        '[download]  24.0% of   6.40MiB at  476.00KiB/s ETA 00:41',
+        '[download]  45.0% of   6.40MiB at  233.00KiB/s ETA 01:26',
+        `[Merger] Merging formats into "${final}"`,
+      ],
+      extra: `truncate -s 19342439 ${JSON.stringify(final)}`,
+    });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const prog = events.filter((e) => e.type === 'progress');
+    assert.ok(prog.length >= 2, `expected progress events, got ${JSON.stringify(prog)}`);
+    assert.ok(!prog.some((e) => e.rescaled), `wobble must not rescale: ${JSON.stringify(prog)}`);
+    for (let i = 1; i < prog.length; i++) {
+      assert.ok(prog[i].pct >= prog[i - 1].pct,
+        `pct fell ${prog[i - 1].pct} -> ${prog[i].pct}: ${JSON.stringify(prog)}`);
+      assert.ok(prog[i].downloaded >= prog[i - 1].downloaded,
+        `downloaded fell ${prog[i - 1].downloaded} -> ${prog[i].downloaded}: ${JSON.stringify(prog)}`);
+    }
+    assert.ok(prog[prog.length - 1].pct >= 38, `pct never reaches its 38% peak again: ${JSON.stringify(prog)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});
+
+// --- F3: the ffmpeg-HLS retry resets the row and the disk ticker moves it ---
+
+test('N25b F3: a silent ffmpeg-HLS retry resets the row and reports disk growth', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    const dest = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    const argsFile = path.join(outDir, 'argv.log');
+    const counterFile = path.join(outDir, 'count');
+    // Stateful fake (node): invocation 1 = native HLS attempt - three
+    // identical lines so the stabilizer shows 32%, then Conflicting
+    // range on stdout + "downloaded file is empty" on stderr, exit 1.
+    // Invocation 2 = ffmpeg attempt - one Destination, then silence
+    // while the output file grows in steps (the live ffmpeg phase),
+    // then the Merger line, exit 0. argv is logged per invocation.
+    const dir = path.join(vendor, 'yt-dlp');
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, 'yt-dlp.exe');
+    const script = '#!/usr/bin/env node\n'
+      + 'const fs = require("fs");\n'
+      + `const dest = ${JSON.stringify(dest)};\n`
+      + `const folder = ${JSON.stringify(folder)};\n`
+      + `const argsFile = ${JSON.stringify(argsFile)};\n`
+      + `const counterFile = ${JSON.stringify(counterFile)};\n`
+      + 'fs.appendFileSync(argsFile, process.argv.slice(2).join(" ") + "\\n---\\n");\n'
+      + 'let n = 0;\n'
+      + 'try { n = parseInt(fs.readFileSync(counterFile, "utf8"), 10) || 0; } catch (_) {}\n'
+      + 'fs.writeFileSync(counterFile, String(n + 1));\n'
+      + 'fs.mkdirSync(folder, { recursive: true });\n'
+      + 'const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n'
+      + 'if (n === 0) {\n'
+      + '  console.log("[download] Destination: " + dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4"));\n'
+      + '  for (let i = 0; i < 3; i++) console.log("[download]  32.0% of  157.70MiB at    2.50MiB/s ETA 00:10");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Retrying (1/5)...");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Giving up after 5 retries");\n'
+      + '  console.error("ERROR: The downloaded file is empty");\n'
+      + '  process.exit(1);\n'
+      + '} else {\n'
+      + '  console.log("[download] Destination: " + dest);\n'
+      // Grow the ffmpeg output in 4 steps over ~8 s of silence.
+      + '  const sizes = [4000000, 9000000, 14000000, 19342439];\n'
+      + '  for (const s of sizes) { fs.writeFileSync(dest, Buffer.alloc(s, 0x41)); sleep(2000); }\n'
+      + '  console.log("[Merger] Merging formats into \\"" + dest + "\\"");\n'
+      + '  process.exit(0);\n'
+      + '}\n';
+    fs.writeFileSync(fake, script, { mode: 0o755 });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc, 45000);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done, 'the ffmpeg retry completes the job');
+    assert.ok(done.size > 0, 'done carries the landed file size');
+    // The retry really used the ffmpeg HLS downloader.
+    const argv = fs.readFileSync(argsFile, 'utf8').split('\n---\n').filter(Boolean);
+    assert.equal(argv.length, 2, `expected two spawns, got ${argv.length}`);
+    assert.ok(!argv[0].includes('--hls-prefer-ffmpeg'), 'the first attempt is native');
+    assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
+    const prog = events.filter((e) => e.type === 'progress');
+    // The reset: a 0% rescaled ffmpeg-phase event at the retry start,
+    // clearing the dead attempt's 32% instead of wearing it.
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 0 && e.downloaded === 0);
+    assert.ok(reset, `no ffmpeg-retry reset event: ${JSON.stringify(prog)}`);
+    // The ticker: ffmpeg-phase events while the child prints nothing,
+    // with downloaded strictly growing off the disk truth.
+    const ticked = prog.filter((e) => e.phase === 'ffmpeg' && e.downloaded > 0);
+    assert.ok(ticked.length >= 1, `no disk-ticker event during the silent retry: ${JSON.stringify(prog)}`);
+    for (let i = 1; i < ticked.length; i++) {
+      assert.ok(ticked[i].downloaded > ticked[i - 1].downloaded,
+        `ticker downloaded must grow: ${JSON.stringify(ticked)}`);
+    }
+    assert.ok(ticked[ticked.length - 1].downloaded > 1000,
+      `ticker must report real disk bytes: ${JSON.stringify(ticked)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});
