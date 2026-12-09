@@ -37,7 +37,7 @@ test('N17: the watchdog measures changed progress only - no lastProgress remains
   assert.ok(ytSrc.includes('if (dest[1].trim() !== lastDest) lastRealProgress = Date.now();'), 'a re-printed Destination does not refresh');
 });
 
-test('N17: a stalled run errors after 90 s of identical progress (fake binary, mock timers)', async (t) => {
+test('N17: a stalled run errors after 90 s of identical progress (fake binary, mock timers)', { skip: process.platform === 'win32' ? 'the fake yt-dlp is a POSIX shell script; Windows cannot execute it (same spawn-UNKNOWN family as the 64 pre-existing fake-binary failures) - the stall is proven live in the human test instead' : false }, async (t) => {
   const vendor = tmpRoot('kt-r24-vendor-');
   const outDir = tmpRoot('kt-r24-out-');
   let svc = null;
@@ -212,19 +212,26 @@ test('N11: no intermediate answers the existing-media probe (BBB layout)', async
 // ---------------------------------------------------------------- N7
 
 function n7Fixture() {
-  // The root path is exactly 26 chars long - the PC's
-  // E:\OneDrive\Videos\YouTube - so the shared cap rule gives
-  // the same 62-char titles as on the PC.
+  // The fixture root is a fixed-name temp dir - 26 chars on the
+  // VM's /tmp, 53 on Windows (C:\Users\Nik\AppData\Local\Temp).
+  // The folder names are computed from the shared cap rule for
+  // WHATEVER length the root has, so the pin-cap folder is the
+  // one a fresh download writes to on this machine - never a
+  // hardcoded 62-char truncation (that broke on Windows: the
+  // root is 53 chars there, so the cap is 48, not 62).
   const root = path.join(os.tmpdir(), 'kt-r24-0123456789abcd');
-  assert.equal(root.length, 26, `fixture root must be 26 chars, got ${root.length}: ${root}`);
   rmDir(root);
   fs.mkdirSync(root, { recursive: true });
-  const bbbFi = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fi [aqz-KE-bpKQ]';
-  const bbbFilm = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ]';
-  const bbbFil = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fil [aqz-KE-bpKQ]';
-  const mPC = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC [bCiYTuyhDN8]';
-  const mUltimat = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimat [bCiYTuyhDN8]';
-  const mUltimate = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate [bCiYTuyhDN8]';
+  const bbbFull = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+  const bbbCapped = files.cappedPinTitle(bbbFull, root.length, 11);
+  const bbbFi = `${bbbCapped} [aqz-KE-bpKQ]`; // pin-cap folder (1 file)
+  const bbbFilm = `${bbbFull} [aqz-KE-bpKQ]`; // most-files folder
+  const bbbShort = `${bbbFull.slice(0, 40)} [aqz-KE-bpKQ]`; // third folder
+  const mFull = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate Bart, Jason, Chucky, Goku';
+  const mCapped = files.cappedPinTitle(mFull, root.length, 11);
+  const mPC = `${mCapped} [bCiYTuyhDN8]`; // pin-cap folder
+  const mUltimat = `${mFull.slice(0, mCapped.length + 7)} [bCiYTuyhDN8]`;
+  const mUltimate = `${mFull.slice(0, mCapped.length + 8)} [bCiYTuyhDN8]`;
   const listing = [];
   const add = (dir, name, size) => {
     const d = path.join(root, dir);
@@ -238,29 +245,30 @@ function n7Fixture() {
     listing.push({ dir: d, path: p, name, size });
     return p;
   };
-  // BBB: most files live in "Short Film", the fresh run lands in
-  // the pin-cap "Short Fi"; "Short Fil" holds a same-name 240p.
+  // BBB: most files live in the full-title folder, the fresh run
+  // lands in the pin-cap folder; the short folder holds a
+  // same-name 240p.
   add(bbbFi, 'Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4', 41694200);
   add(bbbFilm, 'Big Buck Bunny [aqz-KE-bpKQ] [1080p].mp4', 1000);
   add(bbbFilm, 'Big Buck Bunny [aqz-KE-bpKQ] [1440p].mp4', 2000);
-  add(bbbFil, 'Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4', 41694200);
+  add(bbbShort, 'Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4', 41694200);
   // Mario 144p triplet: same size, different names, three folders.
   const m144 = ' [bCiYTuyhDN8] [144p].mp4';
-  add(mPC, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC' + m144, 111323469);
-  add(mUltimat, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimat' + m144, 111323469);
-  add(mUltimate, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate' + m144, 111323469);
+  add(mPC, `${mCapped}${m144}`, 111323469);
+  add(mUltimat, `${mFull.slice(0, mCapped.length + 7)}${m144}`, 111323469);
+  add(mUltimate, `${mFull.slice(0, mCapped.length + 8)}${m144}`, 111323469);
   return { root, listing, bbbFi, bbbFilm, mPC };
 }
 
 test('N7: canonical is the pin-cap folder, content triplets are deleteGroups, never moves', () => {
-  const { root, listing } = n7Fixture();
+  const { root, listing, bbbFi, mPC } = n7Fixture();
   try {
     const plan = files.planFolderConsolidation(listing);
     assert.equal(plan.groups, 2);
-    // BBB moves go INTO "Short Fi" (pin-cap), not "Short Film".
+    // BBB moves go INTO the pin-cap folder, not the most-files one.
     const bbbMoves = plan.moves.filter((m) => m.name.includes('[1080p]') || m.name.includes('[1440p]'));
     assert.equal(bbbMoves.length, 2, `BBB 1080p/1440p must move, got ${JSON.stringify(plan.moves)}`);
-    assert.ok(bbbMoves.every((m) => m.to.includes('Short Fi [aqz-KE-bpKQ]')), 'moves target the pin-cap folder');
+    assert.ok(bbbMoves.every((m) => m.to.startsWith(path.join(root, bbbFi))), 'moves target the pin-cap folder');
     // The same-name 240p duplicate deletes (keep the canonical copy).
     assert.equal(plan.duplicates.length, 1);
     assert.equal(plan.deleteGroups.filter((g) => g.size === 41694200).length, 1);
@@ -269,7 +277,7 @@ test('N7: canonical is the pin-cap folder, content triplets are deleteGroups, ne
     const mario = plan.contentDuplicates.filter((g) => g.tag === '144p');
     assert.equal(mario.length, 1, `expected one 144p content group, got ${JSON.stringify(plan.contentDuplicates)}`);
     assert.equal(mario[0].remove.length, 2);
-    assert.ok(mario[0].keep.includes('Mario Kart 64 PC [bCiYTuyhDN8]'), 'keep is the pin-cap copy');
+    assert.ok(mario[0].keep.startsWith(path.join(root, mPC)), 'keep is the pin-cap copy');
     assert.ok(!plan.moves.some((m) => m.name.includes('[144p]')), 'a file slated for deletion is never also a move');
     assert.ok(plan.deleteGroups.some((g) => g.keep === mario[0].keep && g.remove.length === 2));
   } finally {
