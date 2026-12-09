@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kemand",
-  "version": "6.1.23",
+  "version": "6.1.24",
   "description": "Kemand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",

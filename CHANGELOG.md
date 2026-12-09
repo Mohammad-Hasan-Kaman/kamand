@@ -4,6 +4,33 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.24] - 2026-12-09
+
+Round 23, UI timer fix (owner order 2026-12-09 ~07:11, corrected
+~07:12): the fetch bar's elapsed counter is NOT removed - only its
+place was wrong. The first order said "remove the counter"; the
+correction, a minute later, says it stays, inside the same bar,
+before the cancel button, never behind it.
+
+### Fixed
+
+- The fetch bar text is now exactly «در حال بررسی اطلاعات»
+  (was «در حال دریافت اطلاعات…»), with the natural "checking
+  info" wording in the other 6 locales (en «Checking info…»,
+  de «Info wird geprüft…», ar «جارٍ التحقق من المعلومات…»,
+  es «Comprobando datos…», ru «Проверка данных…»,
+  zh «正在检查信息…»). The fa phrase carries no trailing
+  ellipsis because the user dictated it verbatim; the other
+  locales keep the trailing … of the old text.
+- The ticking mm:ss counter stays, in the cancel row's
+  `#detail-elapsed` span, in the DOM before the cancel button.
+  The round-19 status-line ticker that appended the time to the
+  status text ("… 0:01" after/below the cancel button) is
+  removed, so no timer text appears after the cancel button.
+  The cancel button itself is unchanged and still cancels the
+  fetch. Fetch logic, dedup, the 60 s timeout, the routes and
+  the N27 direct-timeout hint are untouched.
+
 ## [6.1.23] - 2026-12-09
 
 Round 23: the ten items from the round-23 hunt (e14) on the 6.1.22

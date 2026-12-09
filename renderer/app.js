@@ -3346,7 +3346,15 @@ let detailFrom = 'home';
  * page offered the wrong link's content for download. The
  * detail page also had no elapsed time and no way out but Back
  * (which cancelled nothing); it now mirrors the scan page's
- * cancel row + clock. */
+ * cancel row + clock. Round 23-ui-timer (owner correction
+ * 2026-12-09 ~07:12, supersedes the first 07:11 order to remove
+ * the timer): the clock STAYS - only its place was wrong. The
+ * round-19 status-line ticker (which appended "0:01" to the
+ * status text, after/below the cancel button) is removed, and
+ * the timer lives only in the cancel row's #detail-elapsed span,
+ * in the DOM BEFORE the cancel button, ticking mm:ss as before.
+ * The status line stays on the static "در حال بررسی اطلاعات"
+ * text. */
 let fetchSeq = 0;
 // Round 23, N27: the URL a fetch is currently running for, so a
 // second startFetch for the same URL does not burn a second 60 s
@@ -3408,14 +3416,15 @@ async function startFetch(raw, dest, from) {
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
   setFetchRunningUi(true);
-  // Round 19, item 4: a slow fetch looks frozen - the line
-  // never moves while the engine call runs, so "still loading"
-  // reads the same as a stuck page. Tick the elapsed seconds
-  // onto the line until this fetch no longer owns the page.
-  const fetchT0 = Date.now();
-  const fetchTick = setInterval(() => {
-    if (mySeq === fetchSeq) status.textContent = `${T.fetchingInfo} ${scanElapsedText(Date.now() - fetchT0)}`;
-  }, 1000);
+  // Round 23-ui-timer (owner correction 2026-12-09 ~07:12):
+  // the timer STAYS, only its place changes. The round-19
+  // status-line ticker is removed - it appended the elapsed
+  // time to the status text, i.e. after/below the cancel
+  // button ("پشت دکمه لغو"). The timer now lives only in the
+  // cancel row's #detail-elapsed span (see setFetchRunningUi),
+  // in the DOM before the cancel button, and the status line
+  // stays on the static fetchingInfo text ("در حال بررسی
+  // اطلاعات") until the fetch ends.
   // Round 23, N27: the route this fetch runs on, for the timeout
   // text below. Declared here (not inside the try) so the catch
   // can use it too.
@@ -3537,7 +3546,6 @@ async function startFetch(raw, dest, from) {
     status.hidden = false; status.className = 'status-line err';
     status.textContent = timeoutText(e);
   } finally {
-    clearInterval(fetchTick);
     if (mySeq === fetchSeq) { fetchInFlightUrl = ''; setFetchRunningUi(false); }
   }
 }

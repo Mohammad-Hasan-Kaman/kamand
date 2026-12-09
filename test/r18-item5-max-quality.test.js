@@ -49,9 +49,18 @@ test('r18 item 5: the note renders under the quality list only when the top heig
     'a 1080p-or-better video gets no note - there is nothing missing to explain');
 });
 
-test('r18 item 5: a slow fetch already shows it is still loading, with a ticking clock', () => {
+test('r18 item 5: a slow fetch shows it is still loading, with a ticking clock before the cancel button (r23-ui-timer)', () => {
+  // Round 23-ui-timer, CORRECTED order (owner, 2026-12-09 ~07:12):
+  // the clock STAYS - the first 07:11 order to remove it was
+  // superseded within a minute. Only its place changed: the
+  // round-19 status-line ticker (time after the cancel button)
+  // is gone, and the clock lives in the cancel row's
+  // #detail-elapsed span, in the DOM before the cancel button.
   assert.ok(html.includes('id="detail-elapsed"'),
     'the detail page carries the elapsed element');
+  const row = html.slice(html.indexOf('id="detail-cancel-row"'));
+  assert.ok(row.indexOf('id="detail-elapsed"') < row.indexOf('id="detail-cancel"'),
+    'the timer element comes before the cancel button in the DOM');
   assert.ok(app.includes('setFetchRunningUi(true);'),
     'the fetch shows the running UI before the info call');
   assert.ok(app.includes("fetchTicker = setInterval(paint, 500);"),
