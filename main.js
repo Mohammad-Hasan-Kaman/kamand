@@ -157,6 +157,25 @@ if (!gotLock) {
         const alive = await systemProxyAlive(proxy, url).catch(() => false);
         return alive ? proxy : '';
       },
+      // The alternate egress (round 25, Psiphon fallback): when a
+      // platform refuses the normal WARP egress (TikTok 451, Reddit
+      // 403), the engine asks here for the Psiphon chain's proxy
+      // and retries once there. The chain is spawned on demand -
+      // it is a fallback, never the default route - and 'direct'
+      // mode never starts it (the user chose their own
+      // connection). 'tunnel' mode MAY use it: it is the app's own
+      // connection, a second egress of it, not the user's. The
+      // chain is a standalone Aether process on its own port;
+      // it neither depends on the user's VPN nor disturbs it,
+      // and no process outside this manager is ever touched.
+      // Bounded by the caller's own budget (the ladder races the
+      // hook); a spawn that outruns it keeps warming up in the
+      // background for the next call.
+      getPsiphonProxy: async () => {
+        if (!tunnel) return '';
+        if (state.get('tunnelMode', 'auto') === 'direct') return '';
+        return tunnel.ensurePsiphon().catch(() => '');
+      },
     });
     tunnel = new SmartRoutingManager(vendorDir);
 

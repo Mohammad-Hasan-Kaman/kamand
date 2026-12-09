@@ -129,6 +129,35 @@ function isSoftWall(msg, youtube) {
 }
 
 /**
+ * Whether a failure means THIS egress is refused for this host
+ * (round 25, Psiphon fallback): the platform answered, but it
+ * refuses this exit IP. The ladder then earns the alternate
+ * egress (Psiphon) - a different exit IP, not another draw from
+ * the same pool.
+ *   - HTTP 451, any host: the egress is geo-blocked (TikTok).
+ *   - HTTP 403 on a Reddit host (reddit.com, v.redd.it,
+ *     old.reddit.com): Reddit 403s the egress (r24 15/18).
+ *   - HTTP 403 with a location marker ('not available in your
+ *     country/region', 'unavailable for legal reasons', 'geo'):
+ *     the destination says so itself.
+ * A bare 403 anywhere else is NOT one: TikTok 403s bot
+ * detection and private videos (round 17, item 1d - it repeats
+ * on every egress), and a YouTube media 403 is a format-URL
+ * problem, not an egress refusal. Those keep the old ladder.
+ */
+function isEgressRejection(msg, url) {
+  const m = String(msg || '');
+  if (/HTTP Error 451\b/i.test(m) || /unavailable for legal reasons/i.test(m)) return true;
+  if (!/\b403\b/.test(m)) return false;
+  if (/not available in your (country|region)/i.test(m)
+    || /geo[- ]?blocked/i.test(m) || /geographic/i.test(m)) return true;
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
+  if (/(^|\.)reddit\.com$/.test(host) || host === 'v.redd.it' || host === 'old.reddit.com') return true;
+  return false;
+}
+
+/**
  * A transient transport error on the route (v6.1.3): the request
  * itself broke - the server or a middlebox closed the connection
  * mid-response (requests' EOFError), the connection was reset, or
@@ -222,9 +251,14 @@ function isNoFormats(msg, youtube) {
 }
 
 /** Retryable for an info-style call: a soft block, a transport
- *  break, or a YouTube no-formats answer (see isNoFormats). */
-function isInfoRetryable(msg, youtube) {
-  return isRetryable(msg, youtube) || isNoFormats(msg, youtube);
+ *  break, a YouTube no-formats answer (see isNoFormats), or an
+ *  egress refusal (see isEgressRejection) - a refused egress is
+ *  worth another egress, never a verdict on the video. The url
+ *  is optional: without it only the host-free rules (451 and
+ *  location markers) apply, so the old two-arg calls - and the
+ *  round-16 TikTok-403 pin - are unchanged. */
+function isInfoRetryable(msg, youtube, url) {
+  return isRetryable(msg, youtube) || isNoFormats(msg, youtube) || isEgressRejection(msg, url);
 }
 
 /**
@@ -619,6 +653,15 @@ class YtdlpService extends EventEmitter {
     // route ladder. Without it the ladder is the old
     // tunnel-only one.
     this._getSystemProxy = hooks.getSystemProxy || null;
+    // Optional main-process hook (round 25, Psiphon fallback):
+    // return the alternate egress's SOCKS proxy URL ('' when it
+    // cannot be brought up, when the Psiphon core is not
+    // shipped, or when the user chose 'direct' mode). The hook
+    // spawns the Psiphon chain on demand - the ladder asks for
+    // it only after a platform refused the normal egress, so
+    // without it the ladder keeps its old shape. Used by
+    // _withTunnelFallback and the download route ladder.
+    this._getPsiphonProxy = hooks.getPsiphonProxy || null;
     // The JS runtime for yt-dlp (v6.1.3): '' means none detected
     // (yt-dlp runs as before, with its deprecation warning) or
     // Deno is present (its default, no arg needed); 'node' means
@@ -883,6 +926,12 @@ class YtdlpService extends EventEmitter {
   async _withTunnelFallback(fn, proxy, youtube, url, deadline) {
     const tried = new Set([proxy || '']);
     let firstErr = null;
+    // Round 25: whether any attempt so far failed because the
+    // platform refused this egress - the only signal that earns
+    // the alternate-egress leg below. A bot wall or a transport
+    // break never sets it, so healthy platforms never spawn
+    // the Psiphon chain.
+    let sawEgressRejection = false;
     // Round 14, item 3: an overall deadline for the whole ladder
     // (see INFO_TIMEOUT_MS). Each attempt receives the time left
     // as its budget, so a slow route is cut short instead of
@@ -898,7 +947,8 @@ class YtdlpService extends EventEmitter {
       try {
         return { ok: true, value: await fn(p, left) };
       } catch (e) {
-        if (!isInfoRetryable(e && e.message, youtube)) throw e;
+        if (!isInfoRetryable(e && e.message, youtube, url)) throw e;
+        if (isEgressRejection(e && e.message, url)) sawEgressRejection = true;
         if (!firstErr) firstErr = e;
         return { ok: false };
       }
@@ -954,6 +1004,26 @@ class YtdlpService extends EventEmitter {
       if (sp && !tried.has(sp)) {
         tried.add(sp);
         r = await attempt(sp);
+        if (r.ok) return r.value;
+      }
+    }
+    // The alternate egress (round 25, Psiphon fallback): only
+    // when a platform refused the normal egress - never for a
+    // bot wall or a transport break, and never as the first
+    // route. The hook spawns the Psiphon chain on demand; a
+    // spawn that outruns the remaining budget yields '' (the
+    // chain keeps warming up in the background for the next
+    // call) and the ladder moves on. Like the fresh draw, the
+    // leg runs even when its URL equals one already tried: a
+    // new process behind the same port is a new egress, not
+    // the same route. At most once per call - there is no loop
+    // back to it.
+    if (sawEgressRejection && this._getPsiphonProxy) {
+      const pp = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
+      checkLeft();
+      if (pp) {
+        tried.add(pp);
+        r = await attempt(pp);
         if (r.ok) return r.value;
       }
     }
@@ -1170,13 +1240,30 @@ class YtdlpService extends EventEmitter {
     // A bare Reddit media link (round 8): v.redd.it/<id> resolves
     // through its DASH manifest, which serves anonymously - the
     // post page itself is login-walled, so this is the only
-    // anonymous Reddit path. A manifest miss falls through to
-    // the stock extractor, which reports the login error.
+    // anonymous Reddit path. Round 25 (T2): the manifest fetch
+    // rides the route ladder (_redditMpdLadder, like the
+    // Pinterest pin page) instead of a single shot on the first
+    // route - a 403 on the tunnel egress used to end the whole
+    // fetch before any other route was tried. A manifest miss
+    // still falls through to the stock extractor, which reports
+    // the login error; a refusal no route could serve is the
+    // answer instead (see the catch below).
     if (reddit.isRedditMediaUrl(url)) {
       try {
-        const resolved = await this._redditMpdInfo(url, proxy);
+        const resolved = await this._redditMpdLadder(url, proxy, Date.now() + 45000);
         if (resolved) return resolved;
-      } catch (_) { /* fall through to the stock extractor */ }
+      } catch (e) {
+        // A refusal the ladder could not route around is the
+        // answer: the stock extractor cannot read Reddit
+        // without a login, so falling through would only swap
+        // it for a misleading login error. A spent budget is
+        // the answer too - the stock path cannot save a
+        // v.redd.it link inside the same budget. Anything else
+        // (a missing manifest) falls through exactly as before.
+        if (e && e.message === 'info-timeout') throw e;
+        if (isEgressRejection(e && e.message, url)) throw new Error('reddit-egress-blocked (HTTP 403)');
+        /* fall through to the stock extractor */
+      }
     }
     // Short-lived cache + in-flight dedupe: the preview, the quality
     // picker and the detail view all ask for the same URL within seconds
@@ -1773,12 +1860,44 @@ class YtdlpService extends EventEmitter {
    * fetched or parsed - the caller then falls through to the
    * stock extractor and its login error.
    */
+  /**
+   * The Reddit manifest fetch on the route ladder (round 25, T2):
+   * the manifest used to be fetched once, on the first route only,
+   * so a 403 on the tunnel egress ended the whole Reddit fetch
+   * before any other route was tried - and the fall-through stock
+   * extractor cannot read Reddit without a login, so every route
+   * died with the login error. Like the Pinterest pin page (round
+   * 19, item 19), the fetch now rides _withTunnelFallback: the
+   * tunnel, the user's own connection, the alternate egress when
+   * the platform refused the normal one, then one fresh draw.
+   * Returns the shape, or null when the manifest is genuinely
+   * absent (the caller falls through to the stock extractor).
+   * Throws when the ladder is exhausted on a route error, so the
+   * caller can tell a refused egress from a missing manifest.
+   */
+  async _redditMpdLadder(url, proxy, deadline) {
+    return this._withTunnelFallback(async (routeProxy) => {
+      const r = await this._redditMpdInfo(url, routeProxy);
+      if (!r) throw new Error('reddit manifest unavailable');
+      return r;
+    }, proxy, false, url, deadline);
+  }
+
   async _redditMpdInfo(url, proxy) {
     const id = reddit.redditVideoId(url);
     if (!id) return null;
     const mpdUrl = reddit.redditMpdUrl(id);
-    const xml = await this._fetchText(mpdUrl, proxy);
-    const parsed = xml ? reddit.parseRedditMpd(xml) : null;
+    const res = await this._fetchTextStatus(mpdUrl, proxy);
+    // The manifest answer decides the route, so the fetch reports
+    // its status instead of collapsing everything to null. A 403
+    // is the egress refusing this platform (the ladder's Psiphon
+    // leg earns its turn); a transport break is retryable the same
+    // way; anything else (404, an unparsable page) is a missing
+    // manifest and falls through to the stock extractor as before.
+    if (!res) throw new Error('Connection timed out');
+    if (res.status === 403) throw new Error('HTTP Error 403');
+    if (res.status !== 200) return null;
+    const parsed = res.body ? reddit.parseRedditMpd(res.body) : null;
     if (!parsed) return null;
     const qualities = parsed.heights.map((h) => ({
       formatId: `reddit-mpd-${h}`,
@@ -1829,6 +1948,35 @@ class YtdlpService extends EventEmitter {
         (err, stdout) => {
           if (err || !stdout) { resolve(null); return; }
           resolve(String(stdout));
+        });
+    });
+  }
+
+  /**
+   * Plain-text GET with the HTTP status attached (round 25): the
+   * Reddit manifest fetch must tell a 403 (the egress is refused)
+   * from a missing manifest (404) and from a transport break, so
+   * the route ladder can treat each one right. Returns
+   * { status, body } or null when curl itself failed. The status
+   * is the last line curl's -w appends; a body that ends in a
+   * bare number cannot fake it, because the marker line is split
+   * off before the body is used.
+   */
+  _fetchTextStatus(url, proxy) {
+    const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sS', '-L', '--max-time', '20',
+      '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      '-w', '\n%{http_code}'];
+    if (proxy) args.push('-x', String(proxy));
+    args.push(String(url));
+    return new Promise((resolve) => {
+      execFile(exe, args, { windowsHide: true, timeout: 25000, maxBuffer: 16 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) { resolve(null); return; }
+          const text = String(stdout);
+          const m = /\n(\d{3})\s*$/.exec(text);
+          if (!m) { resolve(null); return; }
+          resolve({ status: parseInt(m[1], 10), body: text.slice(0, m.index) });
         });
     });
   }
@@ -2794,6 +2942,9 @@ class YtdlpService extends EventEmitter {
     let tunnelFreshTried = false;
     // The system-proxy step (v6.1.6, TikTok): at most once per job.
     let systemTried = false;
+    // The alternate-egress step (round 25, Psiphon fallback): at
+    // most once per job.
+    let psiphonTried = false;
     // The relaxed-format retry (v6.1.3, Pinterest video): at most once per job.
     let formatRelaxed = false;
     // The ffmpeg-HLS retry (v6.1.3, Pinterest video): at most once
@@ -2822,6 +2973,11 @@ class YtdlpService extends EventEmitter {
     // distinguishable. Spans every run of this job (rotation,
     // aria retry, tunnel retry) - never reset inside run().
     let sawWall = false;
+    // Round 25: whether any run of this job saw an egress refusal
+    // (see isEgressRejection) - the only signal that earns the
+    // alternate-egress step. Spans every run of this job, like
+    // sawWall: the final line alone may be its mask.
+    let sawEgressRejection = false;
     // HLS range-conflict memory (v6.1.3 fix, run C): some HLS
     // streams report fragment byte-ranges off by one, so the native
     // downloader rejects every fragment ("Conflicting range") and
@@ -3595,6 +3751,10 @@ class YtdlpService extends EventEmitter {
             // Remember the wall for the whole job (see sawWall):
             // the final line alone may be its mask.
             if (isRetryable(line, isYouTubeHost(job.url))) sawWall = true;
+            // Remember an egress refusal for the whole job (see
+            // sawEgressRejection): the final line alone may be
+            // its mask, like sawWall.
+            if (isEgressRejection(line, job.url)) sawEgressRejection = true;
             // Remember an HLS range conflict for the whole job
             // (see sawRangeConflict): the final line alone may be
             // its mask ("The downloaded file is empty").
@@ -3684,6 +3844,11 @@ class YtdlpService extends EventEmitter {
           // a mid-download wall ends masked as "Requested format
           // is not available" (run C), which alone is terminal.
           const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url));
+          // Whether an egress refused this platform (see
+          // sawEgressRejection): only then does the job earn the
+          // alternate egress - a bot wall or a transport break
+          // never spawns it.
+          const egressRej = sawEgressRejection || isEgressRejection(lastError, job.url);
           // Bot wall: extraction died before any byte moved, so the
           // downloader choice is irrelevant - rotate the player
           // client first (tv -> ios -> web_safari, three attempts).
@@ -3729,7 +3894,9 @@ class YtdlpService extends EventEmitter {
           // Route ladder after a retryable failure (v6.1.6,
           // TikTok): the tunnel, then the user's own OS proxy
           // (their VPN - the one route the ladder never tried),
-          // then one fresh tunnel draw. Each step runs at most
+          // then the alternate egress when an egress refused this
+          // platform (round 25, Psiphon fallback), then one fresh
+          // tunnel draw. Each step runs at most
           // once per job; a step that cannot offer a new route
           // falls through to the next instead of failing the job.
           // A failure that is not retryable never reaches here
@@ -3742,7 +3909,13 @@ class YtdlpService extends EventEmitter {
               if (await tryHlsRecovery()) return;
               this._ctls.delete(id);
               restoreResumeSnapshot();
-              send({ type: 'error', message: lastError || `exited with code ${code}` });
+              // Round 25: a Reddit fetch the alternate egress
+              // also refused is not a login problem - report it
+              // in one code the renderer maps to a human message.
+              const finalErr = (reddit.isRedditMediaUrl(job.url) && egressRej)
+                ? 'reddit-egress-blocked (HTTP 403)'
+                : (lastError || `exited with code ${code}`);
+              send({ type: 'error', message: finalErr });
             };
             const tryFreshOrFail = () => {
               if (tunnelTried && !tunnelFreshTried && this._getTunnelProxy) {
@@ -3770,6 +3943,35 @@ class YtdlpService extends EventEmitter {
               }
               failJob();
             };
+            // The alternate egress (round 25, Psiphon fallback):
+            // only when an egress refused this platform, and at
+            // most once per job. It runs between the system proxy
+            // and the fresh WARP draw: the user's own connection
+            // goes first, and a fresh draw from the same pool
+            // that just refused the platform goes last. A draw
+            // that hands back the current route's URL is still
+            // attempted - a new process behind the same port is
+            // a new egress, not the same route (round 17, 1b).
+            const tryPsiphonOrFresh = () => {
+              if (!psiphonTried && egressRej && this._getPsiphonProxy) {
+                psiphonTried = true;
+                this._getPsiphonProxy().then((pp) => {
+                  if (ctl.canceled) return;
+                  if (!pp) { tryFreshOrFail(); return; }
+                  routeProxy = pp;
+                  routeIsTunnel = true;
+                  // The job moved routes mid-download (v6.1.5):
+                  // the queue row's connection label follows the
+                  // move - the alternate egress is the app's own
+                  // connection, so the row shows the tunnel label.
+                  send({ type: 'route', routeIsTunnel: true });
+                  clientIdx = -1;
+                  run(false, null);
+                }).catch(() => { if (!ctl.canceled) tryFreshOrFail(); });
+                return;
+              }
+              tryFreshOrFail();
+            };
             const trySystemOrFresh = () => {
               if (!systemTried && this._getSystemProxy) {
                 systemTried = true;
@@ -3788,8 +3990,8 @@ class YtdlpService extends EventEmitter {
                     run(false, null);
                     return;
                   }
-                  tryFreshOrFail();
-                }).catch(() => { if (!ctl.canceled) tryFreshOrFail(); });
+                  tryPsiphonOrFresh();
+                }).catch(() => { if (!ctl.canceled) tryPsiphonOrFresh(); });
                 return;
               }
               tryFreshOrFail();
@@ -5617,4 +5819,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

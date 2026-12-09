@@ -925,6 +925,7 @@ function terminalErrorText(j, em) {
   // clients. A timeout is a slow fetch, not a wrong link.
   if (/tunnel-unavailable/.test(em)) return T.errTunnelNotReady || em.slice(0, 240);
   if (/451|Unavailable For Legal Reasons/.test(em) && ((j && j.platform === 'tiktok') || /TikTok/i.test(em))) return T.errTikTokBlocked || em.slice(0, 240);
+  if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
   if (/No video formats found/i.test(em)) {
     return ((j && j.platform === 'pinterest') || /Pinterest/i.test(em))
       ? (T.errNoVideoFormats || em.slice(0, 240))
@@ -3262,6 +3263,7 @@ function friendlyError(raw, url) {
   // queue rows - the raw extractor text never stays the answer.
   if (/tunnel-unavailable/.test(m)) return T.errTunnelNotReady || m;
   if (/451|Unavailable For Legal Reasons/.test(m) && (/TikTok/i.test(m) || /tiktok/i.test(String(url || '')))) return T.errTikTokBlocked || m;
+  if (/reddit-egress-blocked/.test(m)) return T.errRedditBlocked || m;
   if (/No video formats found/i.test(m)) {
     return (/Pinterest/i.test(m) || /pinterest/i.test(String(url || '')))
       ? (T.errNoVideoFormats || m)
