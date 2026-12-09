@@ -131,6 +131,11 @@ function refreshManager(detectResult, seed) {
   t.adoptExisting = async () => { t.usingTunnel = true; t.port = 1819; return true; };
   t._fetchExitIp = async () => {};
   Object.assign(t, seed || {});
+  // Round 25, VPN separation: the refresh decision now also reads
+  // the system VPN, so stub the probe off here - otherwise the
+  // machine's real VPN (Tailscale) leaks in and the tunnel stays
+  // up for separation, not for the country change under test.
+  t._detectSystemVpn = async () => ({ on: false, adapters: [], source: 'stub', checkedAt: 0 });
   return t;
 }
 

@@ -130,8 +130,8 @@ test('r15 item 1: the detail cancel paints a cancelled state and stops the engin
     'the cancel handler paints the cancelled state on the detail page');
   assert.ok(app.includes('K.infoCancel().catch'),
     'the cancel handler stops the engine call');
-  assert.ok(app.includes("if (elapsed) elapsed.textContent = '';"),
-    'the frozen clock text is cleared, not left at its last value');
+  assert.ok(!app.includes("qs('#detail-elapsed')"),
+    'no separate elapsed element is touched on cancel - the clock lives in the status line now (r25)');
   assert.ok(app.includes("qs('#detail-preview').innerHTML = '';"),
     'the skeleton is cleared on cancel');
   assert.ok(!/qs\('#detail-cancel'\)\.addEventListener\('click', \(\) => \{\n\s+fetchSeq\+\+;\n\s+setFetchRunningUi\(false\);\n\s+go\(detailFrom\);\n\}\);/.test(app),
