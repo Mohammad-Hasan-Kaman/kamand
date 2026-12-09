@@ -36,6 +36,29 @@ kept growing, with pct falling 38 -> 26 -> 8 along the way.
   path, or an "[download] Unable to resume" line); a real restart
   still drops through once.
 
+- VPN separation (the system VPN no longer steers the app's own
+  connection): a new Settings row with three modes - auto
+  (default), separate, off. While separated, the own tunnel is
+  needed even when the VPN-egress country is not a blocked one,
+  the ladder never falls back onto the system proxy, and every
+  tunnel status records the system VPN as seen. Detection is
+  read-only (Get-NetAdapter); the user's VPN is never touched.
+- Fetch timer: the running clock now ticks inside the status line
+  itself ("در حال بررسی اطلاعات · 0:00"); the separate elapsed span
+  beside the cancel button is gone.
+- Psiphon egress fallback, per platform, on refusal only: after
+  the WARP tunnel (and the system proxy), a fetch or download
+  refused by an egress - HTTP 451 anywhere, HTTP 403 on Reddit or
+  with a location marker - retries once through a second Aether
+  process chaining Psiphon in the tunnel. Psiphon is never the
+  default and is never pinned per platform; a healthy first route
+  never spawns it. A Reddit 403 no route could serve is now
+  reported as its own error instead of a login error.
+- Stale HLS fragments in verify: leftover .part-FragN.part files
+  condemn a landed file only when they hold materially more bytes
+  than it does (1.5x) - a complete ffmpeg retry duplicates the
+  dead native attempt's fragments instead of being retried.
+
 ## [6.1.27] - 2026-12-09
 
 Round 24 follow-up 2: the live human test (H3c) found the N7
