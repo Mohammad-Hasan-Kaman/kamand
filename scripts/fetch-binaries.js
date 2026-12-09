@@ -3,6 +3,9 @@
  * KamanTube - fetch runtime binaries into ./vendor for packaging.
  * Downloads:
  *   vendor/aether/aether.exe   (Aether core - censorship bypass)
+ *   vendor/aether/pt/psiphon-tunnel-core.exe (Psiphon core, chained
+ *     inside Aether as the alternate egress - round 25)
+ *   vendor/aether/LICENSES/*   (upstream license texts)
  *   vendor/yt-dlp/yt-dlp.exe   (yt-dlp)
  *   vendor/ffmpeg/ffmpeg.exe, ffprobe.exe (merging)
  *   vendor/aria2/aria2c.exe    (aria2 - multi-connection downloads)
@@ -66,14 +69,33 @@ async function main() {
   fs.mkdirSync(vendor, { recursive: true });
   fs.mkdirSync(tmp, { recursive: true });
 
-  // 1) Aether
+  // 1) Aether (round 25: the Psiphon chain ships in the same zip -
+  // pt/psiphon-tunnel-core.exe is the Psiphon core Aether chains
+  // as the alternate egress, and LICENSES/ carries the upstream
+  // license texts. The lyrebird transport in pt/ is Tor-only and
+  // is NOT shipped.)
   const aetherUrl = await ghAsset('CluvexStudio/Aether', 'aether-windows-x86_64.zip');
   const az = path.join(tmp, 'aether.zip');
   dl(aetherUrl, az);
   unzip(az, tmp);
-  fs.mkdirSync(path.join(vendor, 'aether'), { recursive: true });
-  fs.copyFileSync(path.join(tmp, 'aether.exe'), path.join(vendor, 'aether', 'aether.exe'));
-  console.log('aether ok');
+  const aetherDir = path.join(vendor, 'aether');
+  fs.mkdirSync(aetherDir, { recursive: true });
+  fs.copyFileSync(path.join(tmp, 'aether.exe'), path.join(aetherDir, 'aether.exe'));
+  const psiphonFiles = [
+    'pt/psiphon-tunnel-core.exe',
+    'LICENSES/aether-LICENSE.txt',
+    'LICENSES/psiphon-tunnel-core-LICENSE.txt',
+    'LICENSES/psiphon-tunnel-core-THIRD-PARTY-NOTICES.txt',
+    'LICENSES/THIRD-PARTY-NOTICES.txt',
+  ];
+  for (const rel of psiphonFiles) {
+    const from = path.join(tmp, rel);
+    if (!fs.existsSync(from)) throw new Error(`Aether zip has no ${rel} - Psiphon chain cannot ship`);
+    const to = path.join(aetherDir, rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+  }
+  console.log('aether ok (with Psiphon chain + LICENSES)');
 
   // 2) yt-dlp - verified against the release's own SHA2-256SUMS
   //    (v5.0.4, team review): a download that is not the real

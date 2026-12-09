@@ -61,6 +61,17 @@ is satisfied by this permanent link to the unmodified upstream repository.)
 
 ---
 
+## Psiphon Tunnel Core, Psiphon Inc. (via CluvexStudio/Aether)
+- **License:** GNU General Public License v3.0 (GPL-3.0)
+- **Repository:** https://github.com/Psiphon-Inc/psiphon-tunnel-core
+- **Distributed via:** the official Aether release zip (https://github.com/CluvexStudio/Aether/releases) as `vendor/aether/pt/psiphon-tunnel-core.exe`, with its license texts in `vendor/aether/LICENSES/`.
+- **Used for:** alternate tunnel egress, chained inside the Aether core (`--psiphon`): when a platform refuses the normal WARP egress (TikTok 451, Reddit 403), the app spawns a second Aether process with the Psiphon chain and retries that platform there. Fallback only - never the default route, never for all traffic.
+- **Modifications:** none (official release binary, executed as an external process by the Aether core).
+
+**Corresponding source:** https://github.com/Psiphon-Inc/psiphon-tunnel-core
+
+---
+
 ## PattN — patterniha/PattN
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 - **Repository:** https://github.com/patterniha/PattN

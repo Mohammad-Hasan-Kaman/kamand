@@ -18,14 +18,36 @@ const path = require('path');
 /* [path under vendor/, minimum plausible size in bytes] */
 const REQUIRED = [
   ['aether/aether.exe', 1000000],
+  // Round 25: the alternate egress is dead without its core.
+  ['aether/pt/psiphon-tunnel-core.exe', 10000000],
   ['yt-dlp/yt-dlp.exe', 5000000],
   ['ffmpeg/ffmpeg.exe', 10000000],
   ['ffmpeg/ffprobe.exe', 10000000],
   ['aria2/aria2c.exe', 1000000],
 ];
 
+/* [path under vendor/, minimum plausible size in bytes] - license
+ * texts: presence and size only, no MZ check. A build that ships
+ * GPL code without its license text is a compliance bug, so the
+ * guard fails the build on a missing text, same as a binary. */
+const REQUIRED_TEXT = [
+  ['aether/LICENSES/aether-LICENSE.txt', 1000],
+  ['aether/LICENSES/psiphon-tunnel-core-LICENSE.txt', 1000],
+  ['aether/LICENSES/psiphon-tunnel-core-THIRD-PARTY-NOTICES.txt', 1000],
+  ['aether/LICENSES/THIRD-PARTY-NOTICES.txt', 1000],
+];
+
 function checkVendor(vendorDir) {
   const problems = [];
+  for (const [rel, minSize] of REQUIRED_TEXT) {
+    const full = path.join(vendorDir, rel);
+    let st = null;
+    try { st = fs.statSync(full); } catch (_) { /* missing */ }
+    if (!st || !st.isFile()) { problems.push(`${rel}: missing`); continue; }
+    if (st.size < minSize) {
+      problems.push(`${rel}: only ${st.size} bytes (expected at least ${minSize})`);
+    }
+  }
   for (const [rel, minSize] of REQUIRED) {
     const full = path.join(vendorDir, rel);
     let st = null;
@@ -62,4 +84,4 @@ if (require.main === module) {
   console.log('vendor ok: all runtime binaries present and sane');
 }
 
-module.exports = { checkVendor, REQUIRED };
+module.exports = { checkVendor, REQUIRED, REQUIRED_TEXT };

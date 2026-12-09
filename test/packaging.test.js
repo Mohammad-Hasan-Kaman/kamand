@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const { checkVendor, REQUIRED } = require('../scripts/check-vendor');
+const { checkVendor, REQUIRED, REQUIRED_TEXT } = require('../scripts/check-vendor');
 
 function fakeVendor(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-vendor-'));
@@ -33,6 +33,8 @@ function mzFile(size) {
 function fullSet() {
   const files = {};
   for (const [rel, min] of REQUIRED) files[rel] = mzFile(min + 16);
+  // Round 25: the license texts are required too (plain text, not MZ).
+  for (const [rel, min] of REQUIRED_TEXT) files[rel] = Buffer.alloc(min + 16, 'x');
   return files;
 }
 

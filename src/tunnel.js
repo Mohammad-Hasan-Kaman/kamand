@@ -56,6 +56,25 @@ const ATTEMPTS = [
   { id: 'gool', args: ['--gool'], label: 'WireGuard over MASQUE', masque: true },
 ];
 
+/* Alternate-egress attempts (round 25, Psiphon fallback): a second
+ * Aether process that chains Psiphon inside its own WARP tunnel
+ * (--psiphon: egress = the Psiphon server IP; --psiphon-only:
+ * pure Psiphon). The chain is built into Aether core since v2.3.0
+ * and needs vendor/aether/pt/psiphon-tunnel-core.exe next to the
+ * binary (scripts/fetch-binaries.js brings it from the official
+ * release zip). --psiphon-reverse is deliberately NOT here: its
+ * egress is WARP, so it cannot help a platform that refuses the
+ * WARP egress (the translator's tunnel.py, same ladder).
+ * These attempts are NOT part of the startup ladder: the Psiphon
+ * chain is a fallback, never a default - it is spawned lazily,
+ * only when a platform rejects the normal WARP egress (TikTok
+ * 451, Reddit 403), and only that platform's fetch rides it.
+ * Healthy platforms never spawn it and never leave WARP. */
+const PSIPHON_ATTEMPTS = [
+  { id: 'psiphon', args: ['--psiphon'], label: 'Psiphon in tunnel' },
+  { id: 'psiphon-only', args: ['--psiphon-only'], label: 'Psiphon' },
+];
+
 /* MASQUE server names (v6.1.11, round 11): the Aether default
  * (www.cloudflare.com) is now blocked for MASQUE handshakes on
  * IPv4, so on an IPv4 network the first name tried is chatgpt.com,
@@ -117,6 +136,16 @@ class TunnelManager extends EventEmitter {
     this.exitCountry = null;
     this.protocolLabel = null;
     this.recipeKey = null;
+    // Alternate egress (round 25): the Psiphon chain's own
+    // process and port. It lives beside the WARP tunnel, never
+    // instead of it: healthy platforms keep riding WARP.
+    this.psiphonProc = null;
+    this.psiphonPort = 0;
+    this.psiphonExitIp = null;
+    this.psiphonExitCountry = null;
+    this.psiphonLabel = null;
+    this._psiphonReady = false;
+    this._psiphonPromise = null;
     this.ensureRunning = false;
     this._ensurePromise = null;
     this._refreshing = false;
@@ -219,6 +248,9 @@ class TunnelManager extends EventEmitter {
       protocol: this.protocolLabel,
       recipe: this.recipeKey,
       port: this.port,
+      psiphonUp: this._psiphonReady && !!this.psiphonPort,
+      psiphonPort: this.psiphonPort,
+      psiphonExitIp: this.psiphonExitIp,
       ...extra,
     };
     this.emit('status', s);
@@ -228,12 +260,43 @@ class TunnelManager extends EventEmitter {
     return this.usingTunnel && this.port ? `socks5h://127.0.0.1:${this.port}` : '';
   }
 
+  /** The alternate egress's SOCKS5 URL, or '' when it is not up. */
+  psiphonProxyUrl() {
+    return this._psiphonReady && this.psiphonPort ? `socks5h://127.0.0.1:${this.psiphonPort}` : '';
+  }
+
+  /** True when the Psiphon core ships beside the Aether binary. */
+  psiphonAvailable() {
+    if (!this.binPath) return false;
+    return fs.existsSync(path.join(path.dirname(this.binPath), 'pt', 'psiphon-tunnel-core.exe'));
+  }
+
   stop() {
     this._killProc();
+    this._killPsiphonProc();
     this._forced = false;
     this.isActive = false;
     this.usingTunnel = false;
     this.emitStatus();
+  }
+
+  /** Kill only the Psiphon-chain process this manager spawned. */
+  _killPsiphonProc() {
+    const p = this.psiphonProc;
+    this.psiphonProc = null;
+    this.psiphonPort = 0;
+    this._psiphonReady = false;
+    this.psiphonExitIp = null;
+    this.psiphonExitCountry = null;
+    this.psiphonLabel = null;
+    if (!p || p.exitCode !== null) return;
+    try {
+      if (os.platform() === 'win32') {
+        spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        p.kill('SIGTERM');
+      }
+    } catch (_) { /* ignore */ }
   }
 
   _killProc() {
@@ -294,6 +357,10 @@ class TunnelManager extends EventEmitter {
     const deadline = Date.now() + budgetMs;
     for (let port = PORT_BASE; port <= PORT_BASE + 12; port++) {
       if (Date.now() >= deadline) break;
+      // Round 25: our own alternate egress listens here -
+      // adopting it as 'the tunnel' would hand Psiphon to
+      // every platform and lose the WARP handle.
+      if (port === this.psiphonPort) continue;
       if (await this._portInUse(port)) {
         const startedAt = Date.now();
         const proxy = `socks5h://127.0.0.1:${port}`;
@@ -500,6 +567,144 @@ class TunnelManager extends EventEmitter {
     return { ok: false, error: 'timeout' };
   }
 
+  /* --------------------------------------------------- alternate egress */
+
+  /**
+   * The alternate egress (round 25, Psiphon fallback): bring up
+   * the Psiphon chain and return its SOCKS5 URL, or '' when it
+   * cannot be brought up. Lazy and coalesced: concurrent callers
+   * share one spawn, and a live chain is reused, never respawned.
+   * A chain whose process died is cleared and respawned on the
+   * next need - the ladder's own attempt still fails honestly if
+   * the egress dies mid-call. Never spawns when the Psiphon core
+   * is not shipped (vendor/aether/pt), and never touches any
+   * process this manager did not spawn: the user's own VPN and
+   * any other app's tunnel (PattN included) are left alone.
+   * The chain is a standalone Aether process - the same spawn
+   * shape as the WARP tunnel (local bind, no OS proxy setting
+   * read or changed) - so it neither depends on the user's VPN
+   * nor disturbs it: with the VPN on, the ladder still tries
+   * the user's own connection first (the system-proxy leg) and
+   * only then this chain; with it off that leg is a no-op.
+   */
+  ensurePsiphon() {
+    if (this.psiphonProc && this.psiphonProc.exitCode !== null) {
+      this.psiphonProc = null;
+      this.psiphonPort = 0;
+      this._psiphonReady = false;
+      this.psiphonExitIp = null;
+      this.psiphonExitCountry = null;
+      this.psiphonLabel = null;
+    }
+    if (this._psiphonReady && this.psiphonPort) return Promise.resolve(this.psiphonProxyUrl());
+    if (this._psiphonPromise) return this._psiphonPromise;
+    this._psiphonPromise = this._ensurePsiphonRun()
+      .catch(() => '')
+      .finally(() => { this._psiphonPromise = null; });
+    return this._psiphonPromise;
+  }
+
+  async _ensurePsiphonRun() {
+    this.binPath = this.findBinary();
+    if (!this.binPath || !this.psiphonAvailable()) {
+      this.emit('log', 'Psiphon core missing (vendor/aether/pt) - alternate egress unavailable.');
+      return '';
+    }
+    for (const attempt of PSIPHON_ATTEMPTS) {
+      const r = await this.runPsiphonAttempt(attempt, 120000);
+      if (r.ok) {
+        this._psiphonReady = true;
+        this.psiphonLabel = attempt.label;
+        await this._fetchPsiphonExitIp();
+        this.emitStatus();
+        this.emit('log', `Alternate egress up via ${attempt.label}`);
+        return this.psiphonProxyUrl();
+      }
+      this.emit('log', `${attempt.label} did not work`);
+    }
+    return '';
+  }
+
+  /**
+   * One Psiphon-chain attempt on its own port and process (the
+   * WARP tunnel's proc/port/recipe are never touched: the two
+   * egresses live side by side). Same shape as runAttempt -
+   * port-open poll, then end-to-end verification through the
+   * proxy - but the identity lifecycle is NOT shared: the WARP
+   * identity files in the data dir belong to the live WARP
+   * tunnel, so a rejected identity here only fails this attempt
+   * (logged) instead of archiving files out from under it.
+   */
+  async runPsiphonAttempt(attempt, timeoutMs) {
+    const port = await this.freePort();
+    const proc = this._spawnPsiphonAttempt(attempt, port);
+    this.psiphonProc = proc;
+    this.psiphonPort = port;
+    let sawPort = false;
+    let rejected = false;
+    const watchIdentity = (d) => { if (String(d).includes('no longer accepts the saved identity')) rejected = true; };
+    proc.stdout.on('data', watchIdentity);
+    proc.stderr.on('data', watchIdentity);
+    const deadline = Date.now() + timeoutMs;
+    let slowTries = 0;
+    while (Date.now() < deadline) {
+      await sleep(1500);
+      if (rejected) {
+        this.emit('log', `${attempt.label}: Cloudflare refused the stored WARP key - the live tunnel owns the identity, so this attempt ends here`);
+        this._killPsiphonProc();
+        return { ok: false, error: 'identity-rejected' };
+      }
+      if (proc.exitCode !== null) {
+        this._killPsiphonProc();
+        return { ok: false, error: 'process exited' };
+      }
+      if (!sawPort) {
+        sawPort = await this._portOpen(port);
+        if (sawPort) {
+          const proxy = `socks5h://127.0.0.1:${port}`;
+          if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
+            return { ok: true, proc, attempt };
+          }
+          sawPort = false;
+          slowTries++;
+          if (slowTries >= MAX_SLOW_TRIES) {
+            this.emit('log', `${attempt.label}: route slow, trying next option...`);
+            break;
+          }
+        }
+      }
+    }
+    this._killPsiphonProc();
+    return { ok: false, error: 'timeout' };
+  }
+
+  _spawnPsiphonAttempt(attempt, port) {
+    fs.mkdirSync(this.dataDir(), { recursive: true });
+    const args = [
+      ...attempt.args,
+      '--noize', 'firewall',
+      '--scan', 'balanced',
+      '--quick-reconnect',
+      '--bind', `127.0.0.1:${port}`,
+      '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
+      '--wg-config', path.join(this.dataDir(), 'aether.toml'),
+    ];
+    const cwd = this.dataDir();
+    const proc = spawn(this.binPath, args, { cwd, windowsHide: true });
+    proc.on('error', (e) => this.emit('log', `alternate egress failed to start: ${(e && e.message) || e}`));
+    return proc;
+  }
+
+  async _fetchPsiphonExitIp() {
+    if (!this.psiphonPort) return;
+    const trace = await httpGet('https://cloudflare.com/cdn-cgi/trace', 12000, this.psiphonProxyUrl());
+    if (trace) {
+      const info = this._parseTrace(trace);
+      this.psiphonExitIp = info.ip || null;
+      this.psiphonExitCountry = info.country || null;
+    }
+  }
+
   /* --------------------------------------------------------------- ensure */
 
   /**
@@ -688,6 +893,12 @@ class TunnelManager extends EventEmitter {
 
       if (!needsTunnel) {
         if (this.proc) this._killProc();
+        // Round 25: the alternate egress belongs to the tunnel
+        // machinery - when no tunnel is needed it goes down
+        // too instead of idling with a live egress nobody
+        // may use. (A forced tunnel keeps it: that branch is
+        // below, and needsTunnel is true there.)
+        if (this.psiphonProc) this._killPsiphonProc();
         if (this.usingTunnel || changed || !wasActive) {
           this.usingTunnel = false;
           this.protocolLabel = null;
