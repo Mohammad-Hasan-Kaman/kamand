@@ -100,7 +100,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button, select { cursor: pointer; }
 .mono { font-family: var(--font-mono); font-size: .92em; }
 .grow { flex: 1; }
 .note { color: var(--text-dim); font-size: 12.5px; margin: 6px 0 10px; }

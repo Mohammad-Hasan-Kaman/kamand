@@ -12,6 +12,7 @@ const crypto = require('crypto');
 
 const { SmartRoutingManager } = require('./src/routing');
 const routes = require('./src/routes');
+const { normalizeMode: normalizeVpnSeparation } = require('./src/vpnSeparation');
 const { YtdlpService, isBotWall } = require('./src/yt');
 const aparat = require('./src/aparat');
 const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
@@ -146,6 +147,11 @@ if (!gotLock) {
       // the ladder keeps its old shape on machines without one.
       getSystemProxy: async (url) => {
         if (state.get('tunnelMode', 'auto') === 'tunnel') return '';
+        // Round 25, VPN separation: while separated, the
+        // app's own connection stands alone - the ladder
+        // never falls back onto the system proxy (the
+        // user's VPN).
+        if (separatedFromSystem()) return '';
         const proxy = await systemProxyFor(url).catch(() => '');
         if (!proxy) return '';
         const alive = await systemProxyAlive(proxy, url).catch(() => false);
@@ -212,7 +218,11 @@ async function tryTunnelAgain() {
   if (tunnel.isActive && !tunnel.usingTunnel) {
     const mode = state.get('tunnelMode', 'auto');
     const needed = mode === 'tunnel'
-      || (tunnel.lastCountry && ['IR'].includes(tunnel.lastCountry));
+      || (tunnel.lastCountry && ['IR'].includes(tunnel.lastCountry))
+      // Round 25, VPN separation: while separated, the own
+      // tunnel is needed even when the detected (VPN egress)
+      // country is not a blocked one.
+      || separatedFromSystem();
     if (needed) {
       retryBusy = true;
       try { await tunnel.ensure().catch(() => {}); } finally { retryBusy = false; }
@@ -522,7 +532,34 @@ ipcMain.handle('tunnel:get', async () => ({
   active: tunnel.isActive,
   usingTunnel: tunnel.usingTunnel,
   protocol: tunnel.protocolLabel,
+  // Round 25, VPN separation: every observation records the
+  // system VPN as it was seen and whether the app's
+  // connection is separated from it.
+  systemVpn: tunnel.systemVpn,
+  vpnSeparation: tunnel.separationMode(),
+  separated: tunnel.separated,
+  separationReason: tunnel.separationReason,
 }));
+// VPN separation (round 25): the vpnSeparation setting
+// (three modes) - see src/vpnSeparation.js.
+// Like tunnelMode it goes through its own channel: changing
+// it re-evaluates the route, which a generic settings write
+// would not do. An unknown value normalizes to 'auto'.
+ipcMain.handle('vpnSeparation:get', () => normalizeVpnSeparation(state.get('vpnSeparation', 'auto')));
+ipcMain.handle('vpnSeparation:set', (_e, mode) => {
+  const clean = normalizeVpnSeparation(mode);
+  state.set('vpnSeparation', clean);
+  if (tunnel) {
+    // Re-evaluate the route on the new setting: separating
+    // brings the app's own tunnel up (refresh() calls
+    // ensure() when it is needed but down); switching off
+    // lets the monitor stand it down again when the system
+    // connection suffices.
+    tunnel.refreshSystemVpn().catch(() => {}).then(() => tunnel.refresh().catch(() => {}));
+  }
+  return true;
+});
+
 ipcMain.handle('tunnel:recheck', async () => { await tunnel.ensure(); return null; });
 
 // System proxy / VPN detection (v4.1): the platform pages with a
@@ -615,6 +652,15 @@ function systemProxyAlive(proxy, url) {
 }
 
 /**
+ * Round 25, VPN separation: true while the app's own
+ * connection is separated from the system VPN - the tunnel
+ * manager owns the live answer (mode + adapter snapshot).
+ */
+function separatedFromSystem() {
+  return !!(tunnel && typeof tunnel.isSeparated === 'function' && tunnel.isSeparated());
+}
+
+/**
  * The live system (OS/VPN) proxy for one URL, or '' (round 7,
  * items 7/15): systemProxyFor resolves it, systemProxyAlive
  * proves it answers - the same pair the engine's getSystemProxy
@@ -623,6 +669,9 @@ function systemProxyAlive(proxy, url) {
  */
 async function liveSystemProxy(url) {
   if (state.get('tunnelMode', 'auto') === 'tunnel') return '';
+  // Round 25, VPN separation: while separated, no app call
+  // rides the system proxy - see the getSystemProxy hook.
+  if (separatedFromSystem()) return '';
   const proxy = await systemProxyFor(url).catch(() => '');
   if (!proxy) return '';
   const alive = await systemProxyAlive(proxy, url).catch(() => false);

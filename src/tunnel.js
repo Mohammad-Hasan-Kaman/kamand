@@ -29,6 +29,8 @@ const { EventEmitter } = require('events');
 const net = require('net');
 
 const state = require('./state');
+const { detectSystemVpn } = require('./systemVpn');
+const { normalizeMode, isSeparated } = require('./vpnSeparation');
 
 const BLOCKED_COUNTRIES = state.get('blockedCountries', ['IR']);
 const PORT_BASE = 1819;
@@ -103,9 +105,17 @@ async function httpGet(url, timeoutMs, proxy) {
 }
 
 class TunnelManager extends EventEmitter {
-  constructor(vendorDir) {
+  constructor(vendorDir, opts = {}) {
     super();
     this.vendorDir = vendorDir;
+    // Round 25, VPN separation: how the app's own connection
+    // relates to the user's system VPN. `detectSystemVpn` is
+    // injectable so tests can fake a VPN being on or off.
+    this._detectSystemVpn = opts.detectSystemVpn || detectSystemVpn;
+    this.systemVpn = { on: false, adapters: [], checkedAt: 0, source: 'not-checked' };
+    this.separated = false;
+    this.separationReason = 'no-system-vpn';
+    this._sysVpnPromise = null;
     this.binPath = null;
     this.proc = null;
     this.port = 0;
@@ -219,6 +229,19 @@ class TunnelManager extends EventEmitter {
       protocol: this.protocolLabel,
       recipe: this.recipeKey,
       port: this.port,
+      // Round 25, VPN separation: every status observation
+      // records the system VPN as it was seen, the separation
+      // mode, and whether the app's connection is separated
+      // from it right now.
+      systemVpn: {
+        on: this.systemVpn.on,
+        adapters: this.systemVpn.adapters.map((a) => a.name),
+        source: this.systemVpn.source,
+        checkedAt: this.systemVpn.checkedAt,
+      },
+      vpnSeparation: this.separationMode(),
+      separated: this.separated,
+      separationReason: this.separationReason,
       ...extra,
     };
     this.emit('status', s);
@@ -226,6 +249,47 @@ class TunnelManager extends EventEmitter {
 
   proxyUrl() {
     return this.usingTunnel && this.port ? `socks5h://127.0.0.1:${this.port}` : '';
+  }
+
+  /**
+   * Round 25, VPN separation.
+   *
+   * separationMode() reads the stored setting through the same
+   * normalizer the setting's own channel uses, so a hand-edited
+   * or stale value can never strand the decision.
+   *
+   * refreshSystemVpn() re-checks the system VPN (30 s cache in
+   * src/systemVpn.js) and recomputes whether the app's
+   * connection is separated from it. It never throws: a failed
+   * probe keeps the last known snapshot, so the tunnel decision
+   * falls back to the country rule instead of failing.
+   * Concurrent callers share the in-flight check.
+   */
+  separationMode() {
+    return normalizeMode(state.get('vpnSeparation', 'auto'));
+  }
+
+  isSeparated() {
+    return !!this.separated;
+  }
+
+  async refreshSystemVpn() {
+    if (this._sysVpnPromise) return this._sysVpnPromise;
+    this._sysVpnPromise = (async () => {
+      try {
+        const snap = await this._detectSystemVpn();
+        if (snap && typeof snap === 'object') this.systemVpn = snap;
+      } catch (_) { /* keep the last known snapshot */ }
+      const r = isSeparated(this.separationMode(), this.systemVpn);
+      this.separated = r.separated;
+      this.separationReason = r.reason;
+      return this.systemVpn;
+    })();
+    try {
+      return await this._sysVpnPromise;
+    } finally {
+      this._sysVpnPromise = null;
+    }
   }
 
   stop() {
@@ -564,9 +628,21 @@ class TunnelManager extends EventEmitter {
         this.emit('log', 'Tunnel disabled by user (direct mode)');
         return;
       }
+      // Round 25, VPN separation: re-check the system VPN
+      // before deciding - the decision below must not use a
+      // stale snapshot from before the VPN came up or went down.
+      await this.refreshSystemVpn().catch(() => {});
+
       const needsTunnel = force
         || BLOCKED_COUNTRIES.includes(this.lastCountry)
-        || tunnelMode === 'tunnel';
+        || tunnelMode === 'tunnel'
+        // Round 25, VPN separation: while separated, the
+        // detected country is the system VPN's egress, not the
+        // real network - it must not decide for the app's own
+        // tunnel. The app's own connection comes up on its own
+        // and stays independent of the VPN. 'off' leaves this
+        // false, so the old country rule decides as before.
+        || this.separated;
       if (!needsTunnel) {
         this.usingTunnel = false;
         this.protocolLabel = null;
@@ -683,8 +759,13 @@ class TunnelManager extends EventEmitter {
       // A forced tunnel (brought up for a walled YouTube call) counts
       // as needed, or the 45 s refresh would kill it on the next run
       // and every YouTube call would pay the start cost again.
+      // Round 25, VPN separation: re-check the system VPN
+      // before re-evaluating - a VPN that came up must not
+      // stand the app's own tunnel down while separated.
+      await this.refreshSystemVpn().catch(() => {});
+
       const needsTunnel = tunnelMode !== 'direct'
-        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'tunnel' || this._forced);
+        && (BLOCKED_COUNTRIES.includes(this.lastCountry) || tunnelMode === 'tunnel' || this._forced || this.separated);
 
       if (!needsTunnel) {
         if (this.proc) this._killProc();
