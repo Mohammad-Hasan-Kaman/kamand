@@ -492,6 +492,12 @@ function deleteOrphanParts(dir, keepIds, keepPaths) {
  * (the BBB [240p] three all sit in "Short Film"); resume and
  * merge debris (.part, .temp, .f<id>) never count, so a .part
  * and its .resume-bak cannot be flagged as a duplicate pair.
+ * Follow-up 2 (live test, H3c): the outer guard skipped a
+ * video with a single folder entirely - after the H3b merge
+ * the BBB [240p] three all sit in the one canonical folder
+ * ("Short Fi"), so the planner never looked at them. A
+ * single-folder video has nothing to move, but its
+ * same-folder content duplicates are still planned.
  */
 function planFolderConsolidation(files) {
   const baseOf = (p) => String(p || '').split(/[\\/]/).pop() || '';
@@ -520,9 +526,62 @@ function planFolderConsolidation(files) {
   const contentDuplicates = [];
   const deleteGroups = [];
   let groups = 0;
+  // (b) same content, different names: same video id, same
+  // quality tag, same size, with different file names. The
+  // canonical copy is kept; the rest are one deleteGroup.
+  // Files already counted as same-name duplicates below are
+  // not double-counted: a same-name duplicate shares its name,
+  // so it never lands in a different-name group. Computed
+  // BEFORE the move loop: a file slated for deletion is never
+  // also planned as a move (see the doc above). Shared by the
+  // multi-folder branch and the single-folder branch below -
+  // a video whose files were all consolidated into one folder
+  // can still hold same-folder triplets (live test, H3c: the
+  // BBB [240p] three all sit in "Short Fi" after the H3b
+  // merge, and the outer folders guard skipped the video
+  // entirely). Resume/merge debris is excluded first: a .part
+  // and its .resume-bak share tag and size by construction,
+  // and deleting the backup would destroy resumable progress -
+  // isLibraryIntermediate covers .part, .temp and .f<id>.
+  const tagOf = (name) => {
+    const stem = String(name || '').replace(/\.[^.]+$/, '');
+    const m = /\[(\d+p)\]\s*$/.exec(stem) || /\[(\d+p)\]/.exec(stem);
+    return m ? m[1].toLowerCase() : '';
+  };
+  const contentGroupsFor = (list, canonical) => {
+    const byContent = new Map();
+    for (const f of list) {
+      if (isLibraryIntermediate(f.name)) continue;
+      const key = `${tagOf(f.name)}|${Number(f.size) || 0}`;
+      if (!byContent.has(key)) byContent.set(key, []);
+      byContent.get(key).push(f);
+    }
+    const out = { contentDuplicates: [], deleteGroups: [], contentPaths: new Set() };
+    for (const [key, g] of byContent) {
+      const names = new Set(g.map((f) => f.name));
+      if (g.length < 2 || names.size < 2) continue;
+      const [tag] = key.split('|');
+      const keep = (g.find((f) => f.dir === canonical) || g.slice().sort((a, b) => (a.path < b.path ? -1 : 1))[0]);
+      const remove = g.filter((f) => f !== keep).map((f) => f.path);
+      if (!remove.length) continue;
+      out.contentDuplicates.push({ keep: keep.path, remove, size: Number(keep.size) || 0, tag });
+      out.deleteGroups.push({ keep: keep.path, remove, size: Number(keep.size) || 0 });
+      out.contentPaths.add(keep.path);
+      for (const p of remove) out.contentPaths.add(p);
+    }
+    return out;
+  };
   for (const [id, list] of byId) {
     const folders = [...new Set(list.map((f) => f.dir))];
-    if (folders.length < 2) continue;
+    // A video in a single folder has nothing to move - but it
+    // can still hold same-folder content duplicates (see the
+    // helper above), so it is not skipped outright.
+    if (folders.length < 2) {
+      const single = contentGroupsFor(list, folders[0]);
+      contentDuplicates.push(...single.contentDuplicates);
+      deleteGroups.push(...single.deleteGroups);
+      continue;
+    }
     groups += 1;
     const counts = new Map();
     for (const f of list) counts.set(f.dir, (counts.get(f.dir) || 0) + 1);
@@ -547,49 +606,10 @@ function planFolderConsolidation(files) {
     }
     const canonicalNames = new Map();
     for (const f of list) if (f.dir === canonical) canonicalNames.set(f.name, f.size);
-    // (b) same content, different names: same video id, same
-    // quality tag, same size, in different folders, with
-    // different file names. The canonical copy is kept; the
-    // rest are one deleteGroup. Files already counted as
-    // same-name duplicates below are not double-counted: a
-    // same-name duplicate shares its name, so it never lands in
-    // a different-name group. Computed BEFORE the move loop:
-    // a file slated for deletion is never also planned as a
-    // move (see the doc above).
-    const tagOf = (name) => {
-      const stem = String(name || '').replace(/\.[^.]+$/, '');
-      const m = /\[(\d+p)\]\s*$/.exec(stem) || /\[(\d+p)\]/.exec(stem);
-      return m ? m[1].toLowerCase() : '';
-    };
-    // Round 24 follow-up (live test, H3b): the folders guard is
-    // gone - the BBB [240p] triplets all sit in ONE folder
-    // ("Short Film") under three truncated title prefixes, so
-    // requiring two folders let them survive. A same-folder
-    // group with the same tag and size is the same duplicate.
-    // Resume/merge debris is excluded first: a .part and its
-    // .resume-bak share tag and size by construction, and
-    // deleting the backup would destroy resumable progress -
-    // isLibraryIntermediate covers .part, .temp and .f<id>.
-    const byContent = new Map();
-    for (const f of list) {
-      if (isLibraryIntermediate(f.name)) continue;
-      const key = `${tagOf(f.name)}|${Number(f.size) || 0}`;
-      if (!byContent.has(key)) byContent.set(key, []);
-      byContent.get(key).push(f);
-    }
-    const contentPaths = new Set();
-    for (const [key, g] of byContent) {
-      const names = new Set(g.map((f) => f.name));
-      if (g.length < 2 || names.size < 2) continue;
-      const [tag] = key.split('|');
-      const keep = (g.find((f) => f.dir === canonical) || g.slice().sort((a, b) => (a.path < b.path ? -1 : 1))[0]);
-      const remove = g.filter((f) => f !== keep).map((f) => f.path);
-      if (!remove.length) continue;
-      contentDuplicates.push({ keep: keep.path, remove, size: Number(keep.size) || 0, tag });
-      deleteGroups.push({ keep: keep.path, remove, size: Number(keep.size) || 0 });
-      contentPaths.add(keep.path);
-      for (const p of remove) contentPaths.add(p);
-    }
+    const multi = contentGroupsFor(list, canonical);
+    contentDuplicates.push(...multi.contentDuplicates);
+    deleteGroups.push(...multi.deleteGroups);
+    const contentPaths = multi.contentPaths;
     for (const f of list) {
       if (f.dir === canonical) continue;
       if (contentPaths.has(f.path)) continue;

@@ -459,3 +459,66 @@ test('N7 follow-up (live H3b): a .part and its .resume-bak are never a duplicate
     rmDir(root);
   }
 });
+
+test('N7 follow-up 2 (live H3c): a single-folder video still plans its same-folder triplets', () => {
+  // After the H3b merge the BBB [240p] three all sit in the ONE
+  // canonical folder ("Short Fi") - the outer folders guard
+  // skipped the video entirely, so the plan never saw them.
+  const root = tmpRoot('kt-r24-singlefolder-');
+  try {
+    const bbbFull = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+    const bbbCapped = files.cappedPinTitle(bbbFull, root.length, 11);
+    const bbbFi = `${bbbCapped} [aqz-KE-bpKQ]`;
+    const listing = [];
+    const add = (dir, name, size) => {
+      const d = path.join(root, dir);
+      fs.mkdirSync(d, { recursive: true });
+      const p = path.join(d, name);
+      fs.writeFileSync(p, Buffer.alloc(100, 7));
+      listing.push({ dir: d, path: p, name, size });
+      return p;
+    };
+    add(bbbFi, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fi [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    add(bbbFi, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fil [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    add(bbbFi, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    const plan = files.planFolderConsolidation(listing);
+    assert.equal(plan.moves.length, 0, 'a single-folder video has nothing to move');
+    const g240 = plan.contentDuplicates.filter((g) => g.tag === '240p');
+    assert.equal(g240.length, 1, `expected one 240p content group, got ${JSON.stringify(plan.contentDuplicates)}`);
+    assert.equal(g240[0].remove.length, 2, 'two of the three same-folder copies must be removed');
+    assert.equal(plan.deleteGroups.filter((g) => g.size === 41694200).length, 1);
+  } finally {
+    rmDir(root);
+  }
+});
+
+test('N7 follow-up 2 (live H3c): a single-folder pair is a deleteGroup, .part debris never is', () => {
+  // The Aparat pair (keep + remove, same folder, same size)
+  // vanished from the plan after the H3b move left the video
+  // with one folder - the group must survive that. A .part
+  // and its .resume-bak in the same folder still never count.
+  const root = tmpRoot('kt-r24-singlepair-');
+  try {
+    const dir = 'آموزش بافت اسکاج [74163291]';
+    const listing = [];
+    const add = (name, size) => {
+      const d = path.join(root, dir);
+      fs.mkdirSync(d, { recursive: true });
+      const p = path.join(d, name);
+      fs.writeFileSync(p, Buffer.alloc(100, 7));
+      listing.push({ dir: d, path: p, name, size });
+      return p;
+    };
+    add('آموزش بافت اسکاج [74163291].mp4', 297943016);
+    add('آموزش بافت اسکاج گل [74163291].mp4', 297943016);
+    add('آموزش بافت اسکاج [74163291] [1080p].f299.mp4.part', 247440075);
+    add('آموزش بافت اسکاج [74163291] [1080p].f299.mp4.resume-bak.part', 247440075);
+    const plan = files.planFolderConsolidation(listing);
+    assert.equal(plan.deleteGroups.length, 1, `expected one deleteGroup, got ${JSON.stringify(plan.deleteGroups)}`);
+    assert.equal(plan.deleteGroups[0].remove.length, 1);
+    assert.equal(plan.deleteGroups[0].size, 297943016);
+    assert.ok(!plan.deleteGroups.some((g) => g.size === 247440075), 'part debris is never a deleteGroup');
+  } finally {
+    rmDir(root);
+  }
+});

@@ -4,6 +4,25 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.27] - 2026-12-09
+
+Round 24 follow-up 2: the live human test (H3c) found the N7
+consolidation still blind to two shapes on the real disk.
+
+### Fixed
+
+- N7 (single-folder triplets): the planner skipped a video
+  with only one folder outright, so the BBB [240p] three -
+  all in the one canonical folder ("Short Fi") after the H3b
+  merge - were never examined. A single-folder video has
+  nothing to move, but its same-folder content duplicates are
+  now planned (same tag + size, different names), still
+  confirm-gated and hash-verified. The content-duplicate
+  computation is now one shared helper for both branches.
+- N7 (single-folder pair): the Aparat mp4 pair vanished from
+  the plan once the H3b move left the video with one folder;
+  it is a deleteGroup again under the same rule.
+
 ## [6.1.26] - 2026-12-09
 
 Round 24 follow-up: the live human test (H3b) found the N7
