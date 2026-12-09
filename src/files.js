@@ -589,16 +589,22 @@ function planFolderConsolidation(files) {
   // after the first (with size 0, because the keep path was not
   // in that group's list), so the confirm counted one duplicate
   // twice and the delete step saw it as already gone.
+  // The keep path is built as canonical + '/' + name while the
+  // listing paths come from path.join - on Windows those differ
+  // ('\' vs '/'), so the size lookup compares separator-
+  // normalized strings (string-only, no path module, so this
+  // still works in the renderer).
   {
     const allFiles = [];
     for (const list of byId.values()) allFiles.push(...list);
+    const normPath = (p) => String(p || '').replace(/\\/g, '/');
     const dupByName = new Map();
     for (const d of duplicates) {
       if (!dupByName.has(d.canonical)) dupByName.set(d.canonical, []);
       dupByName.get(d.canonical).push(d.path);
     }
     for (const [keep, remove] of dupByName) {
-      deleteGroups.push({ keep, remove, size: Number((allFiles.find((f) => f.path === keep) || {}).size) || 0 });
+      deleteGroups.push({ keep, remove, size: Number((allFiles.find((f) => normPath(f.path) === normPath(keep)) || {}).size) || 0 });
     }
   }
   return { moves, duplicates, conflicts, contentDuplicates, deleteGroups, groups };

@@ -325,6 +325,27 @@ test('N7: deleteDuplicateFiles deletes only on a SHA-256 match, keeps the canoni
   }
 });
 
+test('N7: deleteGroups carry the real size when listing paths use Windows separators', () => {
+  // The keep path is built as canonical + '/' + name while the
+  // listing paths come from path.join ('\' on Windows) - the
+  // size lookup must compare separator-normalized strings, or
+  // every same-name group reports size 0 on the PC (caught by
+  // the second PC suite run: 0 !== 41694200).
+  const root = 'C:\\Users\\Nik\\AppData\\Local\\Temp\\kt-r24-0123456789abcd';
+  const bbbFull = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+  const bbbCapped = files.cappedPinTitle(bbbFull, root.length, 11);
+  const bbbFi = `${bbbCapped} [aqz-KE-bpKQ]`;
+  const bbbShort = `${bbbFull.slice(0, 40)} [aqz-KE-bpKQ]`;
+  const listing = [
+    { dir: `${root}\\${bbbFi}`, path: `${root}\\${bbbFi}\\Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4`, name: 'Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4', size: 41694200 },
+    { dir: `${root}\\${bbbShort}`, path: `${root}\\${bbbShort}\\Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4`, name: 'Big Buck Bunny [aqz-KE-bpKQ] [240p].mp4', size: 41694200 },
+  ];
+  const plan = files.planFolderConsolidation(listing);
+  assert.equal(plan.duplicates.length, 1);
+  assert.equal(plan.deleteGroups.length, 1);
+  assert.equal(plan.deleteGroups[0].size, 41694200, 'the size lookup must survive the separator mismatch');
+});
+
 test('N7: consolidation creates a missing canonical folder', () => {
   const root = tmpRoot('kt-r24-cons-');
   try {
