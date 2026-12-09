@@ -1551,6 +1551,19 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
       ]);
     } catch (_) { /* proceed on current route */ }
   }
+  // Round 23, N17: in 'tunnel' mode with the tunnel still coming
+  // up, the 2.5 s settle above is not enough - withProxy throws
+  // 'tunnel-unavailable' and the queue fails the row instead of
+  // resuming it (the hunt watched exactly that after flipping
+  // back to the tunnel; the row resumed only after the auto
+  // relaunch). Mirror the yt:info round-17-1a branch: give the
+  // in-flight bring-up up to 30 s to settle first. In 'auto'
+  // mode the route order already falls back to direct, so this
+  // waits only when the tunnel is the only route.
+  if (!proxy && tunnel && state.get('tunnelMode', 'auto') === 'tunnel'
+    && routeOrder().length === 0 && tunnel.ensureRunning) {
+    await waitForTunnelUp(30000);
+  }
   // An in-app login rides the job as a flag; it becomes the
   // derived cookies file here, before the engine (and its
   // bot-wall rotation guard) ever sees the job.
@@ -2967,11 +2980,48 @@ ipcMain.handle('library:delete', async (_e, p) => {
 // and the delete removes only those, never a complete file and
 // never a .part a live row owns. Two calls so the confirm dialog
 // can show the count and size before anything is deleted.
-ipcMain.handle('library:scanParts', async (_e, keepIds) => {
-  try { return files.findOrphanParts(downloadsRoot(), keepIds || []); } catch (_) { return []; }
+// Round 23, N21: retention is by the resumable row's exact
+// .part path now, not by video id. The renderer passes either
+// the legacy keepIds array or { keepIds, keepPaths }; both are
+// accepted so older renderers keep working.
+function splitKeepArg(arg) {
+  if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+    return { keepIds: arg.keepIds || [], keepPaths: arg.keepPaths || [] };
+  }
+  return { keepIds: arg || [], keepPaths: [] };
+}
+ipcMain.handle('library:scanParts', async (_e, keep) => {
+  try {
+    const { keepIds, keepPaths } = splitKeepArg(keep);
+    return files.findOrphanParts(downloadsRoot(), keepIds, keepPaths);
+  } catch (_) { return []; }
 });
-ipcMain.handle('library:cleanParts', async (_e, keepIds) => {
-  try { return files.deleteOrphanParts(downloadsRoot(), keepIds || []); } catch (_) { return { deleted: [], bytes: 0 }; }
+ipcMain.handle('library:cleanParts', async (_e, keep) => {
+  try {
+    const { keepIds, keepPaths } = splitKeepArg(keep);
+    return files.deleteOrphanParts(downloadsRoot(), keepIds, keepPaths);
+  } catch (_) { return { deleted: [], bytes: 0 }; }
+});
+// Round 23, N7: plan (and then perform) a consolidation of
+// split download folders - one video's files spread over
+// several folders. The plan is computed from the library's own
+// listing (the renderer passes [{ dir, name, size }]); the
+// perform step only renames what the plan named as moves, only
+// inside the downloads root, never overwriting.
+ipcMain.handle('library:planConsolidation', async (_e, listing) => {
+  try {
+    // The renderer passes the library listing ({ files: [{ path,
+    // name, size }] }) - dir is derived here, so the renderer
+    // never needs path handling of its own.
+    const files0 = Array.isArray(listing) ? listing : (listing && listing.files) || [];
+    const norm = files0.map((f) => ({
+      dir: f.dir || path.dirname(f.path || ''), path: f.path || '', name: f.name || '', size: f.size || 0,
+    }));
+    return files.planFolderConsolidation(norm);
+  } catch (_) { return { moves: [], duplicates: [], conflicts: [], groups: 0 }; }
+});
+ipcMain.handle('library:consolidateFolders', async (_e, plan) => {
+  try { return files.consolidateFolders(downloadsRoot(), plan || { moves: [] }); } catch (_) { return { moved: [], skipped: [], bytes: 0 }; }
 });
 // Local thumbnail inside a completed download's own folder (history
 // rows prefer it over the stored remote URL, whose signed CDN links

@@ -47,7 +47,10 @@ test('F2b: startFetch guards a null info before mountPreview', () => {
   // through friendlyError for every error (friendlyError maps
   // info-timeout to the timeout text), and the bare fetch-failed
   // stays only when no error was kept.
-  assert.match(body.slice(guardAt), /status\.textContent = lastInfoErr[\s\S]{0,80}\? friendlyError\(lastInfoErr\.message, url\) : T\.fetchFailed;/,
+  // Round 23, N27: the kept error now goes through timeoutText,
+  // which falls back to friendlyError for every error except a
+  // direct-route timeout (there it names the route and the fix).
+  assert.match(body.slice(guardAt), /status\.textContent = lastInfoErr[\s\S]{0,80}\? timeoutText\(lastInfoErr\) : T\.fetchFailed;/,
     'a timeout behind the null result shows the timeout message');
 });
 

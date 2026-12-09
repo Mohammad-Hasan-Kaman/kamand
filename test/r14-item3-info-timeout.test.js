@@ -141,7 +141,10 @@ test('r14 item 3: the renderer shows the timeout instead of probing on or blamin
   // error through friendlyError for every error (friendlyError
   // maps info-timeout to the timeout text), and the bare
   // fetch-failed stays only when no error was kept.
-  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
+  // Round 23, N27: the kept error now goes through timeoutText,
+  // which falls back to friendlyError for every error except a
+  // direct-route timeout (there it names the route and the fix).
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? timeoutText(lastInfoErr) : T.fetchFailed;'),
     'an empty result after a timeout shows the timeout text, not bare fetch-failed');
 });
 

@@ -474,8 +474,11 @@ const FULL_2160 = rickJson(rickFormats([
 // at once (it wins the race); every other client waits 300 ms
 // (aborted mid-wait in the race, and the default client's retry
 // answers after the same wait). defaultJson is what the no-client
-// call returns.
-function installInfoFake(vendorDir, argsFile, defaultJson, instant = 'ios') {
+// call returns. Round 23: `allCapped` makes every client return
+// the capped list - the round-23 rework retries ALL other clients
+// on any capped win, so a genuinely-capped video needs every
+// client capped, not just the winner.
+function installInfoFake(vendorDir, argsFile, defaultJson, instant = 'ios', allCapped = false) {
   const dir = path.join(vendorDir, 'yt-dlp');
   fs.mkdirSync(dir, { recursive: true });
   const fake = path.join(dir, 'yt-dlp.exe');
@@ -487,12 +490,13 @@ function installInfoFake(vendorDir, argsFile, defaultJson, instant = 'ios') {
     + `const full = ${JSON.stringify(FULL_2160)};\n`
     + `const def = ${JSON.stringify(defaultJson)};\n`
     + `const instant = ${JSON.stringify(instant)};\n`
+    + `const allCapped = ${JSON.stringify(allCapped)};\n`
     + 'let client = "default";\n'
     + 'const i = argv.indexOf("--extractor-args");\n'
     + 'if (i >= 0 && argv[i + 1]) { const m = /player_client=([\\w]+)/.exec(argv[i + 1]); if (m) client = m[1]; }\n'
     + 'fs.appendFileSync(log, client + "\\n");\n'
     + 'const delay = client === instant ? 0 : 300;\n'
-    + 'const payload = client === "default" ? def : (client === "ios" ? capped : full);\n'
+    + 'const payload = allCapped ? capped : (client === "default" ? def : (client === "ios" ? capped : full));\n'
     + 'setTimeout(() => { process.stdout.write(JSON.stringify(payload)); }, delay);\n';
   fs.writeFileSync(fake, script, { mode: 0o755 });
   return fake;
@@ -544,7 +548,10 @@ test('N18: a video that genuinely tops at 1080p keeps its list after the retry',
   const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r22b-n18c-vendor-'));
   const argsFile = path.join(vendor, 'calls.txt');
   try {
-    installInfoFake(vendor, argsFile, CAPPED_1080);
+    // Round 23: every client caps here - the reworked retry
+    // asks tv/ios/web_safari too, and any one of them serving the
+    // full list would uncap it (that is the fix working).
+    installInfoFake(vendor, argsFile, CAPPED_1080, 'default', true);
     const svc = new YtdlpService(vendor, { jsRuntime: '' });
     const info = await svc.info(RICK, '', null);
     assert.equal(topHeight(info), 1080, 'a genuinely-capped video still tops at 1080p');

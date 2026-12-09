@@ -586,7 +586,7 @@ test('isSoftWall: the bot wall, the media 403 and the page-reload error all coun
   assert.equal(isSoftWall('ERROR: [youtube] x: The page needs to be reloaded.'), true);
   assert.equal(isSoftWall('ERROR: [youtube] x: Video unavailable'), false);
   assert.equal(isSoftWall('ERROR: [youtube] x: Private video'), false);
-  assert.equal(isSoftWall('download stalled (no progress for 3 min) - tunnel reconnecting'), false);
+  assert.equal(isSoftWall('download stalled (no progress for 90 s) - tunnel reconnecting'), false);
   assert.equal(isSoftWall(''), false);
 });
 
@@ -789,7 +789,7 @@ test('isTransportError / isRetryable: transport glitches are retryable; terminal
   assert.equal(isRetryable('ERROR: [requests] Unexpected error: EOFError: 4 bytes missing'), true);
   assert.equal(isRetryable("ERROR: [youtube] x: Sign in to confirm you're not a bot"), true);
   assert.equal(isRetryable('ERROR: [youtube] x: Video unavailable'), false);
-  assert.equal(isRetryable('download stalled (no progress for 3 min) - tunnel reconnecting'), false);
+  assert.equal(isRetryable('download stalled (no progress for 90 s) - tunnel reconnecting'), false);
 });
 
 test('info(): a transport glitch on the default client rotates to the next client', async () => {

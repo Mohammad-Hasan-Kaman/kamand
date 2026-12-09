@@ -442,6 +442,29 @@ function enqueue(input) {
       go('queue');
       return j;
     }
+    // Round 23, N22: the same quality on a row that already
+    // ended (canceled/failed) resumes THAT row instead of
+    // queueing a second one - the hunt watched a re-add make a
+    // third row that resumed from the same shared .part. The
+    // reset mirrors resumeJob (counters, error, retry state).
+    // A finished row (done/skipped) returns as-is with the
+    // already-in-queue toast: the file is on disk, so there is
+    // nothing to download. Re-downloading a finished file whose
+    // disk copy was deleted needs the row deleted first (the
+    // per-row delete exists for that) - a deliberate trade-off,
+    // recorded in the round-23 report.
+    if (j.url === url && j.formatId === effFormatId && ['canceled', 'failed'].includes(j.status)) {
+      j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false; j.phase = '';
+      j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
+      paintJob(j); persistQueue(); pump();
+      go('queue');
+      return j;
+    }
+    if (j.url === url && j.formatId === effFormatId && ['done', 'skipped'].includes(j.status)) {
+      dupJobs.add(j); // already there - the caller words the toast
+      go('queue');
+      return j;
+    }
   }
   // A single file's own content folder (r7c, #2): a direct file used
   // to land bare in the platform folder (or the downloads root when
@@ -748,14 +771,30 @@ async function pump() {
             sourceUrl: j.sourceUrl || undefined,
           }, j.route);
         } catch (e) {
-          j.status = 'failed';
-          // Round 19, item 9: the invoke rejection used to land
-          // raw on the row ("Error invoking remote method
-          // 'yt:download': Error: tunnel-unavailable") - it goes
-          // through the same human mapping as engine errors.
-          j.error = terminalErrorText(j, String(e && e.message || e));
-          paintJob(j);
-          pushHistory(j);
+          // Round 23, N17: a spawn that fails only because the
+          // tunnel is still coming up ('tunnel-unavailable'
+          // from withProxy, after a route change) is not a
+          // failed download - the row re-queues with a 15 s
+          // backoff and the pump retries it, instead of failing
+          // the row outright (the hunt watched the flip back to
+          // the tunnel fail the row; it resumed only after the
+          // auto relaunch). Any other spawn failure fails the
+          // row as before, with its history entry.
+          if (/tunnel-unavailable/.test(String(e && e.message || e))) {
+            j.status = 'queued'; j.retryCount = (j.retryCount || 0) + 1;
+            j.retryAt = Date.now() + 15000; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+            paintJob(j); persistQueue(); updateOverall();
+            setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, 15250);
+          } else {
+            j.status = 'failed';
+            // Round 19, item 9: the invoke rejection used to land
+            // raw on the row ("Error invoking remote method
+            // 'yt:download': Error: tunnel-unavailable") - it goes
+            // through the same human mapping as engine errors.
+            j.error = terminalErrorText(j, String(e && e.message || e));
+            paintJob(j);
+            pushHistory(j);
+          }
         }
       }
     }
@@ -899,6 +938,19 @@ K.onYtEvent((e) => {
     if (typeof e.routeIsTunnel === 'boolean') { j.routeUsed = e.routeIsTunnel; paintJob(j); }
     return;
   }
+  if (e.type === 'parts') {
+    // Round 23, N21: the engine reports the exact .part paths
+    // this run resumes from - retention keeps those paths, not
+    // the whole video id (a cancelled Rick row used to lock
+    // BOTH Rick .parts). Persists with the job (persistQueue
+    // spreads the whole job object); a done row clears it (see
+    // the done branch below - a finished row locks nothing).
+    if (Array.isArray(e.paths) && e.paths.length) {
+      j.partPaths = [...new Set([...(j.partPaths || []), ...e.paths.map(String)])];
+      persistQueue();
+    }
+    return;
+  }
   if (e.type === 'progress') {
     // The engine already aggregates across the job's files; clamp here
     // too so a late event from a previous attempt can never move the
@@ -951,6 +1003,9 @@ K.onYtEvent((e) => {
     // own row status instead of borrowing "done": the row says
     // "already downloaded", the toast already did since round 13.
     j.status = e.skipped ? 'skipped' : 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
+    // Round 23, N21: a finished row locks nothing - its .part
+    // paths are cleared, so the cleanup can reclaim them.
+    j.partPaths = undefined;
     // Round 20, item 2: the row's total is the last progress
     // estimate, and it can end below the real file (Golden Berry
     // best: row 201.9/210.1 MB, file 215.9 MB; the Pinterest
@@ -3293,6 +3348,12 @@ let detailFrom = 'home';
  * (which cancelled nothing); it now mirrors the scan page's
  * cancel row + clock. */
 let fetchSeq = 0;
+// Round 23, N27: the URL a fetch is currently running for, so a
+// second startFetch for the same URL does not burn a second 60 s
+// budget (the hunt's Rick-on-direct fetch took 120,324 ms: two
+// sequential budgets for one fetch). A different URL still
+// supersedes it as before; cleared when the owning fetch ends.
+let fetchInFlightUrl = '';
 let fetchTicker = null;
 function setFetchRunningUi(on) {
   qs('#detail-cancel-row').hidden = !on;
@@ -3315,6 +3376,14 @@ async function startFetch(raw, dest, from) {
   // search results all land here, and Back returns to the caller).
   detailFrom = from || 'home';
   go('detail');
+  // Round 23, N27: a fetch for the same URL that is already
+  // running owns the page - starting a second one burns a second
+  // 60 s budget and the visible error lands at ~120 s (the
+  // hunt's Rick-on-direct fetch). The running fetch's result
+  // paints when it lands; a different URL still supersedes it.
+  // Checked before the sequence advances, so the running fetch
+  // keeps its claim on the page.
+  if (url && fetchInFlightUrl === url) return;
   const mySeq = ++fetchSeq;
   setFetchRunningUi(false);
   const status = qs('#detail-status');
@@ -3333,6 +3402,9 @@ async function startFetch(raw, dest, from) {
     mountFile(mount, url);
     return;
   }
+  // Round 23, N27: this fetch now owns the URL (see the dedup
+  // above); the claim clears in the finally when it ends.
+  fetchInFlightUrl = url;
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
   setFetchRunningUi(true);
@@ -3344,12 +3416,29 @@ async function startFetch(raw, dest, from) {
   const fetchTick = setInterval(() => {
     if (mySeq === fetchSeq) status.textContent = `${T.fetchingInfo} ${scanElapsedText(Date.now() - fetchT0)}`;
   }, 1000);
+  // Round 23, N27: the route this fetch runs on, for the timeout
+  // text below. Declared here (not inside the try) so the catch
+  // can use it too.
+  let fetchRoute = '';
+  // Round 23, N27: a fetch that timed out on the direct route
+  // names the route and the fix (the tunnel) instead of the bare
+  // timeout text - the direct route is dead for YouTube on this
+  // egress (the hunt: 120 s on direct, 10 s on the tunnel), and
+  // the generic text blames the link.
+  const timeoutText = (err) => {
+    const m = String(err && err.message || err || '');
+    if (/info-timeout/.test(m) && (fetchRoute === 'direct' || fetchRoute === 'direct-first')) {
+      return T.infoTimeoutDirect || friendlyError(m, url);
+    }
+    return friendlyError(m, url);
+  };
   try {
     // A shallow copy: accountOpts may hand back a stored entry,
     // and the fromScan flag below must not leak into settings.
     const opts = { ...(accountOpts(url) || {}) };
     if (detailScanHosts.has(scanHostOf(url))) opts.fromScan = true;
     const route = routeArgFor(url);
+    fetchRoute = route;
     // The last info error, kept for the login offer below: both
     // probes swallow their errors, so without it a login wall
     // would surface as a bare "fetch failed" with no way in.
@@ -3420,7 +3509,7 @@ async function startFetch(raw, dest, from) {
       // Only when no error was kept does the bare line stay.
       status.hidden = false; status.className = 'status-line err';
       status.textContent = lastInfoErr
-        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;
+        ? timeoutText(lastInfoErr) : T.fetchFailed;
       return;
     }
     // Round 12, item 3 (see above): the line is hidden AND its
@@ -3446,10 +3535,10 @@ async function startFetch(raw, dest, from) {
       return;
     }
     status.hidden = false; status.className = 'status-line err';
-    status.textContent = friendlyError(e && e.message, url);
+    status.textContent = timeoutText(e);
   } finally {
     clearInterval(fetchTick);
-    if (mySeq === fetchSeq) setFetchRunningUi(false);
+    if (mySeq === fetchSeq) { fetchInFlightUrl = ''; setFetchRunningUi(false); }
   }
 }
 
@@ -3901,6 +3990,7 @@ function searchCard(it) {
 }
 qs('#detail-back').addEventListener('click', () => {
   fetchSeq++; // leaving the page cancels the fetch's claim on it (F-02)
+  fetchInFlightUrl = ''; // round 23, N27: the orphaned fetch no longer owns the URL either
   setFetchRunningUi(false);
   go(detailFrom);
 });
@@ -3909,6 +3999,7 @@ qs('#detail-back').addEventListener('click', () => {
  * status line kept its frozen "fetching info" text while the engine call ran on. */
 qs('#detail-cancel').addEventListener('click', () => {
   fetchSeq++;
+  fetchInFlightUrl = ''; // round 23, N27: the cancelled fetch no longer owns the URL either
   setFetchRunningUi(false);
   qs('#detail-preview').innerHTML = '';
   const status = qs('#detail-status');
@@ -4008,26 +4099,62 @@ function renderLibrary() {
 }
 qs('#lib-search').addEventListener('input', renderLibrary);
 qs('#lib-refresh').addEventListener('click', loadLibrary);
-// Round 22, N21: stale .part cleanup, manual and confirmed.
-// The keep set is the video ids of every resumable row - a
-// failed row retries from its .part too, so it protects its
-// file like a queued one. The scan runs first so the confirm
-// shows the real count and size; the delete then removes only
-// those orphans, never a complete file and never a live row's
-// resume state.
+// Round 22, N21 (reworked in round 23): stale .part cleanup,
+// manual and confirmed. Retention is by the resumable row's
+// EXACT .part path now (round 23, N21): a row that reported
+// its paths keeps exactly those, so a cancelled Rick row no
+// longer locks both Rick .parts. Rows that never reported
+// paths (restored from an older version) fall back to their
+// video ids - keeping too much rather than deleting a live
+// resume state. A failed row retries from its .part too, so it
+// protects its file like a queued one. The scan runs first so
+// the confirm shows the real count and size; the delete then
+// removes only those orphans, never a complete file and never
+// a live row's resume state.
 qs('#lib-clean-parts').addEventListener('click', async () => {
-  const keep = new Set();
+  const keepIds = new Set();
+  const keepPaths = new Set();
   for (const j of jobs.values()) {
     if (!['queued', 'downloading', 'merging', 'paused', 'canceled', 'failed'].includes(j.status)) continue;
-    for (const id of (FL.videoIdsFromUrl ? FL.videoIdsFromUrl(j.url) : [])) keep.add(id);
+    if (Array.isArray(j.partPaths) && j.partPaths.length) {
+      for (const p of j.partPaths) keepPaths.add(p);
+    } else {
+      for (const id of (FL.videoIdsFromUrl ? FL.videoIdsFromUrl(j.url) : [])) keepIds.add(id);
+    }
   }
-  const found = await K.libraryScanParts([...keep]).catch(() => []);
+  const keep = { keepIds: [...keepIds], keepPaths: [...keepPaths] };
+  const found = await K.libraryScanParts(keep).catch(() => []);
   if (!found || !found.length) { toast(T.cleanPartsNone || ''); return; }
   const bytes = found.reduce((a, f) => a + (Number(f.size) || 0), 0);
   if (!window.confirm((T.cleanPartsConfirm || '').replace('{n}', String(found.length)).replace('{size}', fmtBytes(Math.round(bytes / 1024))))) return;
-  const r = await K.libraryCleanParts([...keep]).catch(() => null);
+  const r = await K.libraryCleanParts(keep).catch(() => null);
   const n = r && r.deleted ? r.deleted.length : 0;
   toast((T.cleanPartsDone || '').replace('{n}', String(n)).replace('{size}', fmtBytes(Math.round(((r && r.bytes) || 0) / 1024))));
+  loadLibrary();
+});
+// Round 23, N7: merge split download folders - one video's
+// files spread over several folders (the same title downloaded
+// at different times landed in different folders). The plan is
+// computed from the library listing; the confirm shows how many
+// files move and how many are duplicates/conflicts (those are
+// never moved or deleted - the user decides about them). A
+// plan with no moves reports that plainly instead of asking.
+qs('#lib-consolidate').addEventListener('click', async () => {
+  const listing = await K.libraryList().catch(() => null);
+  const plan = await K.libraryPlanConsolidation(listing || { files: [] }).catch(() => null);
+  if (!plan || !plan.moves || !plan.moves.length) {
+    const dups = (plan && plan.duplicates ? plan.duplicates.length : 0);
+    toast((T.consolidateNone || '').replace('{n}', String(dups)));
+    return;
+  }
+  const msg = (T.consolidateConfirm || '')
+    .replace('{n}', String(plan.moves.length))
+    .replace('{d}', String((plan.duplicates || []).length))
+    .replace('{c}', String((plan.conflicts || []).length));
+  if (!window.confirm(msg)) return;
+  const r = await K.libraryConsolidateFolders(plan).catch(() => null);
+  const n = r && r.moved ? r.moved.length : 0;
+  toast((T.consolidateDone || '').replace('{n}', String(n)));
   loadLibrary();
 });
 qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {

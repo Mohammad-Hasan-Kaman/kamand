@@ -342,10 +342,18 @@ function sumPartTotals(parts, partDests, excludeThumb) {
 function createTotalStabilizer(capBytes) {
   const cap = Number(capBytes) || 0;
   let first = 0;
+  // Round 23, N25: the ceiling multiplier is 2x the first
+  // estimate for the opening scope, but only 1.25x after a part
+  // joins (see notePartJoined): the join-time aggregate already
+  // holds the joining part's real scale, so a second 2x on top
+  // of it lets a ballooned HLS estimate through (pin 498: the
+  // join re-anchored the ceiling to 2x ~23 MB and the row showed
+  // a 45.7 MB denominator for a 23.7 MB file).
+  let ceilingMult = 2;
   // The ceiling is fixed by the first estimate, never by the
   // shown total: a ceiling of 2x the current total would ratchet
   // up with every clamped spike and stop bounding anything.
-  const ceiling = () => (cap > 0 ? cap * 1.25 : first * 2);
+  const ceiling = () => (cap > 0 ? cap * 1.25 : first * ceilingMult);
   let shown = 0;
   let pending = 0;
   let pendingCount = 0;
@@ -395,7 +403,19 @@ function createTotalStabilizer(capBytes) {
   // gate still has to confirm the new total before it shows,
   // so a spike still cannot jump the display. With a cap the
   // ceiling comes from the cap and the re-anchor is a no-op.
-  fn.notePartJoined = () => { first = 0; pending = 0; pendingCount = 0; };
+  //
+  // Round 23, N25: the caller now passes the joined aggregate
+  // estimate (video + joining part, as summed at the join), so
+  // the re-anchor is 1.25x THAT - the joining part's scale is
+  // already in the number, and a second 2x let pin 498's
+  // ballooned HLS estimate (45.7 MB shown for a 23.7 MB file)
+  // through. Called with no argument it keeps the old reset
+  // (first = 0, 2x multiplier) for the direct unit tests.
+  fn.notePartJoined = (joined) => {
+    if (Number(joined) > 0) { first = Number(joined); ceilingMult = 1.25; }
+    else { first = 0; ceilingMult = 2; }
+    pending = 0; pendingCount = 0;
+  };
   return fn;
 }
 
@@ -1114,7 +1134,18 @@ class YtdlpService extends EventEmitter {
     if (!this._infoCache) this._infoCache = new Map();
     const key = `${url}|${proxy || ''}|${(opts && opts.cookiesFile) || ''}|${(opts && opts.cookiesBrowser) || ''}`;
     const hit = this._infoCache.get(key);
-    if (hit && Date.now() - hit.t < 300000) return hit.p;
+    // Round 23, N18: a capped YouTube list is not a fact about
+    // the video - the same video caps on one egress/client and
+    // shows the full list on another minutes later (the round-22
+    // hunt watched exactly that flip). A capped result is
+    // therefore cached for 120 s only, not the full 5 minutes,
+    // so a later fetch re-extracts instead of serving the stale
+    // cap; a full list keeps the 5-minute cache. The flag is set
+    // when the fetch resolves (an in-flight entry has none yet
+    // and is still deduped through its promise).
+    if (hit && Date.now() - hit.t < 300000) {
+      if (!(hit.capped && Date.now() - hit.t > 120000)) return hit.p;
+    }
     // Round 16, item 7: one controller for the resolver phase
     // (the pin/X page fetches below) - cancelInfo aborts it, so
     // a cancel mid-resolver ends the call at once instead of
@@ -1162,44 +1193,76 @@ class YtdlpService extends EventEmitter {
           return r;
         }, budget);
         const { shape, raw } = value || {};
-        // Round 22, N18: the rotation is a race and the first
-        // success wins - when a capping client (tv/ios serve at
-        // most 1080p) wins it, the quality list caps there even
-        // though the same video offers 2160p, and the next fetch
-        // (won by the default client) shows the full list. A
-        // capped win earns one retry with the default client on
-        // the same route, inside the remaining budget, and the
-        // two format lists merge (union by format id, preferring
-        // the entry that knows its size, else the default
-        // client's) before the shape is rebuilt. A video that
-        // genuinely tops out at 1080p pays one extra extraction
-        // and keeps its list; a failed retry keeps the capped
-        // shape, never an error.
-        if (shape && shape.type === 'video' && raw && (winnerClient === 'tv' || winnerClient === 'ios')) {
-          const top = (shape.qualities || []).reduce((m, q) => Math.max(m, q.height || 0), 0);
-          const left = budget - (Date.now() - started);
-          if (top > 0 && top <= 1080 && left > 5000) {
-            try {
-              const stdout = await this._exec(this._commonArgs(routeProxy, ['--dump-single-json', url], opts), Math.min(90000, left));
-              const o2 = JSON.parse(stdout);
-              if (o2 && Array.isArray(o2.formats)) {
-                const merged = new Map();
-                for (const f of (raw.formats || [])) if (f && f.format_id) merged.set(String(f.format_id), f);
-                for (const f of o2.formats) {
-                  if (!f || !f.format_id) continue;
-                  const id = String(f.format_id);
-                  const cur = merged.get(id);
-                  if (!cur) { merged.set(id, f); continue; }
-                  const curSized = !!(cur.filesize || cur.filesize_approx);
-                  const newSized = !!(f.filesize || f.filesize_approx);
-                  if (newSized && !curSized) merged.set(id, f);
-                  else if (newSized === curSized) merged.set(id, f);
-                }
-                raw.formats = [...merged.values()];
-                return this._videoShape(raw, url);
-              }
-            } catch (_) { /* keep the capped shape */ }
+        // Round 22, N18 (reworked in round 23): the rotation is
+        // a race and the first success wins - when a capping
+        // client wins it, the quality list caps there even though
+        // the same video offers more. Round 22 only retried
+        // when the winner was tv/ios, but the round-23 hunt
+        // watched Mario cap at 1080p in 2 of 2 fetches while
+        // Rick never capped: the cap is per-video/per-egress,
+        // and the winner is as often the DEFAULT client (whose
+        // capped list earned no retry at all) as a capping one.
+        // So a capped win now earns a retry with the OTHER
+        // clients, whichever client won - each attempt inside
+        // the remaining budget, unioned by format id (preferring
+        // the entry that knows its size, else the new client's),
+        // stopping as soon as the list tops out above 1080p. A
+        // video that genuinely tops out at 1080p pays the extra
+        // extractions and keeps its list; a failed retry keeps
+        // the capped shape, never an error. YouTube only: the
+        // rotation clients ARE YouTube player clients, and the
+        // cap is their phenomenon - a TikTok video topping at
+        // 1080p is genuine, and retrying it would burn three
+        // extra extractions on every capped non-YouTube video.
+        if (shape && shape.type === 'video' && raw && isYouTubeHost(url)) {
+          const topOf = (s) => (s.qualities || []).reduce((m, q) => Math.max(m, q.height || 0), 0);
+          let top = topOf(shape);
+          let mergedAny = false;
+          const mergeInto = (o2) => {
+            if (!o2 || !Array.isArray(o2.formats)) return;
+            const merged = new Map();
+            for (const f of (raw.formats || [])) if (f && f.format_id) merged.set(String(f.format_id), f);
+            for (const f of o2.formats) {
+              if (!f || !f.format_id) continue;
+              const id = String(f.format_id);
+              const cur = merged.get(id);
+              if (!cur) { merged.set(id, f); mergedAny = true; continue; }
+              const curSized = !!(cur.filesize || cur.filesize_approx);
+              const newSized = !!(f.filesize || f.filesize_approx);
+              if (newSized && !curSized) { merged.set(id, f); mergedAny = true; }
+              else if (newSized === curSized) merged.set(id, f);
+            }
+            raw.formats = [...merged.values()];
+          };
+          const extractWith = async (client, timeoutMs) => {
+            const extra = ['--dump-single-json', url];
+            if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
+            const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), timeoutMs || 90000);
+            return JSON.parse(stdout);
+          };
+          // The race already ran the default client plus every
+          // rotation client in parallel; the ones that lost were
+          // aborted mid-flight, so a capped win may simply mean
+          // the full list never got to finish. Retry the other
+          // clients one by one (default first - it is the client
+          // likeliest to serve the full list), each inside the
+          // remaining budget. A list with no qualities at all
+          // earns no retry: there is nothing to uncap.
+          if (top > 0 && top <= 1080) {
+            const others = [null, ...PLAYER_CLIENTS].filter((c) => c !== winnerClient);
+            for (const client of others) {
+              if (top > 1080) break;
+              const left = budget - (Date.now() - started);
+              if (left <= 5000) break;
+              try {
+                const o2 = await extractWith(client, Math.min(90000, left));
+                if (o2 && o2._type === 'playlist' && o2.entries) break;
+                mergeInto(o2);
+                top = topOf(this._videoShape(raw, url));
+              } catch (_) { /* keep the capped shape */ }
+            }
           }
+          if (mergedAny) return this._videoShape(raw, url);
         }
         return shape;
       };
@@ -1295,6 +1358,22 @@ class YtdlpService extends EventEmitter {
       }
     })();
     this._infoCache.set(key, { t: Date.now(), p });
+    // Round 23, N18: when the fetch resolves, mark the entry
+    // capped if the YouTube list tops out at 1080p - the cache
+    // read above then expires it after 120 s instead of 300 s.
+    // (The entry is stamped here, when the promise is stored,
+    // and the flag is added on resolution; the age still counts
+    // from the store time, so a slow fetch does not stretch it.)
+    p.then((shape) => {
+      const c = this._infoCache.get(key);
+      // YouTube only (see the N18 union retry above): the cap
+      // is a YouTube player-client phenomenon; other hosts'
+      // lists are stable and keep the 5-minute cache.
+      if (c && c.p === p && shape && shape.type === 'video' && isYouTubeHost(url)) {
+        const top = (shape.qualities || []).reduce((m, q) => Math.max(m, q.height || 0), 0);
+        if (top > 0 && top <= 1080) c.capped = true;
+      }
+    }).catch(() => {});
     // The finally chain rejects with the same reason as p -
     // swallow it here, or the rejection surfaces as an
     // unhandled one (the p.catch below handles the cache).
@@ -1465,9 +1544,29 @@ class YtdlpService extends EventEmitter {
     // tbr x duration guess, ~2x the file the download lands.
     // A sized format's size is exact, and it is also the format
     // the button downloads, so the label and the file agree.
+    //
+    // Round 23, N24: a format that declares a height but no
+    // codec at all (Pinterest's V_720P: width 1080, height 1920,
+    // vcodec/acodec both null) must not outrank the tallest
+    // REAL video track - the file it downloads probes at
+    // 720x1280, so the picker offered "1920p", the first
+    // download landed untagged at 1280p, and the re-add saw
+    // have=1280 != want=1920 and duplicated the file as
+    // [1920p]. When a codec-bearing track exists, a codec-less
+    // format's height is capped at the tallest such track
+    // (proven live on the VM: V_720P downloads as 720x1280,
+    // 4,147,791 B). When no codec-bearing track exists at all
+    // (Twitch clips declare height but no vcodec), the heights
+    // stand as-is - there is nothing real to cap against.
+    const maxCodecHeight = formats.reduce((m, f) => (
+      (f.vcodec && f.vcodec !== 'none' && f.height) ? Math.max(m, Number(f.height) || 0) : m
+    ), 0);
     const byHeight = {};
     for (const f of formats) {
-      const key = f.height || ('id:' + (f.format_id || ''));
+      const effH = (!f.vcodec && !f.acodec && maxCodecHeight > 0 && f.height)
+        ? Math.min(Number(f.height) || 0, maxCodecHeight) : (f.height || 0);
+      f._capH = effH;
+      const key = effH || ('id:' + (f.format_id || ''));
       const muxed = f.acodec && f.acodec !== 'none';
       const sized = (f.filesize || f.filesize_approx) ? 1e6 : 0;
       const score = (muxed ? 1e9 : 0) + sized + (f.tbr || f.fps || 0);
@@ -1478,14 +1577,16 @@ class YtdlpService extends EventEmitter {
       // Sort by the height the user sees (raw, else the guessed
       // height for a height-less format id) - sorting on the raw
       // value alone left Facebook's sd ahead of hd (both raw 0).
-      .sort((a, b) => ((b.height || guessedHeightFor(b.format_id) || 0) - (a.height || guessedHeightFor(a.format_id) || 0)));
+      // A codec-less format sorts on its capped height (see N24
+      // above), never on the height it merely declares.
+      .sort((a, b) => ((b._capH || guessedHeightFor(b.format_id) || 0) - (a._capH || guessedHeightFor(a.format_id) || 0)));
     const qualities = rows.slice(0, 8).map((f) => {
       // A size for every row: real filesize, yt-dlp's approximation,
       // or a bitrate x duration estimate shown with a '~' prefix.
       const sz = estimateFormatSize(f, o.duration);
       return {
         formatId: f.format_id,
-        height: f.height || guessedHeightFor(f.format_id) || 0,
+        height: f._capH || guessedHeightFor(f.format_id) || 0,
         fps: f.fps || 30,
         ext: f.video_ext || 'mp4',
         size: sz.size,
@@ -2693,6 +2794,10 @@ class YtdlpService extends EventEmitter {
         // Round 20, item 2: the skipped row shows the file that
         // is actually on disk, not the last progress estimate.
         const doneEv = { type: 'done', title: job.title, dir: path.dirname(existing), skipped: true, size: verdict.size || 0 };
+        // Round 23, N26: the file is verified complete on disk,
+        // so a stale .resume-bak from an earlier run of this
+        // (untagged, variant 0) job goes too.
+        this._clearResumeBackups(outDir, resumeVid(), 0);
         const stem = path.basename(existing).replace(/\.[^.]+$/, '');
         const srtMissing = subArgs.length > 0 && job.subLang
           && !fs.existsSync(path.join(path.dirname(existing), `${stem}.${job.subLang}.srt`));
@@ -2757,6 +2862,31 @@ class YtdlpService extends EventEmitter {
       // range-refusing server can never meet.
       if (sawResumeLost) restoreResumeSnapshot();
       await snapshotResumeState();
+      // Round 23, N17/N21: report the exact .part files this
+      // run resumes from (plus their .resume-bak siblings) so
+      // the renderer can keep them by path, not by video id -
+      // and, when a total is known, show the resumed bytes at
+      // once instead of "0% | / 1.29 GB" while extraction runs
+      // silently (the hunt watched 219 MB sit on disk behind a
+      // 0% row for 150 s). The total is the button-promised one
+      // (expectedTotal) or the size cap; without either, no
+      // initial event - an invented total would be worse than 0%.
+      try {
+        const resumeFiles = resumeStateFiles();
+        const resumeBaks = resumeFiles.map((f) => resumeBackupFor(f))
+          .filter((b) => { try { return fs.existsSync(b); } catch (_) { return false; } });
+        if (resumeFiles.length || resumeBaks.length) send({ type: 'parts', paths: [...resumeFiles, ...resumeBaks] });
+        if (resumeFiles.length) {
+          const resumedKb = resumeFiles.reduce((s, f) => {
+            try { return s + fs.statSync(f).size / 1024; } catch (_) { return s; }
+          }, 0);
+          const totalKb = (job.expectedTotal ? Number(job.expectedTotal) / 1024 : 0)
+            || (job.sizeCap ? Number(job.sizeCap) / 1024 : 0);
+          if (resumedKb > 0 && totalKb > resumedKb) {
+            send({ type: 'progress', pct: Math.min(99, (resumedKb / totalKb) * 100), downloaded: resumedKb, total: totalKb, speed: 0, eta: '' });
+          }
+        }
+      } catch (_) { /* best-effort: never block the spawn */ }
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFiles().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
@@ -2772,7 +2902,16 @@ class YtdlpService extends EventEmitter {
       // minutes after its single log line, so that phase gets a
       // 10-minute budget instead of 3).
       let lastProgress = Date.now();
-      let stallBudget = 180000;
+      // Round 23, N17: the budget was 180 s with a 30 s check
+      // interval - a dead direct route sat silent for 150 s on
+      // the hunt (the .part locked at 219,380,000 B in all 31
+      // samples) while the row still read 0%. A stuck download
+      // must now fail visibly after 90 s of no progress, checked
+      // every 15 s, so the queue's retry can take over instead
+      // of silence. The message is the one the queue treats as
+      // retryable (not a soft wall and not a hard failure), so
+      // the row is requeued with backoff rather than failed.
+      let stallBudget = 90000;
       const hangWatch = setInterval(() => {
         if (ctl.canceled) { clearInterval(hangWatch); return; }
         if (Date.now() - lastProgress > stallBudget) {
@@ -2798,9 +2937,9 @@ class YtdlpService extends EventEmitter {
           } else {
             child.kill('SIGTERM');
           }
-          send({ type: 'error', message: 'download stalled (no progress for 3 min) - tunnel reconnecting' });
+          send({ type: 'error', message: 'download stalled (no progress for 90 s) - tunnel reconnecting' });
         }
-      }, 30000);
+      }, 15000);
       child.once('exit', () => clearInterval(hangWatch));
 
       // Progress is aggregated across every file of the job (video, audio,
@@ -2837,6 +2976,12 @@ class YtdlpService extends EventEmitter {
       // and the audio part is the active one, the event carries
       // phase 'audio' so the row can say what it is doing.
       let joinPending = false;
+      // Round 23, N25: which part joined (its first total must
+      // exist before the re-anchor fires, or the ceiling anchors
+      // on a video-only total and the true muxed total overflows
+      // it), and whether the re-anchor has fired for this join.
+      let joinPartIdx = -1;
+      let joinAnchored = false;
       let progressSent = false;
       let pctPeakBeforeJoin = 0;
       let lastSentBucket = -1;
@@ -2922,6 +3067,23 @@ class YtdlpService extends EventEmitter {
         // the video-only scope never shows, so the audio phase
         // is ordinary progress instead of a pinned 99%.
         tot = Math.max(tot, expectedTotalKb);
+        // Round 23, N25: a part joined after progress was shown,
+        // and its first total is now in the aggregate - re-anchor
+        // the stabilizer's ceiling on the JOINED aggregate (1.25x
+        // it), once, before the stabilizer runs on this line.
+        // The old reset (first = 0, 2x) let the ceiling re-anchor
+        // at 2x the already-ballooned ~23 MiB and pin 498 showed
+        // a 45.7 MB denominator for a 23.7 MB file. The joining
+        // part must have a total first: anchoring on a video-only
+        // aggregate would cap the ceiling below the true muxed
+        // total. The rescale block below still consumes the join
+        // (joinPending) when the shown total has grown past it.
+        if (joinPending && !joinAnchored && joinPartIdx >= 0
+          && parts[joinPartIdx] && parts[joinPartIdx].totalKb > 0
+          && tot > lastSentTot * 1.05) {
+          if (typeof totalStabilizer.notePartJoined === 'function') totalStabilizer.notePartJoined(tot);
+          joinAnchored = true;
+        }
         // Round 16, item 3: the total on screen is the
         // stabilized one (see createTotalStabilizer), and pct
         // is computed from that same total.
@@ -2950,6 +3112,7 @@ class YtdlpService extends EventEmitter {
         let rescaled = false;
         if (joinPending && tot > lastSentTot * 1.05) {
           joinPending = false;
+          joinAnchored = false;
           if (honestPct < shownPct) {
             pctPeakBeforeJoin = shownPct;
             shownPct = Math.min(99, honestPct);
@@ -3039,14 +3202,20 @@ class YtdlpService extends EventEmitter {
             lastDest = dest[1].trim();
             partDests[curPart] = lastDest;
             // Round 21, N1 (b): a media part joining after the row
-            // already has numbers grows the scope - re-anchor the
-            // stabilizer's ceiling (see notePartJoined) and arm
-            // the honest rescale in pushProgress. A thumbnail
-            // sidecar is not media and never arms it; the first
-            // part never arms it either (nothing was shown yet).
+            // already has numbers grows the scope - arm the honest
+            // rescale in pushProgress. A thumbnail sidecar is not
+            // media and never arms it; the first part never arms
+            // it either (nothing was shown yet). Round 23, N25:
+            // the stabilizer re-anchor no longer fires here - it
+            // fires in pushProgress, once the joining part's first
+            // total exists, on the joined aggregate (see
+            // notePartJoined): re-anchoring here reset the
+            // ceiling to 2x the new scope's ballooned estimate
+            // and let pin 498 show a 45.7 MB denominator.
             if (progressSent && !isThumbDest(lastDest)) {
               joinPending = true;
-              if (typeof totalStabilizer.notePartJoined === 'function') totalStabilizer.notePartJoined();
+              joinPartIdx = curPart;
+              joinAnchored = false;
             }
             continue;
           }
@@ -3069,6 +3238,11 @@ class YtdlpService extends EventEmitter {
           const aria = this._parseAriaLine(line);
           if (aria) {
             const p = ensurePart();
+            // Round 23, N25: same sidecar guard as the native
+            // branch - a line whose total is under a tenth of
+            // the part's established total is not the part
+            // shrinking, so it must not rewrite finalKb/downKb.
+            if (p.totalKb > 0 && aria.totalKb > 0 && aria.totalKb < p.totalKb * 0.1) { lastProgress = Date.now(); continue; }
             if (aria.totalKb > p.totalKb) p.totalKb = aria.totalKb;
             // The latest total, not the max (v6.1.3): HLS/DASH totals
             // balloon mid-download, so the completion size check must
@@ -3101,6 +3275,21 @@ class YtdlpService extends EventEmitter {
             const units = { KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
             const p = ensurePart();
             const totalKb = (parseFloat(m[2]) || 0) * units[m[3]];
+            // Round 23, N25: the round-22 guard only covers
+            // lines before the FIRST Destination. A thumbnail
+            // progress line can also land while the current part
+            // is a media part (its Destination already arrived):
+            // it rewrote that part's finalKb/downKb with ~21 KB
+            // and the row froze at "99% | 21 KB / 21 KB" while
+            // the fragments kept growing on disk. Two guards:
+            // a line for a thumbnail part is sidecar activity,
+            // and a line whose total is under a tenth of the
+            // part's established total is a sidecar's activity,
+            // not the part shrinking 10x in one line. Either
+            // way the line is skipped (activity only: the
+            // watchdog still sees the run as alive).
+            if (isThumbDest(partDests[curPart])) { lastProgress = Date.now(); continue; }
+            if (p.totalKb > 0 && totalKb > 0 && totalKb < p.totalKb * 0.1) { lastProgress = Date.now(); continue; }
             if (totalKb > p.totalKb) p.totalKb = totalKb;
             p.finalKb = totalKb; // latest estimate (see the aria branch)
             // Downloaded from the LATEST total, not the max (round 8,
@@ -3156,6 +3345,16 @@ class YtdlpService extends EventEmitter {
 
       child.on('close', async (code) => {
         this._jobs.delete(id);
+        // Round 23, N21: the run's .part files may have been
+        // created after the spawn (or restored after a cancel) -
+        // report the current set so retention keeps exactly
+        // these paths, not the whole video id. Best-effort.
+        try {
+          const curParts = resumeStateFiles();
+          const curBaks = curParts.map((f) => resumeBackupFor(f))
+            .filter((b) => { try { return fs.existsSync(b); } catch (_) { return false; } });
+          if (curParts.length || curBaks.length) send({ type: 'parts', paths: [...curParts, ...curBaks] });
+        } catch (_) { /* best-effort */ }
         if (ctl.canceled) {
           settled = true;
           // Round 22, N8: a cancelled run that wiped the .part
@@ -3186,6 +3385,10 @@ class YtdlpService extends EventEmitter {
             if (!rec || !rec.ok) return false;
             this._ctls.delete(id);
             clearResumeSnapshot();
+            // Round 23, N26: the recovered file is complete -
+            // this job's .resume-bak files on disk go too (the
+            // in-memory snapshot above only covers this run).
+            this._clearResumeBackups(outDir, resumeVid(), qualityVariant);
             send({ type: 'log', message: `recovered the complete file from ${rec.fragments} HLS fragments (${rec.duration}s, ${rec.size} bytes)` });
             send({ type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: false, size: rec.size || 0 });
             return true;
@@ -3431,6 +3634,23 @@ class YtdlpService extends EventEmitter {
           }
         }
         const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: skippedRun, size: doneSize };
+        // Round 23, N11: the variant tag lives on the .part but
+        // the merge/finalise drops it (BBB 2160p landed as an
+        // untagged 1.40 GB file) - apply it to the landed file
+        // now, before the done event. Never on a skip (a run
+        // that moved 0 bytes must leave the disk as it found it)
+        // and never on an HLS-recovered file (the recovery
+        // output already carries the template tag).
+        if (!skippedRun && !recoveredSize && verdict.file) {
+          const tagged = this._applyVariantTag(verdict.file, qualityVariant);
+          if (tagged && tagged !== verdict.file) doneEv.dir = path.dirname(tagged);
+        }
+        // Round 23, N26: delete this job's .resume-bak files on
+        // disk too - clearResumeSnapshot only knows the ones
+        // this process snapshotted, and a relaunch's run never
+        // learns of the old ones (984,847,756 B survived Mario
+        // 720p's completion).
+        this._clearResumeBackups(outDir, resumeVid(), qualityVariant);
         // Round 22, N8: the job landed - its resume snapshots are
         // stale, delete them instead of leaving orphaned copies.
         clearResumeSnapshot();
@@ -4083,6 +4303,74 @@ class YtdlpService extends EventEmitter {
       } catch (_) { /* unreadable folder - the probe above already spoke */ }
     }
     return { ok: true, file, size };
+  }
+
+  // Round 23, N11: the variant tag lives on the .part file but
+  // the merge/finalise drops it - BBB 2160p completed as an
+  // untagged 1,500,118,345 B file. Apply the tag to the landed
+  // file (same directory, rename; copy+delete fallback when a
+  // rename cannot cross the boundary). Never overwrites: when
+  // the tagged target already exists the file is left alone.
+  // Returns the final path (renamed or original).
+  _applyVariantTag(file, qualityVariant) {
+    const v = Number(qualityVariant) || 0;
+    if (v <= 0 || !file) return file;
+    const tag = ` [${v}p]`;
+    const dir = path.dirname(file);
+    const ext = path.extname(file);
+    const stem = path.basename(file, ext);
+    if (stem.includes(tag)) return file;
+    const target = path.join(dir, `${stem}${tag}${ext}`);
+    try {
+      if (fs.existsSync(target)) return file;
+      fs.renameSync(file, target);
+      return target;
+    } catch (_) {
+      try {
+        if (fs.existsSync(target)) return file;
+        fs.copyFileSync(file, target);
+        fs.rmSync(file, { force: true });
+        return target;
+      } catch (_) { return file; }
+    }
+  }
+
+  // Round 23, N26: delete this job's .resume-bak files after a
+  // verified success. clearResumeSnapshot() only knows the
+  // backups this process snapshotted; after a relaunch a new
+  // run never learns of the old .resume-bak file, and the hunt
+  // watched 984,847,756 B survive Mario 720p's completion.
+  // Only the backups matching this job's variant go (a tagged
+  // one for variant > 0, an untagged one for variant 0), so a
+  // concurrent different-quality row's snapshot is preserved.
+  // Callers run this on success paths only - after the final
+  // file is verified complete. Returns how many were removed.
+  _clearResumeBackups(outDir, vid, qualityVariant) {
+    if (!outDir || !vid) return 0;
+    const needle = `[${vid}]`;
+    const v = Number(qualityVariant) || 0;
+    const tag = v > 0 ? `[${v}p]` : '';
+    let removed = 0;
+    let entries = [];
+    try { entries = fs.readdirSync(outDir, { withFileTypes: true }); } catch (_) { return 0; }
+    for (const e of entries) {
+      if (!e.isDirectory() || !e.name.includes(needle)) continue;
+      const dir = path.join(outDir, e.name);
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch (_) { continue; }
+      for (const name of names) {
+        if (!/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+        // The folder already matched the video id, but the file
+        // inside it must too - a folder holds other videos'
+        // files as well (a [720p] backup of another video in
+        // this video's folder is not this job's snapshot).
+        if (!name.includes(needle)) continue;
+        const hasTag = tag ? name.includes(tag) : !/\[\d+p\]/.test(name);
+        if (!hasTag) continue;
+        try { fs.rmSync(path.join(dir, name), { force: true }); removed += 1; } catch (_) { /* ignore */ }
+      }
+    }
+    return removed;
   }
 
   /**

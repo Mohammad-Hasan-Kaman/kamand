@@ -343,12 +343,28 @@ function videoIdsFromUrl(url) {
  * return the orphaned .part files: [{ path, name, size }].
  * Main-process only - the renderer never calls it (it has no
  * fs); the lazy require keeps the plain-script load intact.
+ * Round 23, N21: retention is by the resumable row's EXACT
+ * .part path now, not by video id - keepPaths is a Set (or
+ * array) of absolute paths the engine reported for live rows.
+ * A file whose absolute path is in keepPaths is kept even when
+ * its video id is not in keepIds (two rows of one video: one
+ * cancelled row's .part is an orphan while the other row's is
+ * kept). keepIds stays as the fallback for legacy rows that
+ * never reported paths - keeping too much rather than deleting
+ * a live resume state. The caller must not put a video id in
+ * keepIds when a row of that video reported paths: the id would
+ * keep every .part of the video, including the orphan the paths
+ * were meant to expose (the renderer builds keepIds only from
+ * rows without paths).
  */
-function findOrphanParts(dir, keepIds) {
+function findOrphanParts(dir, keepIds, keepPaths) {
   if (typeof require === 'undefined') return [];
   const fs = require('fs');
   const path = require('path');
   const keep = keepIds instanceof Set ? keepIds : new Set(keepIds || []);
+  const keepP = keepPaths instanceof Set ? keepPaths : new Set(keepPaths || []);
+  const norm = (p) => String(p || '').replace(/\\/g, '/');
+  const keepNorm = new Set([...keepP].map(norm));
   const out = [];
   const walk = (d, depth) => {
     let entries = [];
@@ -357,6 +373,7 @@ function findOrphanParts(dir, keepIds) {
       if (out.length >= 5000) return;
       const full = path.join(d, e.name);
       if (e.isDirectory()) { if (depth < 3) walk(full, depth + 1); continue; }
+      if (keepNorm.has(norm(full))) continue;
       if (!isOrphanPart(e.name, keep)) continue;
       try {
         const st = fs.statSync(full);
@@ -372,12 +389,14 @@ function findOrphanParts(dir, keepIds) {
  * Delete the orphaned .part files under dir. Only ever deletes
  * inside dir (the caller passes the downloads root) and only
  * files findOrphanParts named - never a complete file, never a
- * .part a resumable row owns. Returns { deleted, bytes }.
+ * .part a resumable row owns. keepPaths (round 23, N21) keeps
+ * the exact .part paths of resumable rows. Returns
+ * { deleted, bytes }.
  */
-function deleteOrphanParts(dir, keepIds) {
+function deleteOrphanParts(dir, keepIds, keepPaths) {
   if (typeof require === 'undefined') return { deleted: [], bytes: 0 };
   const fs = require('fs');
-  const found = findOrphanParts(dir, keepIds);
+  const found = findOrphanParts(dir, keepIds, keepPaths);
   const deleted = [];
   let bytes = 0;
   for (const f of found) {
@@ -386,6 +405,93 @@ function deleteOrphanParts(dir, keepIds) {
   return { deleted, bytes };
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts };
+/**
+ * Round 23, N7: plan a consolidation of split download
+ * folders - one video's files spread over several folders
+ * (the same title downloaded at different times landed in
+ * "[title] (4K Rem..." vs "[title] [vid]" vs a plain folder).
+ * Pure planner (no disk writes): given a listing of
+ * { dir, name, size } files under the downloads root, group
+ * by video id (the bracketed [id] in the file name), pick the
+ * canonical folder per id (the one holding the most of that
+ * id's files, ties broken alphabetically), and plan moves for
+ * files in non-canonical folders whose name is free in the
+ * canonical one. A file whose name already exists in the
+ * canonical folder is NOT moved: same size means a duplicate
+ * the user must decide about (deleting it is out of scope),
+ * different size means a conflict. Returns
+ * { moves: [{ from, to, name, size }], duplicates: [...],
+ * conflicts: [...], groups: n }. A move never deletes a user
+ * file - it is a rename inside the downloads tree, and only
+ * for names free at the destination.
+ */
+function planFolderConsolidation(files) {
+  const byId = new Map();
+  for (const f of (files || [])) {
+    const ids = partBracketIds(f.name || '').filter((t) => !/^\d+p$/i.test(t));
+    if (!ids.length) continue;
+    const id = ids[0];
+    if (!byId.has(id)) byId.set(id, []);
+    byId.get(id).push(f);
+  }
+  const moves = [];
+  const duplicates = [];
+  const conflicts = [];
+  let groups = 0;
+  for (const [id, list] of byId) {
+    const folders = [...new Set(list.map((f) => f.dir))];
+    if (folders.length < 2) continue;
+    groups += 1;
+    const counts = new Map();
+    for (const f of list) counts.set(f.dir, (counts.get(f.dir) || 0) + 1);
+    const canonical = [...counts.entries()]
+      .sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))[0][0];
+    const canonicalNames = new Map();
+    for (const f of list) if (f.dir === canonical) canonicalNames.set(f.name, f.size);
+    for (const f of list) {
+      if (f.dir === canonical) continue;
+      if (!canonicalNames.has(f.name)) {
+        moves.push({ from: f.path, to: `${canonical}/${f.name}`, name: f.name, size: f.size || 0 });
+      } else if (canonicalNames.get(f.name) === f.size) {
+        duplicates.push({ path: f.path, name: f.name, size: f.size || 0, canonical: `${canonical}/${f.name}` });
+      } else {
+        conflicts.push({ path: f.path, name: f.name, size: f.size || 0, canonical: `${canonical}/${f.name}`, canonicalSize: canonicalNames.get(f.name) });
+      }
+    }
+  }
+  return { moves, duplicates, conflicts, groups };
+}
+
+/**
+ * Round 23, N7: perform a planned consolidation (see
+ * planFolderConsolidation). Only renames files the plan named
+ * as moves, only inside the downloads root, and only when the
+ * destination name is still free at move time (a race that
+ * landed a file there skips the move instead of overwriting).
+ * Returns { moved, skipped, bytes }.
+ */
+function consolidateFolders(dir, plan) {
+  if (typeof require === 'undefined') return { moved: [], skipped: [], bytes: 0 };
+  const fs = require('fs');
+  const path = require('path');
+  const root = path.resolve(String(dir || ''));
+  const moved = [];
+  const skipped = [];
+  let bytes = 0;
+  for (const m of ((plan && plan.moves) || [])) {
+    const from = path.resolve(String(m.from || ''));
+    const to = path.resolve(String(m.to || ''));
+    if (!from.startsWith(root + path.sep) || !to.startsWith(root + path.sep)) { skipped.push(m); continue; }
+    try {
+      if (!fs.existsSync(from) || fs.existsSync(to)) { skipped.push(m); continue; }
+      fs.renameSync(from, to);
+      moved.push(m);
+      bytes += Number(m.size) || 0;
+    } catch (_) { skipped.push(m); }
+  }
+  return { moved, skipped, bytes };
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

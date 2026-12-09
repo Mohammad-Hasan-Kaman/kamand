@@ -4,6 +4,88 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.23] - 2026-12-09
+
+Round 23: the ten items from the round-23 hunt (e14) on the 6.1.22
+install, fixed in the VM tree. Nothing is published or released; the
+public flip still needs the user's fresh explicit order.
+
+### Fixed
+
+- N17: a download stuck on a dead direct route no longer sits silent
+  for 150 s - the stall watchdog now fails it visibly after 90 s of
+  no progress (checked every 15 s) and the queue retries it with
+  backoff. A route change back to the tunnel no longer fails the row
+  ("alternative route not ready yet"): the download spawn waits up
+  to 30 s for an in-flight tunnel bring-up, and a spawn that still
+  meets a not-ready tunnel re-queues instead of failing. A resumed
+  run also shows its resumed bytes at once (e.g. "16% | 219 MB /
+  1.29 GB") instead of 0% while extraction runs silently.
+- N18: the 1080p cap is no longer a race the user loses. A capped
+  win now earns a retry with the OTHER player clients, whichever
+  client won (round 22 only retried tv/ios wins - the default
+  client's capped list earned no retry at all), unioned by format
+  id and stopping as soon as the list tops out above 1080p. A
+  capped YouTube result is also cached for 120 s instead of
+  300 s, so a later fetch re-extracts instead of serving the stale
+  cap. A video that genuinely tops out at 1080p pays the extra
+  extractions and keeps its list.
+- N11: the variant tag is applied to the landed file at finalise,
+  so a completed 2160p download no longer lands as an untagged
+  file. The rename never overwrites an existing tagged file, and
+  skip runs leave the disk untouched.
+- N7: the Library gains a "Merge folders" button that plans (and,
+  after a confirm, performs) a consolidation of one video's files
+  spread over several folders. Only moves whose name is free at
+  the destination are performed; same-name duplicates and size
+  conflicts are listed and never moved or deleted - for the hunt's
+  exact shapes (byte-identical files in three folders) the plan
+  honestly reports 0 moves and the duplicates, because merging
+  them would mean deleting user files.
+- N21: cleanup retention is by the resumable row's exact .part
+  path now, not by video id - a cancelled Rick row no longer
+  locks both Rick .part files, and a "done" row locks nothing.
+  Rows that never reported paths fall back to their video ids.
+- N22: re-adding the same quality when a row exists no longer
+  creates a second row - a cancelled/failed row resumes, a
+  finished row answers "already in queue". (Trade-off: a finished
+  file whose disk copy was deleted can only be re-downloaded
+  after deleting its row first.)
+- N24: a codec-less format that declares a height it never
+  delivers (Pinterest's V_720P: declared 1920, downloads as
+  720x1280) no longer offers a phantom "1920p" quality - its
+  height is capped at the tallest codec-bearing track, so the
+  re-add skips instead of duplicating a [1920p] pair. The
+  Pinterest selected-download path is covered by the N22
+  duplicate check too.
+- N25: a thumbnail progress line can no longer rewrite a media
+  part's totals (the "99% | 21 KB / 21 KB" freeze), and a part
+  joining late re-anchors the total ceiling on the joined
+  aggregate (1.25x) instead of resetting it to 2x the already
+  ballooned estimate (the 45.7 MB denominator for a 23.7 MB
+  file).
+- N26: .resume-bak files are deleted on verified success,
+  including ones left by a run before a relaunch (984,847,756 B
+  survived Mario 720p's completion). Only the backups matching
+  the job's variant go, so a concurrent different-quality row's
+  snapshot is preserved.
+- N27: a fetch for a URL that is already fetching no longer
+  starts a second 60 s budget (the hunt's Rick-on-direct fetch
+  took 120,324 ms: two sequential budgets). A fetch that times
+  out on the direct route now names the route and the fix
+  (switch to the tunnel) instead of the bare timeout text. What
+  is environment and what is code: the PC's direct route to
+  YouTube is dead at the egress (the VM reaches YouTube direct
+  in ~1 s; the same fetch on the tunnel returns in ~10 s), not
+  a fetch-path code bug - one fetch is bounded at 60 s by code,
+  and in auto mode the app already tries the tunnel first.
+
+### Not fixed (recorded, not attempted)
+
+- N23: refuted by the hunt itself - no hang; the 336/304 s
+  numbers were measurement artefacts (pin 498 arrived in 6.1 s).
+- N3: passed for a fresh pair - one history entry. Nothing to fix.
+
 ## [6.1.22] - 2026-12-09
 
 Round 22: the eight items from the round-21 phase-3 human test on

@@ -110,6 +110,9 @@ test('r17 item 4: the IPC strip runs before the timeout mapping', () => {
   // The detail page still treats a timeout as terminal: no
   // playlist probe runs after it, and the kept error is shown
   // through friendlyError instead of the bare line.
-  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
+  // Round 23, N27: the kept error now goes through timeoutText,
+  // which falls back to friendlyError for every error except a
+  // direct-route timeout (there it names the route and the fix).
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? timeoutText(lastInfoErr) : T.fetchFailed;'),
     'an empty result after a timeout shows the kept error through friendlyError');
 });

@@ -48,7 +48,10 @@ const TIKTOK = 'https://www.tiktok.com/@someone/video/1234567890123456789';
 const TIKTOK_403 = 'ERROR: [TikTok] 1234567890123456789: HTTP Error 403: Forbidden';
 
 test('r16 item 1a: an empty info result shows the kept error, not the bare fetch-failed', () => {
-  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
+  // Round 23, N27: the kept error now goes through timeoutText,
+  // which falls back to friendlyError for every error except a
+  // direct-route timeout (there it names the route and the fix).
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? timeoutText(lastInfoErr) : T.fetchFailed;'),
     'the empty-info branch shows the kept info error through friendlyError');
   assert.ok(!app.includes("? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;"),
     'no regex-gated branch leaves other errors on the bare line');

@@ -36,8 +36,14 @@ contextBridge.exposeInMainWorld('kaman', {
   versions: () => ipcRenderer.invoke('app:versions'),
   libraryList: () => ipcRenderer.invoke('library:list'),
   libraryDelete: (p) => ipcRenderer.invoke('library:delete', p),
-  libraryScanParts: (keepIds) => ipcRenderer.invoke('library:scanParts', keepIds),
-  libraryCleanParts: (keepIds) => ipcRenderer.invoke('library:cleanParts', keepIds),
+  libraryScanParts: (keep) => ipcRenderer.invoke('library:scanParts', keep),
+  libraryCleanParts: (keep) => ipcRenderer.invoke('library:cleanParts', keep),
+  // Round 23, N7: plan / perform a consolidation of split
+  // download folders. The scan/clean pass-throughs above take
+  // either the legacy keepIds array or { keepIds, keepPaths }
+  // (round 23, N21) - the argument is forwarded unchanged.
+  libraryPlanConsolidation: (listing) => ipcRenderer.invoke('library:planConsolidation', listing),
+  libraryConsolidateFolders: (plan) => ipcRenderer.invoke('library:consolidateFolders', plan),
   showInFolder: (p) => ipcRenderer.invoke('shell:show', p),
   thumbInDir: (dir) => ipcRenderer.invoke('paths:thumbInDir', dir),
   // Instagram in-app login (v4.2): the main process owns the login

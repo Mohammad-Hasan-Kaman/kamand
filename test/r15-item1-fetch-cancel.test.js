@@ -150,7 +150,10 @@ test('r15 item 1: a cancelled probe is terminal and maps to the cancelled text',
   // friendlyError for every error, and friendlyError maps the
   // cancel to the cancelled text, so a cancelled fetch still
   // reads cancelled, never fetch-failed.
-  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? friendlyError(lastInfoErr.message, url) : T.fetchFailed;'),
+  // Round 23, N27: the kept error now goes through timeoutText,
+  // which falls back to friendlyError for every error except a
+  // direct-route timeout (there it names the route and the fix).
+  assert.ok(app.includes('status.textContent = lastInfoErr\n        ? timeoutText(lastInfoErr) : T.fetchFailed;'),
     'an empty result after a cancel shows the cancelled text, not fetch-failed');
 });
 
