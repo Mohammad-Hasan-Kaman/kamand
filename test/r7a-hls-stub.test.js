@@ -47,7 +47,12 @@ test('verifyYtOutput: leftover HLS fragments fail verification even with no know
     await run(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=128x128:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', dest]);
     // A leftover fragment part next to the landed file: the merge
     // did not consume the stream, so the stub must not verify.
-    fs.writeFileSync(path.join(dir, 'video.fV-1025.mp4.part-Frag2.part'), Buffer.alloc(1024));
+    // Round 25, P1: the fragment only condemns the file when it
+    // outweighs it (a stub beside the full stream's fragments) -
+    // a small stale leftover beside a complete file verifies - so
+    // the leftover here is twice the landed file, the stub shape.
+    const landedSize = fs.statSync(dest).size;
+    fs.writeFileSync(path.join(dir, 'video.fV-1025.mp4.part-Frag2.part'), Buffer.alloc(landedSize * 2));
     const bad = await svc._verifyYtOutput({
       job: { kind: 'video', duration: 0 }, outDir: dir, lastDest: dest,
       mergedPath: '', alreadyPath: '', sawAlready: false, parts: [], partDests: [],

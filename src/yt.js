@@ -4810,17 +4810,29 @@ class YtdlpService extends EventEmitter {
         }
       }
     }
-    // Leftover HLS fragments (v6.1.7, round 7): a clean merge
-    // deletes its fragment parts, so .part-FragN.part files next
-    // to the landed file mean the stream was not consumed whole -
-    // the ffmpeg-HLS retry stalls after ~2 s on a slow proxy and
-    // exits clean, and a job with no known duration would otherwise
-    // accept that stub as complete. Fail so the fragment recovery
-    // below gets its turn; a failed recovery still errors honestly.
+    // Leftover HLS fragments (v6.1.7, round 7; narrowed round 25,
+    // P1): a clean merge deletes its fragment parts, so leftovers
+    // CAN mean the stream was not consumed whole - the ffmpeg-HLS
+    // retry stalls after ~2 s on a slow proxy and exits clean, and
+    // a job with no known duration would otherwise accept that
+    // stub as complete. But the native attempt's fragments also
+    // survive: the ffmpeg retry rewrites the whole stream and
+    // never touches them, so the old blanket check condemned
+    // complete files for dead fragments. Fragments condemn the
+    // file only when they hold materially more bytes than it does,
+    // i.e. content it lacks: a complete re-download duplicates the
+    // fragments' bytes (pin 498: ratio 1.05), a 2 s stub is
+    // outweighed several-fold; 1.5x leaves room for container
+    // overhead on both sides.
     if ((job.kind === 'video' || job.kind === 'audio') && file) {
       try {
-        const siblings = fs.readdirSync(path.dirname(file));
-        if (siblings.some((n) => /\.part-Frag\d+\.part$/i.test(n))) {
+        const dir = path.dirname(file);
+        let fragBytes = 0;
+        for (const n of fs.readdirSync(dir)) {
+          if (!/\.part-Frag\d+\.part$/i.test(n)) continue;
+          try { fragBytes += fs.statSync(path.join(dir, n)).size; } catch (_) { /* ignore */ }
+        }
+        if (fragBytes > size * 1.5) {
           return failIncomplete('incomplete download: HLS fragments remain unmerged');
         }
       } catch (_) { /* unreadable folder - the probe above already spoke */ }
