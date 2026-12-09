@@ -49,22 +49,20 @@ test('r18 item 5: the note renders under the quality list only when the top heig
     'a 1080p-or-better video gets no note - there is nothing missing to explain');
 });
 
-test('r18 item 5: a slow fetch shows it is still loading, with a ticking clock before the cancel button (r23-ui-timer)', () => {
-  // Round 23-ui-timer, CORRECTED order (owner, 2026-12-09 ~07:12):
-  // the clock STAYS - the first 07:11 order to remove it was
-  // superseded within a minute. Only its place changed: the
-  // round-19 status-line ticker (time after the cancel button)
-  // is gone, and the clock lives in the cancel row's
-  // #detail-elapsed span, in the DOM before the cancel button.
-  assert.ok(html.includes('id="detail-elapsed"'),
-    'the detail page carries the elapsed element');
-  const row = html.slice(html.indexOf('id="detail-cancel-row"'));
-  assert.ok(row.indexOf('id="detail-elapsed"') < row.indexOf('id="detail-cancel"'),
-    'the timer element comes before the cancel button in the DOM');
+test('r18 item 5: a slow fetch shows it is still loading, with a ticking clock in the status line (r25)', () => {
+  // Round 25 (owner order 2026-12-09 ~16:02, supersedes the
+  // round-23 placement): the clock STAYS, ticking inside the
+  // status line itself ("در حال بررسی اطلاعات · 0:00").
+  // The separate #detail-elapsed span is gone - it sat beside
+  // the cancel button, on a different line from the status text.
+  assert.ok(!html.includes('id="detail-elapsed"'),
+    'no separate elapsed element exists in the markup any more');
+  assert.ok(!app.includes("qs('#detail-elapsed')"),
+    'no code reads a separate elapsed element any more');
   assert.ok(app.includes('setFetchRunningUi(true);'),
     'the fetch shows the running UI before the info call');
   assert.ok(app.includes("fetchTicker = setInterval(paint, 500);"),
     'the elapsed clock ticks every half second while the fetch runs');
-  assert.ok(app.includes("el.textContent = scanElapsedText(Date.now() - startedAt);"),
-    'the clock counts up from the fetch start');
+  assert.ok(app.includes("status.textContent = `${T.fetchingInfo} \u00b7 ${scanElapsedText(Date.now() - startedAt)}`;"),
+    'the clock counts up from the fetch start, inside the status line element');
 });
