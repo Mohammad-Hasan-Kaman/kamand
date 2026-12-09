@@ -3378,7 +3378,14 @@ let detailFrom = 'home';
  * the timer lives only in the cancel row's #detail-elapsed span,
  * in the DOM BEFORE the cancel button, ticking mm:ss as before.
  * The status line stays on the static "در حال بررسی اطلاعات"
- * text. */
+ * text. Round 25 (owner order 2026-12-09 ~16:02, supersedes the
+ * round-23 placement): the separate #detail-elapsed span is GONE
+ * - the screenshot showed it beside the cancel button, on a
+ * different line from the status text, which the owner called
+ * ugly. The counter now ticks INSIDE the status line itself, in
+ * the same element: "در حال بررسی اطلاعات · 0:00", one line,
+ * counting up there. Nothing sits beside or behind the cancel
+ * button any more. */
 let fetchSeq = 0;
 // Round 23, N27: the URL a fetch is currently running for, so a
 // second startFetch for the same URL does not burn a second 60 s
@@ -3393,8 +3400,8 @@ function setFetchRunningUi(on) {
   if (on) {
     const startedAt = Date.now();
     const paint = () => {
-      const el = qs('#detail-elapsed');
-      if (el) el.textContent = scanElapsedText(Date.now() - startedAt);
+      const status = qs('#detail-status');
+      if (status) status.textContent = `${T.fetchingInfo} · ${scanElapsedText(Date.now() - startedAt)}`;
     };
     paint();
     fetchTicker = setInterval(paint, 500);
@@ -3440,15 +3447,14 @@ async function startFetch(raw, dest, from) {
   status.hidden = false; status.className = 'status-line'; status.textContent = T.fetchingInfo;
   skeletonPreview(mount);
   setFetchRunningUi(true);
-  // Round 23-ui-timer (owner correction 2026-12-09 ~07:12):
-  // the timer STAYS, only its place changes. The round-19
-  // status-line ticker is removed - it appended the elapsed
-  // time to the status text, i.e. after/below the cancel
-  // button ("پشت دکمه لغو"). The timer now lives only in the
-  // cancel row's #detail-elapsed span (see setFetchRunningUi),
-  // in the DOM before the cancel button, and the status line
-  // stays on the static fetchingInfo text ("در حال بررسی
-  // اطلاعات") until the fetch ends.
+  // Round 25 (owner order 2026-12-09 ~16:02, supersedes the
+  // round-23 placement): the timer STAYS, and it ticks inside
+  // the status line itself - the same element shows
+  // "در حال بررسی اطلاعات · 0:00" (see
+  // setFetchRunningUi). The separate #detail-elapsed span is
+  // gone: it sat beside the cancel button, on a different line
+  // from the status text. Other states (cancelled, failed)
+  // paint the plain status text with no timer.
   // Round 23, N27: the route this fetch runs on, for the timeout
   // text below. Declared here (not inside the try) so the catch
   // can use it too.
@@ -4037,8 +4043,6 @@ qs('#detail-cancel').addEventListener('click', () => {
   const status = qs('#detail-status');
   status.hidden = false; status.className = 'status-line';
   status.textContent = T.fetchCancelled || '';
-  const elapsed = qs('#detail-elapsed');
-  if (elapsed) elapsed.textContent = '';
   K.infoCancel().catch(() => { /* nothing to cancel */ });
 });
 qs('#search-btn').addEventListener('click', runSearch);

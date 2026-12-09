@@ -12,6 +12,13 @@
 // BEFORE the cancel button, ticking mm:ss as before, and the
 // status line stays on the static fetchingInfo text
 // ("در حال بررسی اطلاعات"). This file asserts that layout.
+// Round 25 (owner order 2026-12-09 ~16:02, supersedes the
+// round-23 placement): the #detail-elapsed span is GONE - the
+// screenshot showed it beside the cancel button, on a different
+// line from the status text. The counter now ticks INSIDE the
+// status line itself, in the same element: "در حال بررسی اطلاعات
+// · 0:00", one line. Nothing sits beside or behind the cancel
+// button any more.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,19 +31,18 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g,
 const appSrc = read('renderer/app.js');
 const html = read('renderer/index.html');
 
-test('r19 item 4 (r23-ui-timer corrected): the fetch timer still ticks, in the cancel row before the button', () => {
+test('r19 item 4 (r25 status-line): the fetch timer still ticks, inside the status line itself', () => {
   assert.ok(appSrc.includes('fetchTicker = setInterval(paint, 500);'),
-    'the cancel-row clock still ticks every half second while the fetch runs');
-  assert.ok(appSrc.includes("el.textContent = scanElapsedText(Date.now() - startedAt);"),
-    'the clock counts up from the fetch start in mm:ss');
-  assert.ok(html.includes('id="detail-elapsed"'),
-    'the detail page still carries the elapsed element');
-  const row = html.slice(html.indexOf('id="detail-cancel-row"'));
-  assert.ok(row.indexOf('id="detail-elapsed"') < row.indexOf('id="detail-cancel"'),
-    'the timer element comes before the cancel button in the DOM');
+    'the fetch clock still ticks every half second while the fetch runs');
+  assert.ok(appSrc.includes("status.textContent = `${T.fetchingInfo} · ${scanElapsedText(Date.now() - startedAt)}`;"),
+    'the clock counts up from the fetch start in mm:ss, inside the status line element');
+  assert.ok(!html.includes('id="detail-elapsed"'),
+    'no separate elapsed element exists in the markup any more');
+  assert.ok(!appSrc.includes("qs('#detail-elapsed')"),
+    'no code reads a separate elapsed element any more');
 });
 
-test('r19 item 4 (r23-ui-timer corrected): no timer text is appended after the cancel button', () => {
+test('r19 item 4 (r25 status-line): no timer text is appended after the cancel button', () => {
   assert.ok(!appSrc.includes('const fetchTick = setInterval(() => {'),
     'the round-19 status-line ticker is gone');
   assert.ok(!appSrc.includes('clearInterval(fetchTick);'),
@@ -44,12 +50,12 @@ test('r19 item 4 (r23-ui-timer corrected): no timer text is appended after the c
   assert.ok(!appSrc.includes('status.textContent = `${T.fetchingInfo} ${scanElapsedText(Date.now() - fetchT0)}`'),
     'no elapsed time is appended to the status line');
   assert.ok(appSrc.includes('status.textContent = T.fetchingInfo;'),
-    'the in-flight status line is the static fetchingInfo text only');
+    'the in-flight status line starts from the static fetchingInfo text before the ticker paints');
   const afterCancel = html.slice(html.indexOf('id="detail-cancel"'));
   assert.ok(!afterCancel.includes('elapsed'),
     'no elapsed element exists after the cancel button in the markup');
 });
 
-test('r19 item 4 (r23-ui-timer corrected): the fetch bar text is exactly "در حال بررسی اطلاعات"', () => {
+test('r19 item 4 (r25 status-line): the fetch bar text is exactly "در حال بررسی اطلاعات"', () => {
   assert.equal(i18n.getI18n('fa').fetchingInfo, 'در حال بررسی اطلاعات');
 });
