@@ -532,11 +532,26 @@ function hasLoginLink(html, pageUrl) {
  * failure. The bot wall is NOT one: "Sign in to confirm you're
  * not a bot" is a challenge, not an account the user can sign
  * into, so it never earns the login button.
+ *
+ * Round 25, item R25-1: Reddit also walls an anonymous fetch
+ * with a bare HTTP 403 ("HTTP Error 403: Blocked") - no login
+ * words in it, so it matched nothing above and the login offer
+ * never appeared. A 403 on a Reddit page counts too: the in-app
+ * login is the way in. The URL (second arg) is the gate, so
+ * another host's 403 stays a plain failure; the message's own
+ * "[Reddit]" tag covers callers that pass no URL (a passed
+ * non-Reddit URL wins over the tag). The bot-wall guard above
+ * still wins first.
  */
-function isLoginRequiredError(raw) {
+function isLoginRequiredError(raw, url) {
   const m = String(raw || '');
   if (/Sign in to confirm|not a bot/i.test(m)) return false;
-  return /only works when logged-in|account authentication is required|login required|sign in|cookies/i.test(m);
+  if (/only works when logged-in|account authentication is required|login required|sign in|cookies/i.test(m)) return true;
+  if (/HTTP Error 403\b|HTTP 403\b/i.test(m)
+    && (/reddit\.com|redd\.it/i.test(String(url || ''))
+      // No URL passed: the message's own "[Reddit]" tag gates.
+      || (!url && /\[Reddit\]|reddit\.com|redd\.it/i.test(m)))) return true;
+  return false;
 }
 
 /**

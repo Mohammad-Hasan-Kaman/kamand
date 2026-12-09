@@ -77,3 +77,47 @@ test('packaging: the window/splash icon lives inside the shipped file set', () =
     'harvest bookkeeping must not ship');
   assert.equal(pkg.scripts.predist, 'node scripts/check-vendor.js');
 });
+test('packaging: license and notice files ship inside the packaged app', () => {
+  // MAJOR-2 (round 25): AGPL/GPL binaries ship in the installer, so the
+  // license files must ship too - they used to live in the repo only.
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  for (const f of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    assert.ok(pkg.build.files.includes(f), `${f} missing from build.files`);
+    assert.ok(fs.existsSync(path.join(ROOT, f)), `${f} missing from repo`);
+  }
+});
+
+test('packaging: license files also ship as loose files in resources/', () => {
+  // Inside app.asar alone they are invisible to a user browsing the
+  // install folder; extraResources puts plain copies at resources/.
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  for (const f of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    assert.ok(pkg.build.extraResources.some((r) => r.from === f && r.to === f),
+      `${f} missing from extraResources`);
+  }
+});
+
+test('packaging: the NSIS installer shows a license page', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const licenseFile = pkg.build.nsis && pkg.build.nsis.license;
+  assert.ok(licenseFile, 'nsis.license is not set');
+  const full = path.join(ROOT, licenseFile);
+  assert.ok(fs.existsSync(full), `nsis license file missing: ${licenseFile}`);
+  const text = fs.readFileSync(full, 'utf8');
+  assert.ok(text.includes('MIT License'), 'installer license must carry the MIT text');
+  assert.ok(text.includes('Copyright (c) 2026 Mohammad-Hasan Kaman'), 'installer license must carry the copyright line');
+  assert.ok(text.includes('AGPL-3.0'), 'installer license must name the bundled AGPL component');
+  assert.ok(text.includes('THIRD_PARTY_NOTICES.md'), 'installer license must point at the full notices');
+});
+
+test('packaging: third-party notices do not claim full texts they do not carry', () => {
+  const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.ok(!notices.includes('reproduced below'),
+    'notices must not claim the licenses are reproduced below - only excerpts are in the file');
+  assert.ok(notices.includes('summaries only') || notices.includes('summarised below'),
+    'notices must say the entries are summaries');
+  assert.ok(notices.includes('https://www.gnu.org/licenses/'), 'notices must link the complete license texts');
+  for (const name of ['Aether', 'FFmpeg', 'aria2', 'yt-dlp']) {
+    assert.ok(notices.includes(name), `notices must still cover ${name}`);
+  }
+});

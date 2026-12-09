@@ -1,0 +1,52 @@
+Kemand — License
+
+MIT License
+
+Copyright (c) 2026 Mohammad-Hasan Kaman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Bundled third-party software
+
+The MIT license above covers Kemand's own code only. The installer also
+ships the following separate programs, each under its own license. They
+are distributed unmodified as official release binaries and run as
+external processes; Kemand never links or modifies their code.
+
+  - Aether core (CluvexStudio/Aether) — GNU Affero General Public
+    License v3.0 (AGPL-3.0). Corresponding source:
+    https://github.com/CluvexStudio/Aether
+  - yt-dlp (yt-dlp/yt-dlp) — The Unlicense (public domain dedication).
+    Source: https://github.com/yt-dlp/yt-dlp
+  - FFmpeg (GyanD/codexffmpeg essentials build) — GPL. Source:
+    https://github.com/GyanD/codexffmpeg
+  - aria2 (aria2/aria2) — GNU General Public License v2.0 (GPL-2.0).
+    Source: https://github.com/aria2/aria2
+  - Aurora Store device profiles (whyorean/AuroraStore) — GPL-3.0.
+    Data values only; no Aurora Store code is bundled.
+  - PattN (patterniha/PattN) — GPL-3.0. Architecture reference only;
+    no PattN code is copied or bundled.
+  - Electron / Chromium / Node.js — MIT / BSD-3-Clause.
+
+Full attributions, the license terms that apply to each component, and
+links to the complete license texts are installed alongside the app in
+THIRD_PARTY_NOTICES.md (in the install folder's resources directory),
+together with copies of this license (LICENSE) and NOTICE.

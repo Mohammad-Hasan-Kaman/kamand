@@ -89,9 +89,9 @@ test('r13 item 1: info and playlist re-fetch on the scan session after a login',
 test('r13 item 1: the detail page offers the login on a login wall', () => {
   assert.ok(app.includes('function mountLoginOffer(mount, url, errText)'),
     'the login offer card exists');
-  assert.ok(app.includes('PSC.isLoginRequiredError(lastInfoErr && lastInfoErr.message)'),
+  assert.ok(app.includes('PSC.isLoginRequiredError(lastInfoErr && lastInfoErr.message, url)'),
     'the swallowed info error is checked for a wall');
-  assert.ok(app.includes('PSC.isLoginRequiredError(e && e.message)'),
+  assert.ok(app.includes('PSC.isLoginRequiredError(e && e.message, url)'),
     'a thrown wall is checked too');
   assert.ok(app.includes('mountLoginOffer(mount, url, friendlyError('),
     'the offer carries the mapped hint text');
@@ -111,7 +111,7 @@ test('r13 item 1: the detail page offers the login on a login wall', () => {
 });
 
 test('r13 item 1: the scan page offers its login row on a login-wall failure', () => {
-  assert.ok(app.includes('if (PSC.isLoginRequiredError(e && e.message)) {\n      status.hidden = false; status.className = \'status-line\'; status.textContent = T.scanLoginNeeded;'),
+  assert.ok(app.includes('if (PSC.isLoginRequiredError(e && e.message, url)) {\n      status.hidden = false; status.className = \'status-line\'; status.textContent = T.scanLoginNeeded;'),
     'the scan catch paints the login offer');
   assert.ok(app.includes("qs('#scan-login-row').hidden = false;\n      updateScanLoginAutoNote();"),
     'the row shows with the saved-account note');

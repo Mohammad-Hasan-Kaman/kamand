@@ -116,11 +116,15 @@ test('parseAparatChannelVideos: row order wins, channel item ignored, /v/ links 
   assert.equal(videos.length, 2);
   // Row order (14294447 first), not included order.
   assert.equal(videos[0].uid, 'jzut3');
+  // Round 25, A3: the numeric video id rides along - the
+  // channel pick's sourceId, same as the single-video card.
+  assert.equal(videos[0].id, '14294447');
   assert.equal(videos[0].title, 'بهترین ویدیو های جالب و دیدنی');
   assert.equal(videos[0].duration, 711);
   assert.equal(videos[0].views, 17357);
   assert.equal(videos[0].url, 'https://www.aparat.com/v/jzut3');
   assert.equal(videos[1].uid, 'm23106w');
+  assert.equal(videos[1].id, '14294434');
   assert.equal(videos[1].duration, 354);
   assert.deepEqual(aparat.parseAparatChannelVideos({ data: [], included: [] }), []);
   assert.deepEqual(aparat.parseAparatChannelVideos({}), []);

@@ -1,8 +1,8 @@
 # Third-Party Notices
 
-KamanTube bundles or references the following open-source projects. Their
-licenses are reproduced below, and the unmodified source for each project is
-available at the linked repository. No source code of these projects was
+KamanTube bundles or references the following open-source projects. The
+license terms that apply to each component are summarised below, and the
+unmodified source for each project is available at the linked repository. No source code of these projects was
 modified; the distributed executables are the official release binaries.
 
 ---
@@ -147,5 +147,6 @@ For more information, please refer to <https://unlicense.org>.
 
 ## Full license texts
 The complete license texts referenced above (AGPL-3.0, GPL-3.0, GPL-2.0,
-LGPL-2.1, MIT, BSD-3-Clause, Unlicense) are available at:
+LGPL-2.1, MIT, BSD-3-Clause, Unlicense) are NOT reproduced in this file;
+the excerpts above are summaries only. The complete texts are available at:
 https://www.gnu.org/licenses/ and https://opensource.org/licenses/

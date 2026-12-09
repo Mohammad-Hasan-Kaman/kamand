@@ -80,7 +80,7 @@ test('items 6/8/29: details + audio line + height-0 labels', () => {
   has(app, "(q.height || 0) > 0 ? q.height + 'p'", 'height-0 quality label');
   lacks(app, "mkQ(q.formatId, q.height + 'p'", 'unguarded height+p gone');
   assert.ok(!app.includes("esc(`${q.height}p`)"), 'pin 0p label gone');
-  has(app, 'info.description.slice(0, 280)', 'pin description shown');
+  has(app, '<p class="preview-desc bidi">${esc(info.description)}</p>', 'pin description shown');
 });
 
 test('item 25/26: SoundCloud labels + playlist progress template', () => {

@@ -71,6 +71,73 @@ function isBotWall(msg) {
 function isMedia403(msg) {
   return /unable to download (video|audio) data: HTTP Error 403/i.test(String(msg || ''));
 }
+/**
+ * Round 25, YT-SKIP-2: the skip decision compared heights only,
+ * so a 1080p30 file answered a "1080p 60" request - while the
+ * button shows fps and HDR as part of the quality. The signature
+ * is fps + HDR + codec family, next to height. Unknown on either
+ * side never forces a download: a wrong re-download beats a miss.
+ */
+// yt-dlp's vcodec ('avc1.640028', 'vp09.00.51.08', 'av01.0.08M.08')
+// and ffprobe's codec_name ('h264', 'vp9', 'av1') name the same
+// families differently - both fold to one family string.
+function codecFamily(v) {
+  const s = String(v || '').toLowerCase();
+  if (!s || s === 'none') return '';
+  if (/^(avc1|avc|h264|x264)/.test(s)) return 'h264';
+  if (/^(vp09|vp9)/.test(s)) return 'vp9';
+  if (/^(av01|av1)/.test(s)) return 'av1';
+  if (/^(hev1|hvc1|hevc|h265|x265)/.test(s)) return 'hevc';
+  if (/^vp8/.test(s)) return 'vp8';
+  if (/^(mpeg4|mp4v)/.test(s)) return 'mp4v';
+  return s.split('.')[0] || '';
+}
+
+// ffprobe frame rates arrive as a fraction ('30000/1001',
+// '60/1'); 0/0 means the stream declares none.
+function parseFrameRate(v) {
+  const m = /^(\d+)\/(\d+)$/.exec(String(v || '').trim());
+  if (!m) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; }
+  const den = Number(m[2]);
+  return den > 0 ? Number(m[1]) / den : 0;
+}
+
+// The signature a job asked for: height (0 = none asked) plus
+// fps (0 = unknown), HDR (null = unknown) and codec ('' =
+// unknown). Only the detail picker stamps fps/HDR/codec; a
+// 'best' pick, a playlist row and every pre-fix job leave them
+// unknown, and the decision below then falls back to height.
+function wantSignature(job) {
+  return {
+    height: parseInt(job && (job.requestedHeight || job.maxHeight), 10) || 0,
+    fps: parseInt(job && job.requestedFps, 10) || 0,
+    hdr: job && job.requestedHdr === true ? true
+      : (job && job.requestedHdr === false ? false : null),
+    codec: codecFamily(job && job.requestedCodec),
+  };
+}
+
+// The signature a probe found: fps 0 / hdr null / codec '' all
+// mean "could not read it" - including probes stubbed by older
+// tests, which carry no such fields at all.
+function probeSignature(probe) {
+  return {
+    fps: Math.round(Number((probe && probe.fps) || 0)) || 0,
+    hdr: probe && probe.hdr === true ? true
+      : (probe && probe.hdr === false ? false : null),
+    codec: codecFamily(probe && probe.codec),
+  };
+}
+
+// True when the two signatures differ on an attribute BOTH sides
+// know. fps compares rounded (29.97 and 30 are the same rate);
+// HDR and codec compare only when neither side is unknown.
+function signaturesDiffer(have, want) {
+  if (have.fps > 0 && want.fps > 0 && Math.round(have.fps) !== Math.round(want.fps)) return true;
+  if (have.hdr !== null && want.hdr !== null && have.hdr !== want.hdr) return true;
+  if (have.codec && want.codec && have.codec !== want.codec) return true;
+  return false;
+}
 
 /**
  * A YouTube soft block (v6.1.3): the bot wall, the media-download
@@ -622,6 +689,14 @@ class YtdlpService extends EventEmitter {
     // check, so two calls for one id both passed it and spawned
     // two identical yt-dlp processes.
     this._startingJobs = new Set();
+    // Round 25, E2: job ids whose latest fresh download failed
+    // verification - the next attempt must not delete the file
+    // that run just produced and download it again forever.
+    // Set in the close handler when a run that freshly
+    // produced media fails its verdict; read by the skip
+    // shortcut and the run verifier (preserveAlready), and
+    // cleared when the job ends done or terminally failed.
+    this._verifyFailedFresh = new Set();
     // Cancellation registry (v5.0.4, team review F1/F2): every run of
     // download()/_downloadFile() creates a fresh control object and
     // registers it here; cancel() flips its flag. Engine close/error
@@ -1215,11 +1290,50 @@ class YtdlpService extends EventEmitter {
     // pages (verified 2026-11-09) - resolve through Aparat's own JSON
     // API instead. A resolver failure falls through to the stock path,
     // which then errors exactly as it did before.
+    // Round 25, A4: the resolver controller and the info budget
+    // are created BEFORE the Aparat branches, not after them.
+    // The branches used to run outside both, so a channel fetch
+    // could run ~120 s (profile + 5 pages x 20 s) with cancel
+    // ignored and no info-timeout at 60 s. The branches now
+    // receive the signal and the deadline; a spent budget or a
+    // cancel answers info-timeout / info-cancelled instead of
+    // falling through to the stock extractor (the route ladder
+    // rethrows both at once, so no second budget is burned).
+    // An early return from a branch deletes the controller here
+    // - the IIFE below (which owns the finally) never runs on
+    // that path.
+    // Round 16, item 7: cancelInfo aborts it, so a cancel
+    // mid-resolver ends the call at once instead of waiting out
+    // the fetch timeouts. Registered in _infoCtls like the
+    // rotation controllers; removed when the check settles, so
+    // a later check is unaffected. Created outside the IIFE so
+    // the cleanup below can see it.
+    // REMAINING GAP (documented): tunnel bring-up inside
+    // _getTunnelProxy (up to 300 s in main) has no abort - a
+    // cancel during that phase still waits it out. Closing it
+    // needs an abort at the hook level, outside this fix.
+    const resolverCtl = new AbortController();
+    this._infoCtls.add(resolverCtl);
+    const resolverSignal = resolverCtl.signal;
+    // Round 14, item 3: the whole info fetch - every route the
+    // ladder tries - ends inside INFO_TIMEOUT_MS with a plain
+    // 'info-timeout' instead of spinning on "fetching info"
+    // for minutes (a TikTok fetch sat past 2:53 with no error:
+    // four routes x ~90 s inside, times the main process's
+    // second attempt outside). Each route's rotation gets the
+    // time left as its budget, so the second route is cut short
+    // once the budget is gone.
+    const deadline = Date.now() + INFO_TIMEOUT_MS;
     if (aparat.isAparatUrl(url)) {
       try {
-        const resolved = await this._aparatInfo(url);
-        if (resolved) return resolved;
-      } catch (_) { /* fall through to the stock extractor */ }
+        const resolved = await this._aparatInfo(url, resolverSignal, deadline);
+        if (resolved) { this._infoCtls.delete(resolverCtl); return resolved; }
+      } catch (e) {
+        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) {
+          this._infoCtls.delete(resolverCtl); throw e;
+        }
+        /* fall through to the stock extractor */
+      }
     }
     // Aparat channel page (round 8): aparat.com/<username> lists
     // the channel's videos as a pick-list (the playlist shape the
@@ -1230,10 +1344,12 @@ class YtdlpService extends EventEmitter {
     // falls through to the stock path, as the video branch does.
     if (aparat.isAparatChannelUrl(url)) {
       try {
-        const resolved = await this._aparatChannelInfo(url);
-        if (resolved) return resolved;
+        const resolved = await this._aparatChannelInfo(url, resolverSignal, deadline);
+        if (resolved) { this._infoCtls.delete(resolverCtl); return resolved; }
       } catch (e) {
-        if (e && e.message === 'aparat-channel-not-found') throw e;
+        if (e && (e.message === 'aparat-channel-not-found' || e.message === 'info-timeout' || e.message === 'info-cancelled')) {
+          this._infoCtls.delete(resolverCtl); throw e;
+        }
         /* fall through to the stock extractor */
       }
     }
@@ -1283,30 +1399,9 @@ class YtdlpService extends EventEmitter {
     if (hit && Date.now() - hit.t < 300000) {
       if (!(hit.capped && Date.now() - hit.t > 120000)) return hit.p;
     }
-    // Round 16, item 7: one controller for the resolver phase
-    // (the pin/X page fetches below) - cancelInfo aborts it, so
-    // a cancel mid-resolver ends the call at once instead of
-    // waiting out the curl timeouts. Registered in _infoCtls
-    // like the rotation controllers; removed when the check
-    // settles, so a later check is unaffected. Created outside
-    // the IIFE so the cleanup below can see it.
-    // REMAINING GAP (documented): tunnel bring-up inside
-    // _getTunnelProxy (up to 300 s in main) has no abort - a
-    // cancel during that phase still waits it out. Closing it
-    // needs an abort at the hook level, outside this fix.
-    const resolverCtl = new AbortController();
-    this._infoCtls.add(resolverCtl);
-    const resolverSignal = resolverCtl.signal;
     const p = (async () => {
-      // Round 14, item 3: the whole info fetch - every route the
-      // ladder tries - ends inside INFO_TIMEOUT_MS with a plain
-      // 'info-timeout' instead of spinning on "fetching info"
-      // for minutes (a TikTok fetch sat past 2:53 with no error:
-      // four routes x ~90 s inside, times the main process's
-      // second attempt outside). Each route's rotation gets the
-      // time left as its budget, so the second route is cut short
-      // once the budget is gone.
-      const deadline = Date.now() + INFO_TIMEOUT_MS;
+      // (deadline is defined above, before the Aparat branches -
+      // round 25, A4 - so the branches share the same budget.)
       // One rotation ladder per route: the direct route first, then
       // (v6.1.3) the tunnel route when the direct one is bot-walled.
       const runRotation = async (routeProxy, remainingMs) => {
@@ -1413,7 +1508,16 @@ class YtdlpService extends EventEmitter {
         // fails the video.
         if (shape && shape.type === 'video' && pinterest.isPinterestPinUrl(url)) {
           try {
-            const pin = await this._pinterestPin(url, proxy, resolverSignal);
+            // Round 25, P25-2: the cover picture used to be fetched
+            // on the first route only, outside any budget - on a
+            // network where that route is dead for pinterest.com
+            // but yt-dlp succeeded on a later route, the picture
+            // row silently vanished, and a slow fetch added up to
+            // 20 s past the 60 s INFO_TIMEOUT_MS. It now rides the
+            // route ladder inside the same deadline (see
+            // _pinterestVideoPin); a miss still keeps the plain
+            // video shape, never fails the video.
+            const pin = await this._pinterestVideoPin(url, proxy, resolverSignal, deadline);
             if (pin && pin.imageUrl) {
               return {
                 type: 'pin',
@@ -1532,20 +1636,31 @@ class YtdlpService extends EventEmitter {
   }
 
   async playlist(url, proxy, opts) {
-    // Aparat channel pages resolve through Aparat's own API, not
-    // yt-dlp (round 8) - the same pick-list shape info() returns.
-    if (aparat.isAparatChannelUrl(url)) {
-      const resolved = await this._aparatChannelInfo(url);
-      if (resolved) return resolved;
-    }
     // Round 14, item 3: same overall budget as info() - a playlist
     // fetch on a dead route hung across the ladder's routes the
     // same way, and the detail page probes it right after info.
+    // Round 25, A4: created BEFORE the Aparat branch, for the
+    // same reason as in info() - the channel fetch used to run
+    // outside the budget and outside cancel.
     const deadline = Date.now() + INFO_TIMEOUT_MS;
     // Round 15, item 1: the playlist probe is part of the same
     // check, so the same cancel reaches it.
     const ctl = new AbortController();
     this._infoCtls.add(ctl);
+    // Aparat channel pages resolve through Aparat's own API, not
+    // yt-dlp (round 8) - the same pick-list shape info() returns.
+    if (aparat.isAparatChannelUrl(url)) {
+      try {
+        const resolved = await this._aparatChannelInfo(url, ctl.signal, deadline);
+        if (resolved) { this._infoCtls.delete(ctl); return resolved; }
+      } catch (e) {
+        // Terminal answers only ever leave this resolver
+        // (unknown channel / spent budget / cancel) - none of
+        // them reaches the stock extractor.
+        this._infoCtls.delete(ctl);
+        throw e;
+      }
+    }
     try {
       return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
         const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
@@ -1731,6 +1846,9 @@ class YtdlpService extends EventEmitter {
         size: sz.size,
         sizeEstimated: sz.estimated,
         hdr: (f.dynamic_range || 'SDR') !== 'SDR',
+        // Round 25, YT-SKIP-2: the row's codec rides along, so a
+        // re-download can tell a VP9 file from the AV1 row it asked for.
+        codec: codecFamily(f.vcodec),
         // Round 20, item 11: the button shows this row's video
         // size only, but the download merges the best audio track
         // too - at low heights the audio dwarfs the video (Big
@@ -1782,14 +1900,50 @@ class YtdlpService extends EventEmitter {
     };
   }
 
+  /**
+   * Per-call timeout inside the caller's info budget (round 25,
+   * A4): a fetch never outlives the budget, and a spent budget
+   * answers info-timeout instead of starting another 20 s
+   * fetch. Without a budget the old fixed 20 s stands, so the
+   * download-time refresh calls (no deadline) are untouched.
+   */
+  _timeoutInBudget(deadline, fallbackMs) {
+    if (!deadline) return fallbackMs;
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error('info-timeout');
+    return Math.min(fallbackMs, left);
+  }
+
   /** Resolve an Aparat watch URL via Aparat's JSON API (direct fetch:
    *  Aparat is a domestic service, reachable without the tunnel). */
-  async _aparatInfo(url) {
+  async _aparatInfo(url, signal, deadline) {
     const hash = aparat.aparatHash(url);
     if (!hash) return null;
     const json = await this._fetchJson(
-      `https://www.aparat.com/etc/api/video/videohash/${encodeURIComponent(hash)}`, 20000);
+      `https://www.aparat.com/etc/api/video/videohash/${encodeURIComponent(hash)}`,
+      this._timeoutInBudget(deadline, 20000), signal, deadline);
     return aparat.parseAparatInfo(json, url);
+  }
+
+  /**
+   * Round 25, A2: (re)resolve an Aparat job's signed direct-URL
+   * ladder and put the fresh map on the job. The signed links
+   * live ~5 h (wmsAuthSign exp), so a map fetched long ago is
+   * dead by download time; a fresh resolve mints new links and
+   * the .part resumes against them. True when the job now
+   * carries a fresh map; false (old map kept) when the URL is
+   * not Aparat or the resolve failed. Never throws.
+   */
+  async _refreshAparatDirectMap(job) {
+    if (!job || !aparat.isAparatUrl(job.url)) return false;
+    try {
+      const info = await this._aparatInfo(job.url);
+      if (!info || !info.directMap) return false;
+      job.directMap = info.directMap;
+      if (!job.title && info.title) job.title = info.title;
+      if (!job.duration && info.duration) job.duration = info.duration;
+      return true;
+    } catch (_) { return false; }
   }
 
   /**
@@ -1800,27 +1954,43 @@ class YtdlpService extends EventEmitter {
    * endpoint answers 404 (unknown username); any other failure
    * returns null so the caller falls through to the stock path.
    */
-  async _aparatChannelInfo(url) {
+  async _aparatChannelInfo(url, signal, deadline) {
     const user = aparat.aparatChannelUser(url);
     if (!user) return null;
     let profile = null;
     try {
       profile = await this._fetchJson(
-        `https://www.aparat.com/api/v0/users/username/${encodeURIComponent(user)}`, 20000);
+        `https://www.aparat.com/api/v0/users/username/${encodeURIComponent(user)}`,
+        this._timeoutInBudget(deadline, 20000), signal, deadline);
     } catch (e) {
       if (e && /HTTP 404/.test(String(e.message || ''))) throw new Error('aparat-channel-not-found');
+      if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) throw e;
       return null;
     }
     const prof = aparat.parseAparatChannelProfile(profile);
     if (!prof) return null;
     const entries = [];
     for (let page = 1; page <= 5 && entries.length < 50; page++) {
+      // Round 25, A4: the budget is checked before every page -
+      // a spent budget ends the fetch here, with the entries
+      // gathered so far, instead of starting another 20 s page
+      // against a dead budget. No entries yet means there is
+      // nothing to show, so the budget answers info-timeout.
+      let timeout;
+      try {
+        timeout = this._timeoutInBudget(deadline, 20000);
+      } catch (e) {
+        if (entries.length) break;
+        throw e;
+      }
       let json = null;
       try {
         json = await this._fetchJson(
-          `https://www.aparat.com/api/fa/v1/user/video/last_videos_more/username/${encodeURIComponent(user)}/page/${page}/perpage/10`, 20000);
+          `https://www.aparat.com/api/fa/v1/user/video/last_videos_more/username/${encodeURIComponent(user)}/page/${page}/perpage/10`,
+          timeout, signal, deadline);
       } catch (e) {
         if (e && /HTTP 404/.test(String(e.message || ''))) throw new Error('aparat-channel-not-found');
+        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) throw e;
         break;
       }
       const videos = aparat.parseAparatChannelVideos(json);
@@ -1830,6 +2000,12 @@ class YtdlpService extends EventEmitter {
         entries.push({
           idx: entries.length,
           id: v.uid,
+          // Round 25, A3: the numeric video id - the same id
+          // the single-video card stamps as sourceId, so a
+          // channel pick lands in the same [id] folder and
+          // the skip/variant probe finds the file. The hash
+          // alone (id above) would pin a different folder.
+          videoId: v.id,
           url: v.url,
           title: v.title,
           uploader: v.uploader || prof.name,
@@ -1996,6 +2172,37 @@ class YtdlpService extends EventEmitter {
    * next to) the video. Pure parsing lives in src/pinterest.js;
    * this is only the fetch + shape.
    */
+  /**
+   * The pin page's own picture for a VIDEO pin (round 25,
+   * P25-2): the same fetch _pinterestPin does, but riding the
+   * route ladder inside the caller's INFO deadline - the mirror
+   * of _pinterestInfo for image pins (round 19, item 19).
+   * Returns the parsed pin or null; never throws except
+   * info-cancelled - the video shape is already in hand, so a
+   * missing picture must not fail it, and a spent budget must
+   * not turn into an info-timeout for a video that succeeded.
+   * Two guards keep the fetch inside the deadline:
+   * (1) when less than the _fetchPinPage floor (5 s) is left,
+   * the picture is skipped outright - an attempt started that
+   * late could only overshoot; (2) the ladder's own deadline
+   * sits 5 s inside the caller's, so a final attempt's 5 s curl
+   * floor still ends inside the caller's budget.
+   */
+  async _pinterestVideoPin(url, proxy, signal, deadline) {
+    if (!deadline || deadline - Date.now() <= 5000) return null;
+    const pinDeadline = deadline - 5000;
+    try {
+      return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const p = await this._pinterestPin(url, routeProxy, signal, remainingMs);
+        if (!p) throw new Error('Connection timed out');
+        return p;
+      }, proxy, false, url, pinDeadline);
+    } catch (e) {
+      if (e && e.message === 'info-cancelled') throw e;
+      return null;
+    }
+  }
+
   async _pinterestPin(url, proxy, signal, maxTimeMs) {
     if (!pinterest.isPinterestPinUrl(url)) return null;
     const page = await this._fetchPinPage(url, proxy, signal, maxTimeMs);
@@ -2230,11 +2437,15 @@ class YtdlpService extends EventEmitter {
       duration: 0,
       views: shaped.views || 0,
       likes: shaped.likes || 0,
-      description: shaped.text || '',
+      // Round 25, X1: title already IS the tweet text - the same
+      // text as description showed it twice on the card.
+      description: '',
       uploadDate: x.fxDateString(shaped.created) || '',
       items: shaped.photos.map((p, i) => ({
         kind: 'image',
-        title: `${title} (${i + 1})`,
+        // Round 25, X1: was `${title} (${i + 1})` - the full text
+        // on every row, differing only in a suffix lost at the end.
+        title: `Photo ${i + 1}`,
         thumb: p.thumb,
         url: p.url,
         ext: p.ext,
@@ -2292,8 +2503,22 @@ class YtdlpService extends EventEmitter {
   }
 
   /** Minimal JSON GET with redirect following (node https). */
-  _fetchJson(url, timeoutMs) {
+  _fetchJson(url, timeoutMs, signal, deadline) {
     return new Promise((resolve, reject) => {
+      // Round 25, A4: the signal aborts the request at once -
+      // cancelInfo rejects with info-cancelled instead of
+      // waiting out the per-call timeout (same contract as
+      // _fetchJsonCurl / _fetchPinPage). A timeout that fires
+      // on the caller's budget answers info-timeout, not the
+      // generic 'request timed out' - the caller then ends the
+      // check instead of falling through to the stock path.
+      if (signal && signal.aborted) { reject(new Error('info-cancelled')); return; }
+      let current = null;
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          if (current) { try { current.destroy(new Error('info-cancelled')); } catch (_) { /* already gone */ } }
+        }, { once: true });
+      }
       const get = (u, hops) => {
         if (hops > 3) { reject(new Error('too many redirects')); return; }
         const req = https.get(u, {
@@ -2317,8 +2542,12 @@ class YtdlpService extends EventEmitter {
           });
           res.on('error', reject);
         });
+        current = req;
         req.on('error', reject);
-        req.setTimeout(timeoutMs || 20000, () => req.destroy(new Error('request timed out')));
+        req.setTimeout(timeoutMs || 20000, () => req.destroy(
+          deadline && Date.now() >= deadline - 250
+            ? new Error('info-timeout')
+            : new Error('request timed out')));
       };
       get(url, 0);
     });
@@ -2734,18 +2963,16 @@ class YtdlpService extends EventEmitter {
     // extractor - resolve it here, at the choke point, before
     // the run is built. A resolver failure falls through: the
     // run then reports the extractor error exactly as before
-    // (v6.1.3 fix, 2026-12-02).
-    if (!job.directMap && aparat.isAparatUrl(job.url)) {
-      try {
-        const info = await this._aparatInfo(job.url);
-        if (info && info.directMap) {
-          job.directMap = info.directMap;
-          if (!job.title && info.title) job.title = info.title;
-          if (!job.duration && info.duration) job.duration = info.duration;
-        }
-      } catch (_) { /* fall through to the engine's extractor error */ }
+    // (v6.1.3 fix, 2026-12-02). Round 25, A2: the signed links
+    // live ~5 h, so a map that is merely PRESENT is not enough
+    // - a deferred / restored / retried job whose map expired
+    // resolves again here, before the run is built, and the
+    // .part resumes against the fresh link.
+    if (aparat.isAparatUrl(job.url)
+      && (!job.directMap || aparat.aparatDirectMapExpired(job.directMap))) {
+      await this._refreshAparatDirectMap(job);
     }
-    const dlUrl = this._directUrlFor(job);
+    let dlUrl = this._directUrlFor(job);
 
     // Round 22, N11: ONE quality decision replaces the round-12
     // force-overwrite and the round-14 downgrade variant (and the
@@ -2764,8 +2991,14 @@ class YtdlpService extends EventEmitter {
     // job, before the first run - every retry reuses it.
     // Round 15, item 4: one shared probe feeds both checks
     // below, not two sequential ffprobe spawns of the same file.
-    const preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
+    let preProbe = await this._existingMediaProbe(job, outDir).catch(() => null);
     const qualityVariant = await this._qualityVariantForDownload(job, outDir, preProbe).catch(() => 0);
+    // Round 25, E3: a lying tag can occupy the variant run's own
+    // destination (see _retitleLyingVariant) - move it aside under
+    // its true height tag before anything below (thumbnail check,
+    // resume snapshot, spawn) reads the destination. The shared
+    // probe is updated when the occupant was the probed file.
+    preProbe = await this._retitleLyingVariant(job, outDir, qualityVariant, preProbe, dlUrl).catch(() => preProbe);
     // Round 22, N11: the force-overwrite flag is gone - no run
     // ever overwrites the file on disk anymore. _downloadArgs
     // keeps its forceOverwrite parameter (positional call sites
@@ -2826,6 +3059,17 @@ class YtdlpService extends EventEmitter {
     // Mario 720p row) and masked the N17 stall behind a fake
     // percentage. A part of another quality in this same folder
     // is another run's resume state, not this one's.
+    // Round 25, P2: an HLS/DASH fragment (`.part-FragN.part`) is
+    // never resume state. yt-dlp's FragmentFD writes each fragment
+    // as `<dest>.part-Frag<N>.part` and appends it to the assembled
+    // `.part`; a dead attempt's fragments resume nothing, yet the old
+    // filter counted them all - the pin-498 folder read as 24 files /
+    // 19,365,288 B "resumed" (phantom retry percentage, 2x disk copy
+    // into `.resume-bak`, retention lock on orphans). Only the
+    // assembled `.part` (+ `.ytdl`) of this variant counts. The bare
+    // `.part-FragN` shape is excluded too: it can never be an
+    // assembled `.part`.
+    const isFragmentPartName = (name) => /\.part-Frag\d+(\.part)?$/i.test(String(name || ''));
     const resumeStateFiles = () => {
       const vid = resumeVid();
       if (!vid || !runFolder) return [];
@@ -2835,6 +3079,7 @@ class YtdlpService extends EventEmitter {
       const files = [];
       for (const name of names) {
         if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+        if (isFragmentPartName(name)) continue;
         if (!/\.part$/i.test(name) && !/\.ytdl$/i.test(name)) continue;
         if (tag ? !name.includes(tag) : /\[\d+p\]/.test(name)) continue;
         files.push(path.join(runFolder, name));
@@ -2844,8 +3089,8 @@ class YtdlpService extends EventEmitter {
     // The old all-folders glob, kept for ONE decision only: whether
     // the run has anything to resume at all (the --http-chunk-size
     // flag below). A chunked resume demands the server's
-    // Content-Range end match the chunk end exactly, so any .part
-    // anywhere for this video keeps the run unchunked - the byte
+    // Content-Range end match the chunk end exactly, so any resumable
+    // .part anywhere for this video keeps the run unchunked - the byte
     // count and the snapshot above still use the scoped list.
     const resumeStateFilesAny = () => {
       const vid = resumeVid();
@@ -2861,6 +3106,7 @@ class YtdlpService extends EventEmitter {
         try { names = fs.readdirSync(dir); } catch (_) { continue; }
         for (const name of names) {
           if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+          if (isFragmentPartName(name)) continue;
           if (!/\.part$/i.test(name) && !/\.ytdl$/i.test(name)) continue;
           files.push(path.join(dir, name));
         }
@@ -3056,16 +3302,25 @@ class YtdlpService extends EventEmitter {
     // same checks as a finished run (_verifyYtOutput); a
     // rejected verdict falls through to the old path (the
     // verifier deletes a corrupt already-file, so the run below
-    // re-downloads it). The subtitle step runs only when its
-    // .srt is missing.
+    // re-downloads it) - unless the file is the product of a
+    // fresh download that already failed verification once
+    // (round 25, E2: _verifyFailedFresh), in which case the
+    // verifier keeps the file and the row fails at once
+    // instead of burning another full download per cycle.
+    // The subtitle step runs only when its .srt is missing.
     if (job.kind === 'video' && preProbe && qualityVariant === 0
       && (thumbMode !== 'separate' || skipThumbnail)) {
       const existing = preProbe.existing;
       const verdict = await this._verifyYtOutput({
         job, outDir, alreadyPath: existing, sawAlready: true,
         lastDest: existing, parts: [], partDests: [],
+        preserveAlready: this._verifyFailedFresh.has(id),
       }).catch(() => ({ ok: false }));
       if (verdict.ok) {
+        // Round 25, E2: the on-disk file passed after an
+        // earlier fresh download failed it - the job is done
+        // and the repeat marker is spent.
+        this._verifyFailedFresh.delete(id);
         // Round 20, item 2: the skipped row shows the file that
         // is actually on disk, not the last progress estimate.
         const doneEv = { type: 'done', title: job.title, dir: path.dirname(existing), skipped: true, size: verdict.size || 0 };
@@ -3074,8 +3329,13 @@ class YtdlpService extends EventEmitter {
         // (untagged, variant 0) job goes too.
         this._clearResumeBackups(outDir, resumeVid(), 0);
         const stem = path.basename(existing).replace(/\.[^.]+$/, '');
+        // Round 25, E1: the subtitle pass writes the plain stem
+        // (its -o template has no variant tag), so a tagged
+        // variant's .srt is 'Title [id].en.srt' - check both.
+        const plainStem = stem.replace(/ \[\d+p\]$/, '');
         const srtMissing = subArgs.length > 0 && job.subLang
-          && !fs.existsSync(path.join(path.dirname(existing), `${stem}.${job.subLang}.srt`));
+          && !fs.existsSync(path.join(path.dirname(existing), `${stem}.${job.subLang}.srt`))
+          && !fs.existsSync(path.join(path.dirname(existing), `${plainStem}.${job.subLang}.srt`));
         if (srtMissing) {
           send({ type: 'merging', message: 'subtitles' });
           let r = await fetchSubsOnce();
@@ -3094,6 +3354,23 @@ class YtdlpService extends EventEmitter {
         this._startingJobs.delete(id);
         if (ctl.canceled) return id;
         send(doneEv);
+        return id;
+      }
+      if (/repeated verification failure/.test(String(verdict.message || ''))) {
+        // Round 25, E2: this file is the product of a fresh
+        // download that already failed verification once - the
+        // verifier kept it on disk (preserveAlready) and marked
+        // the verdict, so there is nothing to re-download: the
+        // same file would fail the same check again. Fail the
+        // row at once instead of falling through to a run that
+        // burns another full download per cycle. The marker in
+        // the message makes the queue treat it as a hard
+        // failure (see HARD_FAILURE in queue.js).
+        this._verifyFailedFresh.delete(id);
+        this._ctls.delete(id);
+        this._startingJobs.delete(id);
+        if (ctl.canceled) return id;
+        send({ type: 'error', message: verdict.message });
         return id;
       }
     }
@@ -3120,6 +3397,11 @@ class YtdlpService extends EventEmitter {
     // no SOCKS support). If an aria2c run fails, the job retries once
     // with the native downloader before it may error out.
     let ariaRetried = false;
+    // Round 25, A2: the signed Aparat link was refreshed once
+    // mid-download (see the close handler) - a second 403 on a
+    // fresh link is not expiry, so it falls through to the
+    // normal ladder instead of refreshing forever.
+    let aparatRefreshed = false;
     // The HLS fragment recovery (v6.1.4, PIN1): at most once per job.
     let hlsRecovered = false;
     const run = async (useAria, client) => {
@@ -3843,6 +4125,21 @@ class YtdlpService extends EventEmitter {
           // from the whole run (sawWall), not just the last line:
           // a mid-download wall ends masked as "Requested format
           // is not available" (run C), which alone is terminal.
+          // Round 25, A2: a direct-URL run that dies with a
+          // media 403 on Aparat is an expired signed link
+          // (wmsAuthSign exp ~5 h) - rotating clients or
+          // routes would only re-hit the same dead URL.
+          // Refresh the ladder once and re-run on the fresh
+          // link; the .part resumes. A failed refresh, or a
+          // second 403 on the fresh link, falls through below.
+          if (dlUrl && aparat.isAparatUrl(job.url) && !aparatRefreshed
+            && (isMedia403(lastError) || /\bHTTP (Error )?403\b/.test(lastError || ''))) {
+            aparatRefreshed = true;
+            if (await this._refreshAparatDirectMap(job)) {
+              dlUrl = this._directUrlFor(job);
+              if (dlUrl) { run(useAria, activeClient); return; }
+            }
+          }
           const wall = sawWall || isRetryable(lastError, isYouTubeHost(job.url));
           // Whether an egress refused this platform (see
           // sawEgressRejection): only then does the job earn the
@@ -4031,7 +4328,11 @@ class YtdlpService extends EventEmitter {
         // what this run reported downloading (and, for media,
         // probed) before anything may call the job done; a
         // failed check is an ordinary retryable error and the
-        // queue resumes the job.
+        // queue resumes the job - except a check that fails
+        // again after a fresh download already failed it once
+        // (round 25, E2): that verdict carries '(repeated
+        // verification failure)', the queue treats it as hard,
+        // and the row fails at once.
         // Round 10, item 3: the download phase is over - the row
         // must stop saying "downloading" while the file is
         // verified, probed or repaired. The owner watched a
@@ -4044,6 +4345,7 @@ class YtdlpService extends EventEmitter {
         send({ type: 'merging', message: 'verifying' });
         const verdict = await this._verifyYtOutput({
           job, outDir, lastDest, mergedPath, alreadyPath, sawAlready, parts, partDests,
+          preserveAlready: this._verifyFailedFresh.has(id),
         }).catch(() => ({ ok: true })); // a broken verifier must not hang the queue slot
         if (ctl.canceled) return; // F1/F2: cancel already spoke for this run
         let recoveredSize = 0;
@@ -4067,11 +4369,33 @@ class YtdlpService extends EventEmitter {
             }
           }
           if (!recovered) {
+            // Round 25, E2: a verification failure after this
+            // run freshly produced the file (downloaded media,
+            // or a fresh merge of found parts) proves the
+            // mismatch is not a cut download the queue could
+            // resume - the next attempt would verify the same
+            // file and fail the same way. Remember the job, so
+            // the next attempt's verdict is terminal instead of
+            // deleting the file and downloading it again
+            // forever. A run that merely found the file
+            // (skippedRun) sets nothing, so a corrupt old file
+            // still gets its one delete + fresh re-download.
+            // A repeated verdict ends the job: clear the marker
+            // so a later manual retry starts clean.
+            if (/repeated verification failure/.test(String(verdict.message || ''))) {
+              this._verifyFailedFresh.delete(id);
+            } else if (mediaDownloaded || mergedPath) {
+              this._verifyFailedFresh.add(id);
+            }
             this._ctls.delete(id);
             send({ type: 'error', message: verdict.message });
             return;
           }
         }
+        // Round 25, E2: the verdict passed (or the fragments
+        // were recovered) after an earlier fresh download failed
+        // it - the job is finishing and the repeat marker is spent.
+        this._verifyFailedFresh.delete(id);
         // Round 13, item 2: a run that moved 0 bytes of media -
         // the file was already on disk at the asked quality -
         // reports skipped, so the queue row's toast can say so
@@ -4133,7 +4457,9 @@ class YtdlpService extends EventEmitter {
           // different-quality file - the hunt's shape exactly.
           // When the landed file probes at the asked height AND
           // another file of this video probes at a different
-          // height, tag the landed file now. A first download
+          // height, tag the landed file now. Round 25, YT-SKIP-2:
+          // 'different' means the full signature - a 1080p60
+          // landing over a 1080p30 file tags too. A first download
           // (no other file) keeps the plain base name, and a
           // file whose height is not the asked one is untouched.
           if (tagged === verdict.file && job.kind === 'video') {
@@ -4142,10 +4468,14 @@ class YtdlpService extends EventEmitter {
             if (wantH > 0 && !stem0.includes(` [${wantH}p]`)) {
               try {
                 const landedProbe = await this._probeMedia(verdict.file).catch(() => null);
+                const wantSig = wantSignature(job);
                 const other = landedProbe && Number(landedProbe.height) === wantH
+                  && !signaturesDiffer(probeSignature(landedProbe), wantSig)
                   ? this._findExistingMedia(outDir, resumeVid(), job, wantH, verdict.file) : '';
                 const otherProbe = other ? await this._probeMedia(other).catch(() => null) : null;
-                if (otherProbe && Number(otherProbe.height) > 0 && Number(otherProbe.height) !== wantH) {
+                if (otherProbe && Number(otherProbe.height) > 0
+                  && (Number(otherProbe.height) !== wantH
+                    || signaturesDiffer(probeSignature(otherProbe), wantSig))) {
                   const tagged2 = this._applyVariantTag(verdict.file, wantH);
                   if (tagged2 && tagged2 !== verdict.file) doneEv.dir = path.dirname(tagged2);
                 }
@@ -4197,8 +4527,11 @@ class YtdlpService extends EventEmitter {
    * height (round 12, item 2) rides along: the tallest video
    * stream's height, 0 when the file has no video stream - the
    * re-download check compares it against the quality the job
-   * asked for.
-   */
+   * asked for. Round 25, YT-SKIP-2: fps, codec and HDR ride
+   * along too - the tallest video stream's frame rate, codec
+   * family and transfer function - so the skip decision can
+   * tell a 1080p30 file from the 1080p60 row that was asked for.
+ */
   _probeMedia(file) {
     return new Promise((resolve) => {
       const dir = this.ffmpegDir();
@@ -4210,14 +4543,30 @@ class YtdlpService extends EventEmitter {
         (err, stdout) => {
           let parsed = null;
           try { parsed = JSON.parse(String(stdout || '')); } catch (_) { parsed = null; }
-          if (!parsed) { resolve(err ? { streams: 0, duration: 0, hasVideo: false, hasAudio: false, height: 0 } : null); return; }
+          if (!parsed) { resolve(err ? { streams: 0, duration: 0, hasVideo: false, hasAudio: false, height: 0, fps: 0, codec: '', hdr: null } : null); return; }
           const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+          const video = streams.filter((s) => s && s.codec_type === 'video')
+            .reduce((b, s) => (!b || (Number(s.height) || 0) > (Number(b.height) || 0) ? s : b), null);
+          // Round 25, YT-SKIP-2: the tallest video stream's frame
+          // rate (avg first, r_frame_rate as fallback), codec
+          // family and HDR-ness. HDR rides the transfer function
+          // (PQ smpte2084, HLG arib-std-b67) or mastering-display
+          // side data; a stream declaring neither leaves hdr
+          // unknown (null), never a false SDR.
+          const transfer = String((video && video.color_transfer) || '').toLowerCase();
+          const sideData = (video && Array.isArray(video.side_data_list)) ? video.side_data_list : [];
+          const hdr = (transfer === 'smpte2084' || transfer === 'arib-std-b67'
+            || sideData.some((d) => /mastering display|dolby vision/i.test(String((d && d.side_data_type) || ''))))
+            ? true : ((transfer || sideData.length) ? false : null);
           resolve({
             streams: streams.length,
             duration: Number(parsed.format && parsed.format.duration) || 0,
             hasVideo: streams.some((s) => s && s.codec_type === 'video'),
             hasAudio: streams.some((s) => s && s.codec_type === 'audio'),
             height: streams.reduce((m, s) => (s && s.codec_type === 'video' ? Math.max(m, Number(s.height) || 0) : m), 0),
+            fps: Math.round(parseFrameRate(video && (video.avg_frame_rate || video.r_frame_rate))) || 0,
+            codec: codecFamily(video && video.codec_name),
+            hdr,
           });
         });
     });
@@ -4504,7 +4853,12 @@ class YtdlpService extends EventEmitter {
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return null;
+    // Round 25, A3: an Aparat URL carries its hash in plain
+    // sight, like a YouTube URL carries its id - a job without
+    // sourceId (old queue restore, batch add) still finds its
+    // own [hash] folder. Same rescue _pinnedTitle already has.
     const vid = (job.sourceId && String(job.sourceId))
+      || aparat.aparatHash(job.url)
       || this._youTubeIdFromUrl(job.url);
     if (!vid) return null;
     const existing = this._findExistingMedia(outDir, vid, job, want);
@@ -4516,9 +4870,12 @@ class YtdlpService extends EventEmitter {
     // [360p] orphan is really 2160p content, so a 360p request
     // that takes it reads a 2160p file as a downgrade. When the
     // tagged file's probed height is not the asked height, let
-    // the base file decide instead.
+    // the base file decide instead. Round 25, YT-SKIP-2: the
+    // same holds for fps, HDR and codec - a [1080p] tag that
+    // holds 60 fps must not answer a 30 fps request.
     const stem = path.basename(existing).replace(/\.[^.]+$/, '');
-    if (want > 0 && stem.endsWith(`[${want}p]`) && Number(probe.height) !== want) {
+    if (want > 0 && stem.endsWith(`[${want}p]`)
+      && (Number(probe.height) !== want || signaturesDiffer(probeSignature(probe), wantSignature(job)))) {
       const second = this._findExistingMedia(outDir, vid, job, want, existing);
       if (second) {
         const probe2 = await this._probeMedia(second).catch(() => null);
@@ -4563,7 +4920,91 @@ class YtdlpService extends EventEmitter {
     const found = shared || await this._existingMediaProbe(job, outDir).catch(() => null);
     if (!found) return 0;
     const have = Number(found.probe.height) || 0;
-    return have > 0 && have !== want ? want : 0;
+    if (have <= 0) return 0;
+    if (have !== want) return want;
+    // Round 25, YT-SKIP-2: same height is not the same quality -
+    // a 1080p30 file must not answer a 1080p60 request, nor an SDR
+    // file an HDR one, nor a VP9 file an AV1 one. Unknown on either
+    // side keeps the old skip ('best' and pre-fix jobs ask height only).
+    return signaturesDiffer(probeSignature(found.probe), wantSignature(job)) ? want : 0;
+  }
+
+  /**
+   * Round 25, E3: a lying variant tag occupies the variant run's
+   * own destination. _qualityVariantForDownload correctly plans
+   * a `[360p]` file when the only `[360p]` on disk really holds
+   * 2160p content - but the variant output template names
+   * exactly that file, so yt-dlp sees it, says "has already
+   * been downloaded" and the row reports a false skip of the
+   * 2160p file. Before the run spawns, move the occupant aside
+   * under its TRUE height tag (`[2160p]`): the content is
+   * preserved, coexistence holds (both qualities end up on disk,
+   * each correctly tagged), and the variant destination is free
+   * for yt-dlp to really download into. Never overwrites: when
+   * a true-height file already exists the occupant takes a
+   * ` (2)` suffix, the same convention as _uniqueLandingName.
+   * Only the file at the run's own destination is touched - a
+   * lying tag in another folder cannot collide with this run,
+   * so it is left alone - and only when the shared probe's own
+   * witness is that file (see the gate below). Resolves the
+   * (possibly updated) shared probe on every doubt: no probe,
+   * no occupant, a true tag, or
+   * a failed move all keep the old behaviour. A `.part`/`.ytdl`
+   * sibling of the occupant moves with it, so the fresh variant
+   * run cannot resume from the lying file's fragments.
+   */
+  async _retitleLyingVariant(job, outDir, qualityVariant, shared, dlUrl) {
+    const want = Number(qualityVariant) || 0;
+    if (!job || job.kind !== 'video' || want <= 0) return shared;
+    const pinned = this._pinnedTitle(job, outDir, qualityVariant, dlUrl);
+    if (!pinned) return shared;
+    const folder = path.join(outDir, files.sanitizeFileName(`${pinned.title} [${pinned.vid}]`));
+    const stem = `${pinned.title} [${pinned.vid}] [${want}p]`;
+    let names = [];
+    try { names = fs.readdirSync(folder); } catch (_) { return shared; }
+    const mediaRe = /\.(mp4|m4a|mkv|webm|mov|m4v|mp3|opus|ogg|oga|wav|flac|aac|ts)$/i;
+    const occupantName = names.find((n) => mediaRe.test(n)
+      && path.basename(n).replace(/\.[^.]+$/, '') === stem
+      && !isIntermediateMedia(n));
+    if (!occupantName) return shared;
+    // Round 20, item 8 doctrine: when the exact-tag file's
+    // probe disagrees with its tag, the BASE decides - the
+    // tag is not rewritten on that file's probe alone. The
+    // retitle below only fires when the shared probe's own
+    // witness IS the occupant (no other file answered, the
+    // hunt's E3 shape): the engine then knows, from the file
+    // it itself chose, that the destination holds the wrong
+    // quality. When another file answers, the tag is left
+    // alone - renaming on a single disagreeing probe would
+    // also move a true variant file whenever a probe cannot
+    // tell files apart (the r15 coexistence harness probes
+    // every file at one height).
+    const occupant = path.join(folder, occupantName);
+    if (!shared || shared.existing !== occupant) return shared;
+    const probe = await this._probeMedia(occupant).catch(() => null);
+    const have = probe ? Number(probe.height) || 0 : 0;
+    if (have <= 0 || have === want) return shared;
+    const ext = path.extname(occupantName);
+    const trueStem = `${pinned.title} [${pinned.vid}] [${have}p]`;
+    let target = path.join(folder, `${trueStem}${ext}`);
+    for (let i = 2; fs.existsSync(target); i++) target = path.join(folder, `${trueStem} (${i})${ext}`);
+    try {
+      fs.renameSync(occupant, target);
+    } catch (_) {
+      try {
+        if (fs.existsSync(target)) return shared;
+        fs.copyFileSync(occupant, target);
+        fs.rmSync(occupant, { force: true });
+      } catch (_) { return shared; }
+    }
+    for (const suffix of ['.part', '.ytdl']) {
+      try {
+        const sibling = path.join(folder, `${occupantName}${suffix}`);
+        if (fs.existsSync(sibling)) fs.renameSync(sibling, `${target}${suffix}`);
+      } catch (_) { /* the media moved; a stuck sibling is harmless */ }
+    }
+    if (shared && shared.existing === occupant) return { ...shared, existing: target };
+    return shared;
   }
 
   /**
@@ -4604,7 +5045,10 @@ class YtdlpService extends EventEmitter {
         return s === wantStem || (!qualityVariant && s === plain);
       });
     }
+    // Round 25, A3: same Aparat-URL rescue as _existingMedia-
+    // Probe above - a skipped run must not rewrite the thumbnail.
     const vid = (job.sourceId && String(job.sourceId))
+      || aparat.aparatHash(job.url)
       || this._youTubeIdFromUrl(job.url);
     if (!vid) return false;
     const existing = this._findByVideoId(outDir, vid, job);
@@ -4658,7 +5102,12 @@ class YtdlpService extends EventEmitter {
    *     source's duration when the job knows it.
    * A file the run merely found and the verdict rejects is
    * deleted: left in place, the retry would find and trust it
-   * again forever. Margins (75-80%) exist because yt-dlp's
+   * again forever - unless it is the product of a fresh
+   * download that already failed verification once (round 25,
+   * E2: preserveAlready): then the file is kept, the message
+   * carries '(repeated verification failure)', and the queue
+   * fails the row at once instead of looping. Margins (75-80%)
+   * exist because yt-dlp's
    * reported totals are estimates on some sites - a DASH manifest
    * overshot the real bytes by ~18% in the run-D PC verification
    * (2026-12-02), failing a complete 155 MB merge at the old 85%
@@ -4683,6 +5132,13 @@ class YtdlpService extends EventEmitter {
       try { const st = fs.statSync(p); return st.isFile() ? st.size : -1; } catch (_) { return -1; }
     };
     const failIncomplete = (message) => {
+      // Round 25, E2: a rejection under preserveAlready is a
+      // repeat - a fresh download of this job already failed
+      // the same check once, so deleting the file and
+      // downloading it again can only repeat the failure.
+      // Keep the user's file and mark the message so the
+      // queue fails the row at once (HARD_FAILURE).
+      if (v.preserveAlready) return { ok: false, message: `${message} (repeated verification failure)` };
       if (v.sawAlready && file) { try { fs.rmSync(file, { force: true }); } catch (_) { /* ignore */ } }
       return { ok: false, message };
     };
@@ -4696,7 +5152,7 @@ class YtdlpService extends EventEmitter {
         // hand back an older quality's file (round 20, item 2).
         mergedFile = this._findNewestByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
         size = mergedFile ? stat(mergedFile) : -1;
-        if (size < 0) return { ok: false, message: 'the merge finished without leaving its file behind' };
+        if (size < 0) return failIncomplete('the merge finished without leaving its file behind');
       }
       file = mergedFile;
       let expected = 0;
@@ -4773,7 +5229,7 @@ class YtdlpService extends EventEmitter {
           bestPath = this._findNewestByVideoId(v.outDir, this._videoIdForVerify(job, v), job);
           best = bestPath ? stat(bestPath) : -1;
         }
-        if (best < 0) return { ok: false, message: 'the download ended without leaving a file behind' };
+        if (best < 0) return failIncomplete('the download ended without leaving a file behind');
         file = bestPath; size = best;
       } else {
         file = main;
@@ -4805,7 +5261,7 @@ class YtdlpService extends EventEmitter {
         if (job.kind === 'video' && v.mergedPath) {
           const audioPart = partDests.some((d) => /\.(m4a|opus|weba|mp3|aac|ogg|wma)$/i.test(String(d || '')));
           if (audioPart && probe.hasVideo && !probe.hasAudio) {
-            return { ok: false, message: 'the merged file is missing its sound track' };
+            return failIncomplete('the merged file is missing its sound track');
           }
         }
       }
@@ -5375,7 +5831,8 @@ class YtdlpService extends EventEmitter {
       // continued, not restarted - but only when it exists, since
       // -C - against a range-less server fails a fresh download.
       let resumePart = false;
-      try { resumePart = fs.statSync(part).size > 0; } catch (_) { /* fresh */ }
+      let resumeSize = 0;
+      try { resumeSize = fs.statSync(part).size; resumePart = resumeSize > 0; } catch (_) { /* fresh */ }
       const args = [
         '-sS', '-L', '--fail', '--retry', '5', '--retry-delay', '3',
         ...(resumePart ? ['-C', '-'] : []),
@@ -5407,15 +5864,29 @@ class YtdlpService extends EventEmitter {
         if (/error|failed|curl:/i.test(t)) lastError = t.trim().slice(0, 240);
         if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });
       });
-      let lastSize = 0;
+      // Round 25, P6: the row sat at 0% with no sizes for the
+      // whole download - send the size the job already knows
+      // (job.expectedSize, bytes; _verifyFile already holds the
+      // landing to it) as the total, with the pct. With no known
+      // size there is nothing honest to divide by: total/pct stay 0.
+      const totalKb = Math.round((Number(job && job.expectedSize) || 0) / 1024);
+      // Round 25, P6 (P11 sibling): seed the speed baseline from
+      // the resumed .part, so the first tick reports fresh bytes
+      // only instead of the whole resumed prefix as speed.
+      let lastSize = resumeSize;
       let lastAt = Date.now();
       const timer = setInterval(() => {
         try {
           const st = fs.statSync(part);
+          // Round 25, P6 sub-note: emit only when the size moved -
+          // a tick with no new bytes used to refresh lastProgressAt,
+          // so a stalled download never looked stalled.
+          if (st.size === lastSize) return;
           const now = Date.now();
           const speedKb = Math.max(0, Math.round(((st.size - lastSize) / 1024) / Math.max(0.001, (now - lastAt) / 1000)));
           lastSize = st.size; lastAt = now;
-          send({ type: 'progress', downloaded: Math.round(st.size / 1024), total: 0, speed: speedKb });
+          const downloadedKb = Math.round(st.size / 1024);
+          send({ type: 'progress', pct: totalKb > 0 ? Math.min(99, Math.round((downloadedKb / totalKb) * 100)) : 0, downloaded: downloadedKb, total: totalKb, speed: speedKb });
         } catch (_) { /* the .part file appears once data flows */ }
       }, 700);
       child.on('error', (err) => {
@@ -5566,6 +6037,9 @@ class YtdlpService extends EventEmitter {
     const startedAt = Date.now();
     let received = 0;
     let total = 0;
+    // P5 (round 25): speed counts this attempt's bytes only.
+    // received still carries the resumed prefix, which inflates it.
+    let freshKb = 0;
     const get = (u, hops) => {
       if (settled) return;
       if (hops > 5) { fail('too many redirects'); return; }
@@ -5591,6 +6065,7 @@ class YtdlpService extends EventEmitter {
           if (res.statusCode !== 200 && !append) { res.resume(); fail(`HTTP ${res.statusCode}`, true); return; }
           const len = parseInt(res.headers['content-length'] || '0', 10);
           received = append ? resumeAt / 1024 : 0;
+          freshKb = 0;
           total = (append ? resumeAt + len : len) / 1024;
           // Exact byte accounting for the completion check
           // (v6.1.0): the KB floats above drive the progress
@@ -5604,6 +6079,7 @@ class YtdlpService extends EventEmitter {
           res.on('data', (c) => {
             receivedBytes += c.length;
             received += c.length / 1024;
+            freshKb += c.length / 1024;
             const now = Date.now();
             if (total > 0 && now - lastSentAt >= 250) {
               lastSentAt = now;
@@ -5612,7 +6088,7 @@ class YtdlpService extends EventEmitter {
                 type: 'progress',
                 pct: Math.min(99, (received / total) * 100),
                 downloaded: received, total,
-                speed: received / secs, eta: '',
+                speed: freshKb / secs, eta: '',
               });
             }
           });

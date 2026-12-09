@@ -84,8 +84,21 @@ module.exports = {
     save();
   },
   reset() {
-    data_ = {};
-    try { fs.rmSync(file(), { force: true }); } catch (_) { /* ignore */ }
+    // Round 25, settings hunt item 1 (major): the live download
+    // queue ('queueV3') lives in this same file, so deleting
+    // settings.json used to wipe the whole queue - including
+    // half-downloaded jobs whose .part files were left orphaned
+    // on disk - without a word in the confirm dialog. A settings
+    // reset resets settings, not work in progress: like history
+    // (its own store since v4.5), the queue survives it. Only a
+    // well-formed array is kept; anything else is dropped with
+    // the rest.
+    const queue = load().queueV3;
+    data_ = Array.isArray(queue) ? { queueV3: queue } : {};
+    // Rewrite the file instead of deleting it: the app can be
+    // killed between the reset and the next set, and a deleted
+    // file would lose the preserved queue with it.
+    save();
   },
   data: load,
   file,

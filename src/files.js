@@ -385,6 +385,80 @@ function videoIdsFromUrl(url) {
   return out;
 }
 
+/** Query keys that name the visit, not the resource: analytics / share
+ * tokens. Two links that differ only by these point at the same
+ * download, so they are dropped by canonicalJobUrl. Everything else
+ * is kept (and sorted), so signed or otherwise parameterised URLs
+ * that really are different resources stay different. */
+const TRACKING_PARAMS = new Set([
+  'si', 'fbclid', 'gclid', 'gbraid', 'wbraid', 'igshid', 'mc', 'mkt_tok',
+  'yclid', 'dclid', 'vero_id', 'vero_conv', 'srsltid', 'msclkid',
+  'twclid', 'li_fat_id', '_t', '_r',
+]);
+function isTrackingParam(key) {
+  const k = String(key || '').toLowerCase();
+  return k.startsWith('utm_') || TRACKING_PARAMS.has(k);
+}
+
+/**
+ * Round 25, Q25-4: the queue's canonical URL for one job link.
+ *
+ * enqueue() used to compare the raw URL string, so the same video
+ * pasted as `youtu.be/<id>`, `youtube.com/watch?v=<id>&t=30s` or
+ * `www.youtube.com/watch?v=<id>` queued a second row - and pump()
+ * then ran two yt-dlp processes onto one output file / shared
+ * .part. One video must have one canonical shape:
+ *  - YouTube (watch, youtu.be, shorts/live/embed/v, music/m):
+ *    `https://www.youtube.com/watch?v=<id>` - the id alone names
+ *    the video; playlist, timestamp and share parameters do not.
+ *  - Pinterest pin: `https://www.pinterest.com/pin/<id>/`.
+ *  - Everything else: scheme + lowercase host (no `www.`), path
+ *    without a trailing slash, fragment dropped, tracking
+ *    parameters dropped, the rest sorted. A URL that does not
+ *    parse is returned trimmed, as-is.
+ * The canonical form is used ONLY for the duplicate comparison -
+ * the job keeps the URL the user pasted, so the engine, the
+ * history and the display never see a rewritten link.
+ */
+function canonicalJobUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  let u;
+  try { u = new URL(raw); } catch (_) { return raw; }
+  const host = u.hostname.replace(/^www\./, '').toLowerCase();
+  const segs = u.pathname.split('/').filter(Boolean);
+  const isYt = host === 'youtu.be' || host.endsWith('youtube.com')
+    || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com');
+  if (isYt) {
+    let id = u.searchParams.get('v') || '';
+    if (!id && host === 'youtu.be' && segs[0]) id = segs[0];
+    if (!id && (segs[0] === 'shorts' || segs[0] === 'live' || segs[0] === 'embed' || segs[0] === 'v') && segs[1]) id = segs[1];
+    if (id) return `https://www.youtube.com/watch?v=${id}`;
+  }
+  if (host.includes('pinterest.')) {
+    const i = segs.indexOf('pin');
+    if (i >= 0 && segs[i + 1]) return `https://www.pinterest.com/pin/${segs[i + 1]}/`;
+  }
+  const params = new URLSearchParams(u.search);
+  for (const k of [...params.keys()]) {
+    if (isTrackingParam(k)) params.delete(k);
+    else if (isYt && k.toLowerCase() === 'feature') params.delete(k);
+  }
+  params.sort();
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  const qs = params.toString();
+  return `${u.protocol.toLowerCase()}//${host}${u.port ? `:${u.port}` : ''}${path}${qs ? `?${qs}` : ''}`;
+}
+
+/** True when two job links name the same download (Q25-4). Empty
+ * canonical forms never match: two unparseable/empty links are not
+ * the same video just because neither normalises. */
+function sameJobUrl(a, b) {
+  const x = canonicalJobUrl(a);
+  const y = canonicalJobUrl(b);
+  return x !== '' && x === y;
+}
+
 /**
  * Walk a downloads tree (depth 3, like the library listing) and
  * return the orphaned .part files: [{ path, name, size }].
@@ -499,6 +573,28 @@ function deleteOrphanParts(dir, keepIds, keepPaths) {
  * single-folder video has nothing to move, but its
  * same-folder content duplicates are still planned.
  */
+/**
+ * Round 25, Q25-1: the real video id in one name - the LAST
+ * bracket token, after dropping one trailing quality tag
+ * ("[720p]", "[1080p 60]"). One tag only: an id itself can
+ * start with digits + 'p'. Title phrases (whitespace) and
+ * bare years (under five digits) are never ids; '' when no
+ * spaceless token survives. A spaceless word such as
+ * "[Remastered]" cannot be told apart from an id and is
+ * accepted - see the report for that residual.
+ */
+function realVideoId(name) {
+  const tokens = partBracketIds(name || '');
+  if (!tokens.length) return '';
+  if (/^\d+p/i.test(tokens[tokens.length - 1])) tokens.pop();
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const t = String(tokens[i] || '').trim();
+    if (!t || /\s/.test(t) || /^\d{1,4}$/.test(t)) continue;
+    return t;
+  }
+  return '';
+}
+
 function planFolderConsolidation(files) {
   const baseOf = (p) => String(p || '').split(/[\\/]/).pop() || '';
   const dirOf = (p) => {
@@ -508,15 +604,16 @@ function planFolderConsolidation(files) {
   };
   const byId = new Map();
   for (const f of (files || [])) {
-    // Round 24 follow-up (live test, H3b): a filename truncated
-    // before its [id] bracket ("...Mario Kart 64 P [144p].mp4")
-    // carries no id of its own - fall back to the folder name,
-    // which is "<title> [<id>]" for every download folder. A
-    // folder without brackets still yields nothing, as before.
-    let ids = partBracketIds(f.name || '').filter((t) => !/^\d+p$/i.test(t));
-    if (!ids.length) ids = partBracketIds(f.dir || '').filter((t) => !/^\d+p$/i.test(t));
-    if (!ids.length) continue;
-    const id = ids[0];
+    // Round 25, Q25-1: group by the video's REAL id - the last
+    // bracket token of the file name after the quality tag,
+    // else the folder name's ("<title> [<id>]"). The old code
+    // took the FIRST token, so a title phrase ("[Official
+    // Video]") became a fake id and two different videos were
+    // planned into one group, moving one video's file into the
+    // other's folder with no hash check. A name truncated
+    // before its [id] still falls back to its folder.
+    const id = realVideoId(f.name) || realVideoId(baseOf(f.dir || ''));
+    if (!id) continue;
     if (!byId.has(id)) byId.set(id, []);
     byId.get(id).push(f);
   }
@@ -735,6 +832,6 @@ async function deleteDuplicateFiles(dir, deleteGroups) {
   return { deleted, skipped, bytes };
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, isIntermediateMedia, pinnedTitleMax, cappedPinTitle, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders, deleteDuplicateFiles };
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, isIntermediateMedia, pinnedTitleMax, cappedPinTitle, partBracketIds, realVideoId, isOrphanPart, videoIdsFromUrl, canonicalJobUrl, sameJobUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders, deleteDuplicateFiles };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

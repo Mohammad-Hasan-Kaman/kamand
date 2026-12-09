@@ -15,4 +15,5 @@ under their own licenses:
   - PattN (patterniha/PattN) — GPL-3.0. Architecture reference only;
     no PattN code is copied, bundled, or required at runtime.
 
-Full attributions and license texts are in THIRD_PARTY_NOTICES.md.
+Full attributions are in THIRD_PARTY_NOTICES.md; the complete texts of
+the third-party licenses are linked from that file.

@@ -35,6 +35,10 @@ contextBridge.exposeInMainWorld('kaman', {
   // versions / library
   versions: () => ipcRenderer.invoke('app:versions'),
   libraryList: () => ipcRenderer.invoke('library:list'),
+  // Round 25, Q25-5: frame thumbs fill in after the list renders
+  // (library:list returns immediately now); the renderer passes
+  // the thumb-less videos and gets back { [path]: thumbUrl }.
+  libraryFrameThumbs: (files) => ipcRenderer.invoke('library:frameThumbs', files),
   libraryDelete: (p) => ipcRenderer.invoke('library:delete', p),
   libraryScanParts: (keep) => ipcRenderer.invoke('library:scanParts', keep),
   libraryCleanParts: (keep) => ipcRenderer.invoke('library:cleanParts', keep),

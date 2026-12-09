@@ -236,6 +236,9 @@ installer.
   SmartScreen shows an "unknown publisher" warning on first run. That is
   expected; verify the SHA-256 checksum against the release page if you
   want to be sure of the file.
+- **License:** the installer shows a license page before installing.
+  The license files (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`) are
+  installed with the app, in the install folder's `resources` directory.
 - Everything the app needs is bundled: the Aether core, yt-dlp and ffmpeg
   ship inside the installer. No separate downloads, no setup steps.
 

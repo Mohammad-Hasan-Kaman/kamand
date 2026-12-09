@@ -99,3 +99,58 @@ test('state: a complete leftover .tmp store is read when the main file is broken
   });
   assert.equal(JSON.parse(raw.trim()).lang, 'de');
 });
+
+test('state: reset keeps the live download queue, drops the settings (r25 settings hunt item 1)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-state-'));
+  const dir = path.join(home, 'AppData', 'Roaming', 'KamanTube');
+  fs.mkdirSync(dir, { recursive: true });
+  const queue = [{ id: 'q1', status: 'queued', url: 'https://example.com/a' }, { id: 'q2', status: 'paused', url: 'https://example.com/b' }];
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ theme: 'dark', language: 'de', queueV3: queue }), 'utf8');
+  const script = `
+    const s = require(${JSON.stringify(STATE)});
+    s.reset();
+    const out = {
+      queue: s.get('queueV3', null),
+      theme: s.get('theme', 'system'),
+      disk: JSON.parse(require('fs').readFileSync(s.file(), 'utf8')),
+    };
+    console.log(JSON.stringify(out));
+  `;
+  const raw = execFileSync(process.execPath, ['-e', script], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    encoding: 'utf8',
+  });
+  const out = JSON.parse(raw.trim());
+  assert.deepEqual(out.queue, queue);
+  assert.equal(out.theme, 'system');
+  assert.deepEqual(out.disk.queueV3, queue);
+  assert.equal(out.disk.theme, undefined);
+  assert.equal(out.disk.language, undefined);
+});
+
+test('state: reset with no queue, or a non-array queue, leaves an empty store (r25 settings hunt item 1)', () => {
+  for (const stored of [undefined, 'not-an-array', 42]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-state-'));
+    const dir = path.join(home, 'AppData', 'Roaming', 'KamanTube');
+    fs.mkdirSync(dir, { recursive: true });
+    const seed = { theme: 'dark' };
+    if (stored !== undefined) seed.queueV3 = stored;
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(seed), 'utf8');
+    const script = `
+      const s = require(${JSON.stringify(STATE)});
+      s.reset();
+      console.log(JSON.stringify({
+        queue: s.get('queueV3', null),
+        disk: JSON.parse(require('fs').readFileSync(s.file(), 'utf8')),
+      }));
+    `;
+    const raw = execFileSync(process.execPath, ['-e', script], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+    });
+    const out = JSON.parse(raw.trim());
+    assert.equal(out.queue, null, String(stored));
+    assert.equal(out.disk.queueV3, undefined, String(stored));
+    assert.deepEqual(out.disk, {}, String(stored));
+  }
+});

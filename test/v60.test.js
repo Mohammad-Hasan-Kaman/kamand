@@ -25,14 +25,21 @@ const policy = (u) => R.policyForUrl(u, Prov.detect, routeOf);
 /* ---------- item 1: direct-first routing ---------- */
 
 test('routing: a site proven direct stays direct', () => {
-  assert.equal(SD.routeForDomain('vimeo.com'), 'direct');
-  assert.equal(policy('https://vimeo.com/76979871'), 'direct');
+  assert.equal(SD.routeForDomain('www.twitch.tv'), 'direct');
   assert.equal(policy('https://www.twitch.tv/videos/1'), 'direct');
+  assert.equal(SD.routeForDomain('dailymotion.com'), 'direct');
+  assert.equal(policy('https://www.dailymotion.com/video/x1'), 'direct');
 });
 
 test('routing: a tunnel-only site is pinned to the tunnel', () => {
   assert.equal(SD.routeForDomain('imgur.com'), 'tunnel');
   assert.equal(policy('https://imgur.com/a/xyz'), 'tunnel');
+  // r25 V-3: Vimeo is filtered in Iran, so its measured route is
+  // the tunnel - in 'auto' mode a fetch must never pin to direct.
+  assert.equal(SD.routeForDomain('vimeo.com'), 'tunnel');
+  assert.equal(policy('https://vimeo.com/76979871'), 'tunnel');
+  assert.equal(SD.routeForDomain('player.vimeo.com'), 'tunnel');
+  assert.equal(policy('https://player.vimeo.com/video/76979871'), 'tunnel');
 });
 
 test('routing: Iranian hosts are direct', () => {
@@ -60,9 +67,9 @@ test('routing: an unmeasured site stays on the smart default', () => {
   assert.equal(policy('https://totally-unmeasured-site.example/page'), 'auto');
 });
 
-test('routing: route table shape - 463 direct, 5 tunnel, no adult keys', () => {
-  assert.equal(SD.SITE_ROUTE.direct.length, 463);
-  assert.equal(SD.SITE_ROUTE.tunnel.length, 5);
+test('routing: route table shape - 462 direct, 6 tunnel, no adult keys', () => {
+  assert.equal(SD.SITE_ROUTE.direct.length, 462);
+  assert.equal(SD.SITE_ROUTE.tunnel.length, 6);
   for (const k of [...SD.SITE_ROUTE.direct, ...SD.SITE_ROUTE.tunnel]) {
     assert.ok(!Prov.ADULT_SITES.includes(k), `adult key leaked into routes: ${k}`);
   }

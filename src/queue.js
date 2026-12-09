@@ -131,12 +131,60 @@ function retryPlan(job, maxRetries) {
  * hammering. The hard list is deliberately short and certain:
  * HTTP 401/404/410, removed/private/unavailable content, a
  * bot-wall sign-in demand, the built-in filter, an unsupported
- * address. Everything else - the long tail of socket errors,
+ * address, a verification failure that already failed once
+ * after a fresh download (round 25, E2: the engine marks the
+ * repeat, because re-downloading the same file can only fail
+ * the same check again), and a login wall the server states
+ * outright - Vimeo's "The web client only works when
+ * logged-in" (r25 V-2, E4).
+ * Round 25, E4: the definite login / age / region family joins
+ * it - YouTube's age gate ("Sign in to confirm your age"),
+ * a region lock ("The uploader has not made this video
+ * available in your country"), and members-only content
+ * ("Join this channel to get access to members-only
+ * content"). None of these can ever pass on a retry: no
+ * anonymous attempt, on any route, changes the answer - only
+ * a signed-in (or member, or in-country) account does, and
+ * the queue cannot perform that. Before, they were read as
+ * retryable and retryPlanFor re-queued them for ever, burning
+ * one extraction per cycle while the row showed "attempt N"
+ * and the human message in terminalErrorText was never seen.
+ * Everything else - the long tail of socket errors,
  * stalls, 408/429/5xx and fragment failures - is retryable.
+ * Keep the geo wording in sync with isGeoBlocked below: the
+ * renderer lets a geo failure flip routes ONCE (direct-first
+ * to the tunnel, tunnel to direct) before this list makes it
+ * terminal, because the block is per-egress, not per-video.
+ * Round 25, F2: an Instagram 403 is hard too, but ONLY for
+ * Instagram (second argument: the job, or its platform
+ * string). An IG file URL is a SIGNED CDN link - once its
+ * signature expires the server answers 403 and no retry of
+ * the same URL can ever succeed, so retrying it forever only
+ * burns the queue slot; the user must fetch the post again
+ * for a fresh link. Other platforms keep 403 retryable: their
+ * 403s are often a transient wall or rate limit, and the
+ * platform-specific mappers (Play, TikTok 451) own them.
  */
-const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url/i;
-function isRetryableFailure(message) {
-  return !HARD_FAILURE.test(String(message || ''));
+const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url|only works when logged-in|confirm your age|age[- ]restricted|not made this video available in your country|not available in your (country|region)|geo[- ]restricted|members-only|join this channel to get access|repeated verification failure/i;
+function isRetryableFailure(message, jobOrPlatform) {
+  if (HARD_FAILURE.test(String(message || ''))) return false;
+  const platform = typeof jobOrPlatform === 'string' ? jobOrPlatform
+    : (jobOrPlatform && jobOrPlatform.platform);
+  if (platform === 'instagram' && /\b403\b/.test(String(message || ''))) return false;
+  return true;
+}
+
+/**
+ * Round 25, E4: a region lock is a hard failure (see above) but
+ * a per-egress one - the tunnel exit and the direct connection
+ * sit in different countries, so the other route may serve the
+ * same video. The renderer's error handler lets a geo failure
+ * flip routes once before the hard list ends the job; that flip
+ * must not be gated on isRetryableFailure, which now answers
+ * false for geo. Same wording as the geo arm of HARD_FAILURE.
+ */
+function isGeoBlocked(message) {
+  return /not made this video available in your country|not available in your (country|region)|geo[- ]restricted/i.test(String(message || ''));
 }
 
 /**
@@ -215,6 +263,48 @@ function playlistProgress(jobs, playlistId) {
   return { total, done, failed, active, pct: total ? Math.round(pctSum / total) : 0 };
 }
 
-const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, retryPlanFor, autoConcurrencyForSpeed, playlistProgress };
+/**
+ * Validate one persisted queue row on boot (round 25, Q25-2): a single
+ * corrupt entry in `queueV3` used to throw inside the boot restore
+ * loop - a null, a string, a row with no id - so history never loaded
+ * and the boot pump never ran, and even the healthy rows after it were
+ * lost. A row is restorable only when it is an object with a non-empty
+ * string id, a non-empty string url (enqueue never creates a job
+ * without one) and a status the queue state machine knows. Pure: it
+ * takes the stored array and the current insert sequence and returns
+ * { jobs, insertSeq, skipped } - the caller renders the survivors and
+ * the boot goes on. The first row wins a duplicated id; later copies
+ * are skipped, not silently swapped in. An interrupted download stored
+ * as 'downloading'/'merging' comes back as 'queued' - persistQueue
+ * already writes it that way, and the boot pump only starts 'queued'
+ * jobs, so a foreign 'downloading' row would otherwise sit stranded
+ * forever. Priority/seq get the same defaults the old loop applied.
+ */
+const RESTORABLE_JOB_STATUSES = new Set([
+  'queued', 'paused', 'downloading', 'merging',
+  'failed', 'canceled', 'done', 'skipped',
+]);
+function sanitizeRestoredQueue(savedQ, insertSeq) {
+  let seq = Number.isFinite(insertSeq) ? insertSeq : 0;
+  const jobs = [];
+  const seen = new Set();
+  let skipped = 0;
+  for (const j of Array.isArray(savedQ) ? savedQ : []) {
+    if (!j || typeof j !== 'object'
+      || typeof j.id !== 'string' || !j.id
+      || typeof j.url !== 'string' || !j.url.trim()
+      || typeof j.status !== 'string' || !RESTORABLE_JOB_STATUSES.has(j.status)
+      || seen.has(j.id)) { skipped++; continue; }
+    seen.add(j.id);
+    if (!Number.isFinite(j.priority)) j.priority = 0;
+    if (!Number.isFinite(j.seq)) j.seq = ++seq;
+    if (j.seq > seq) seq = j.seq;
+    if (j.status === 'downloading' || j.status === 'merging') j.status = 'queued';
+    jobs.push(j);
+  }
+  return { jobs, insertSeq: seq, skipped };
+}
+
+const queueApi = { priorityOf, seqOf, pickNext, takeNext, movePriority, retryPlan, isRetryableFailure, isGeoBlocked, retryPlanFor, autoConcurrencyForSpeed, playlistProgress, sanitizeRestoredQueue };
 if (typeof module !== 'undefined' && module.exports) module.exports = queueApi;
 if (typeof window !== 'undefined') window.KamanQueue = queueApi;

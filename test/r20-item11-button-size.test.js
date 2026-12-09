@@ -54,6 +54,6 @@ test('item 11: the button shows video + audio for video-only rows, as-is for mux
     'the audio size must come from the info shape');
   assert.ok(appSrc.includes('mkQ(q.formatId,') && appSrc.includes('q.muxed'),
     'the quality loop must pass the muxed flag to the button');
-  assert.ok(appSrc.includes('chosen = { formatId, label, height, size };'),
+  assert.ok(appSrc.includes('chosen = { formatId, label, height, size, fps, hdr, codec };'),
     'chosen.size must stay video-only so videoSizeCap does not double-count the audio');
 });

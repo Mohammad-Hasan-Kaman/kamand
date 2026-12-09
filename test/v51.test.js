@@ -21,7 +21,7 @@ test('tiers: measured counts match the truth table (retest upgrades applied)', (
   const counts = Object.fromEntries(
     Object.entries(SD.SITE_STATUS).map(([k, v]) => [k, v.length]));
   assert.deepEqual(counts, {
-    proven: 468, fetch: 164, login: 30, geo: 8,
+    proven: 467, fetch: 164, login: 31, geo: 8,
     dead: 136, broken: 304, untested: 43,
   });
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -55,7 +55,10 @@ test('tiers: every tier value is one of the seven known tiers', () => {
 });
 
 test('statusForDomain: proven, fetch and login resolve; geo and unknown do not', () => {
-  assert.equal(SD.statusForDomain('vimeo.com'), 'proven');
+  // r25 V-3: Vimeo is login-gated since yt-dlp 2026.11.23 - it is
+  // no longer 'proven' (an anonymous download cannot work).
+  assert.equal(SD.statusForDomain('vimeo.com'), 'login');
+  assert.equal(SD.statusForDomain('www.vimeo.com'), 'login');
   assert.equal(SD.statusForDomain('www.twitch.tv'), 'proven');
   assert.equal(SD.statusForDomain('france.tv'), 'fetch');
   assert.equal(SD.statusForDomain('reddit.com'), 'login');

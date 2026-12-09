@@ -19,11 +19,13 @@ const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
 const providers = require('./src/providers');
 const media = require('./src/media');
 const files = require('./src/files');
+const libraryThumbs = require('./src/library-thumbs');
 const streammatch = require('./src/streammatch');
 const gplay = require('./src/gplay');
 const playclient = require('./src/gplayapi');
 const ig = require('./src/ig');
 const weblogin = require('./src/weblogin');
+const logout = require('./src/logout');
 const github = require('./src/github');
 const pagescan = require('./src/pagescan');
 const state = require('./src/state');
@@ -486,18 +488,35 @@ ipcMain.handle('settings:set', (_e, key, value) => {
   state.set(key, value);
   return true;
 });
-ipcMain.handle('settings:reset', () => {
+ipcMain.handle('settings:reset', async () => {
   state.reset();
-  // A reset means a clean slate (v5.0.4, team review): the
-  // exported cookie files of every login flow used to survive
-  // it on disk. The sessions themselves live in their Chromium
-  // partitions; the plaintext exports do not get to stay.
-  try {
-    const dir = path.join(app.getPath('userData'), 'weblogin-cookies');
-    for (const f of fs.readdirSync(dir)) {
-      if (f.endsWith('.txt')) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) { /* ignore */ } }
-    }
-  } catch (_) { /* no cookie dir yet */ }
+  // A reset means a clean slate (v5.0.4, team review) - and
+  // round 25 found it was not one: the settings file went, but
+  // the login sessions lived on in their persistent partitions
+  // and were rebuilt on the next boot (initWebLogins, and
+  // ig:sessionGet re-reading 'persist:kaman-ig'), so the reset
+  // never logged anybody out while the platformAccounts record
+  // saying "logged in" was already gone. Log every partition
+  // out first, then drop the derived cookie files.
+  //
+  // Order matters: the login windows are closed first, but
+  // their 'closed' handlers poll the partitions and can
+  // re-store a session they still find there - so the stored
+  // Instagram session is cleared only AFTER the partitions
+  // are empty, when a late poll finds no cookies to rebuild
+  // from. The renderer reloads right after this returns, and
+  // its boot-time sessionGet calls then report logged out.
+  try { if (igLoginWin && !igLoginWin.isDestroyed()) igLoginWin.close(); } catch (_) { /* none open */ }
+  for (const w of wlWins.values()) {
+    try { if (w && !w.isDestroyed()) w.close(); } catch (_) { /* none open */ }
+  }
+  await logout.clearAllLoginPartitions(session).catch(() => {});
+  igStoreSession(null);
+  logout.removeDerivedCookieFiles(app.getPath('userData'));
+  igSessionEvent({ loggedIn: false, challenge: false });
+  for (const id of weblogin.PLATFORM_IDS) {
+    wlSessionEvent({ platform: id, loggedIn: false, challenge: false });
+  }
   if (tunnel) tunnel.stop();
   return true;
 });
@@ -1563,6 +1582,9 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
       if (info) return info;
     } catch (e) {
       if (e && e.message === 'ig-account-needed') throw e;
+      // Round 25, F1: a non-account api/v1 failure (no answer / 500 /
+      // invalid JSON) used to be swallowed here and end in a generic timeout.
+      if (e && /^instagram api /.test(e.message)) throw new Error('ig-api-error: ' + e.message);
       // any other api failure falls through to the stock extractor
     }
   }
@@ -1674,7 +1696,14 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   // at the IPC boundary, before the engine ever sees the job. A
   // resolver failure falls through: the engine then reports the
   // extractor error exactly as before (v6.1.3 fix, 2026-12-02).
-  if (job && !job.directMap && aparat.isAparatUrl(job.url)) {
+  // Round 25, A2: as in the engine - a map that is merely present
+  // is not enough, its signed links live ~5 h, so an expired map
+  // resolves again here, at the IPC boundary, before the engine
+  // ever sees the job. A resolver failure falls through: the
+  // engine then reports the extractor error exactly as before
+  // (v6.1.3 fix, 2026-12-02).
+  if (job && aparat.isAparatUrl(job.url)
+    && (!job.directMap || aparat.aparatDirectMapExpired(job.directMap))) {
     try {
       const info = await yt._aparatInfo(job.url);
       if (info && info.directMap) {
@@ -3004,34 +3033,30 @@ ipcMain.handle('library:list', async () => {
   // Frame thumbnails (v4.4): a video with no sidecar image gets a
   // frame grabbed from the video itself (bundled ffmpeg), cached
   // under userData/thumbs by path+size+mtime. Library visuals no
-  // longer depend on any download-time thumbnail choice. Small
-  // pool so a large library does not spawn a ffmpeg storm; misses
-  // simply stay thumb-less this time and retry on the next open.
-  try {
-    const cacheDir = path.join(app.getPath('userData'), 'thumbs');
-    const missing = out.filter((f) => f.kind === 'video' && !f.thumb);
-    if (missing.length && yt && yt.frameThumb) {
-      fs.mkdirSync(cacheDir, { recursive: true });
-      let idx = 0;
-      const worker = async () => {
-        while (idx < missing.length) {
-          const f = missing[idx++];
-          try {
-            const key = crypto.createHash('sha1')
-              .update(`${f.path}|${f.size}|${Math.round(f.mtime)}`).digest('hex');
-            const cached = path.join(cacheDir, key + '.jpg');
-            if (!fs.existsSync(cached)) {
-              const r = await yt.frameThumb(f.path, cached);
-              if (!r || !r.ok) continue;
-            }
-            if (fs.existsSync(cached)) f.thumb = media.fileUrl(cached);
-          } catch (_) { /* one bad file must not fail the listing */ }
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
-    }
-  } catch (_) { /* thumbnails are decoration, never fatal */ }
+  // longer depend on any download-time thumbnail choice.
+  // Round 25, Q25-5: the grab used to run HERE, awaited, for
+  // every missing video with no cap and no memory of failures -
+  // up to 60 s per file, so a library with dozens of thumb-less
+  // videos froze the Library tab for minutes on every open, and
+  // the "consolidate folders" click waited on the same listing
+  // even though its plan needs no thumbnails. The listing now
+  // returns immediately; the renderer asks for frame thumbs
+  // afterwards through `library:frameThumbs` (capped batch,
+  // negative cache, start budget - see src/library-thumbs.js)
+  // and patches them into the rows it already rendered.
   return { dir, files: out };
+});
+ipcMain.handle('library:frameThumbs', async (_e, files) => {
+  try {
+    if (!yt || !yt.frameThumb) return {};
+    const cacheDir = path.join(app.getPath('userData'), 'thumbs');
+    return await libraryThumbs.fillFrameThumbs({
+      cacheDir,
+      files: Array.isArray(files) ? files : [],
+      frameThumb: (p, o) => yt.frameThumb(p, o),
+      fileUrl: (p) => media.fileUrl(p),
+    });
+  } catch (_) { return {}; }
 });
 ipcMain.handle('library:delete', async (_e, p) => {
   if (!p || typeof p !== 'string') return false;

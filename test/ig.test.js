@@ -106,6 +106,55 @@ test('parseMediaInfo: photo post -> one image item, largest candidate', () => {
   });
 });
 
+const VIDEO_POST = {
+  items: [{
+    id: '3412345678901234569_987654',
+    code: 'C9reel1234',
+    media_type: 2,
+    user: { username: 'natgeo' },
+    caption: { text: 'Reel caption' },
+    like_count: 1200,
+    view_count: 45678,
+    comment_count: 89,
+    taken_at: 1765200000,
+    video_duration: 42.5,
+    image_versions2: {
+      candidates: [{ url: 'https://cdn.example/poster.jpg', width: 1080, height: 1920 }],
+    },
+    video_versions: [{ url: 'https://cdn.example/reel.mp4', width: 1080, height: 1920 }],
+  }],
+};
+
+test('parseMediaInfo: F4 reel -> views from view_count, comments from comment_count', () => {
+  const info = IG.parseMediaInfo(VIDEO_POST, 'https://www.instagram.com/reel/C9reel1234/');
+  assert.equal(info.views, 45678);
+  assert.equal(info.comments, 89);
+  assert.equal(info.likes, 1200);
+  assert.equal(info.duration, 42.5);
+  assert.equal(info.items.length, 1);
+  assert.equal(info.items[0].kind, 'video');
+});
+
+test('parseMediaInfo: F4 play_count backs view_count; null counts stay 0 (card hides them)', () => {
+  const playsOnly = JSON.parse(JSON.stringify(VIDEO_POST));
+  delete playsOnly.items[0].view_count;
+  playsOnly.items[0].play_count = 777;
+  assert.equal(IG.parseMediaInfo(playsOnly, 'u').views, 777);
+  // Logged-out answers usually carry null counts: no fake zero
+  // is shown, the card hides the column instead (views/comments 0).
+  const anon = JSON.parse(JSON.stringify(VIDEO_POST));
+  anon.items[0].view_count = null;
+  anon.items[0].play_count = null;
+  anon.items[0].comment_count = null;
+  const info = IG.parseMediaInfo(anon, 'u');
+  assert.equal(info.views, 0);
+  assert.equal(info.comments, 0);
+  // A post with no count fields at all (photo fixture) is 0 too.
+  const photo = IG.parseMediaInfo(PHOTO_POST, 'u');
+  assert.equal(photo.views, 0);
+  assert.equal(photo.comments, 0);
+});
+
 test('parseMediaInfo: versions are every candidate, largest first', () => {
   const info = IG.parseMediaInfo(CAROUSEL, 'https://www.instagram.com/p/C9car0usel/');
   assert.deepEqual(info.items[1].versions, [

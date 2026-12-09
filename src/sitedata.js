@@ -1319,7 +1319,7 @@ const SITE_STATUS = {
   "trtcocukvideo", "tubetugraz", "tubetugrazseries", "tumblr", "tunein", "tv2playhu", "tv2playserieshu", "tv5unis",
   "tvnoe", "tvopengr", "tvw", "twitch", "twitter", "ulizaplayer", "ulizaportal", "unitednationswebtv",
   "videa", "videoarnessi", "videokenplayer", "vidio", "vidiolive", "vidiopremier", "vidlii", "vidly",
-  "vidyard", "vimeo", "visir", "vk", "vkplay", "vkplaylive", "vmtiktok", "vocaroo",
+  "vidyard", "visir", "vk", "vkplay", "vkplaylive", "vmtiktok", "vocaroo",
   "volejtv", "washingtonpost", "wdrelefant", "webarchive", "webofstories", "webofstoriesplaylist", "weibo", "weibouser",
   "weibovideo", "wetv", "wetvseries", "weverse", "weverselive", "weverselivetab", "weversemedia", "weversemediatab",
   "weversemoment", "whyp", "wikimediaorg", "wistia", "wistiachannel", "wistiaplaylist", "wsj", "wsjarticle",
@@ -1353,7 +1353,7 @@ const SITE_STATUS = {
   "animalplanet", "dangalplay", "destinationamerica", "douyin", "dropout", "dropoutseason", "eplus", "espn",
   "espnarticle", "floatplane", "floatplanechannel", "hotstar", "hotstarprefix", "ixigua", "laxarxames", "learningonscreen",
   "peloton", "qdance", "reddit", "sauceplus", "saucepluschannel", "stageplusvodconcert", "tennistv", "travelchannel",
-  "vtm", "watchespn", "wrestleuniverse", "zaiko", "zaikoeticket", "zan",
+  "vimeo", "vtm", "watchespn", "wrestleuniverse", "zaiko", "zaikoeticket", "zan",
   ],
   geo: [
   "hollywoodreporter", "hollywoodreporterplaylist", "mxplayer", "nationalgeographictv", "nbcolympics", "southparkde", "southparklat", "vh1com",
@@ -1496,6 +1496,11 @@ function isCataloguedDomain(host) {
  * through the app's separate connection. Direct wins when a
  * domain has both. Sites with no proven download have no
  * route entry - the smart default decides for them.
+ * Exception (r25, V-3): vimeo has no proven download at all -
+ * it is login-gated since yt-dlp 2026.11.23 - but its host is
+ * filtered in Iran, so the tunnel is the only route that can
+ * reach it; the entry records reachability, not a proven
+ * download. Revisit it when a signed-in download is proven.
  */
 const SITE_ROUTE = {
   direct: [
@@ -1551,7 +1556,7 @@ const SITE_ROUTE = {
   "theweatherchannel", "tiktok", "tokfm", "toutiao", "trtcocukvideo", "tubetugraz", "tubetugrazseries", "tumblr",
   "tunein", "tv2playhu", "tv2playserieshu", "tv5unis", "tvnoe", "tvopengr", "tvw", "twitch",
   "twitter", "ulizaplayer", "ulizaportal", "unitednationswebtv", "videa", "videoarnessi", "videokenplayer", "vidio",
-  "vidiolive", "vidiopremier", "vidly", "vidyard", "vimeo", "visir", "vk", "vkplay",
+  "vidiolive", "vidiopremier", "vidly", "vidyard", "visir", "vk", "vkplay",
   "vkplaylive", "vmtiktok", "vocaroo", "volejtv", "washingtonpost", "wdrelefant", "webarchive", "webofstories",
   "webofstoriesplaylist", "weibo", "weibouser", "weibovideo", "wetv", "wetvseries", "weverse", "weverselive",
   "weverselivetab", "weversemedia", "weversemediatab", "weversemoment", "whyp", "wikimediaorg", "wistia", "wistiachannel",
@@ -1559,7 +1564,7 @@ const SITE_ROUTE = {
   "youtube", "youtubelivestreamembed", "youtubeytbe", "zdf", "zhihu", "zoom", "zype",
   ],
   tunnel: [
-  "bloomberg", "imgur", "mellowfan", "newgrounds", "vidlii",
+  "bloomberg", "imgur", "mellowfan", "newgrounds", "vidlii", "vimeo",
   ],
 };
 const _routeByKey = new Map();

@@ -114,9 +114,34 @@ test('isRetryableFailure: network cuts resume, hard failures stop (v6.0.0)', () 
   for (const m of ['HTTP 404', 'HTTP 410', 'HTTP 401',
     'ERROR: Video unavailable', 'ERROR: Private video',
     'This video has been removed', "Sign in to confirm you're not a bot",
-    'blocked by the built-in filter', 'Unsupported URL']) {
+    'blocked by the built-in filter', 'Unsupported URL',
+    // Round 25, E4: the definite login / age / region family.
+    'ERROR: [vimeo] 76979871: The web client only works when logged-in',
+    'ERROR: [youtube] abc123: Sign in to confirm your age',
+    'ERROR: [youtube] abc123: The uploader has not made this video available in your country',
+    'ERROR: [youtube] abc123: Join this channel to get access to members-only content']) {
     assert.equal(Q.isRetryableFailure(m), false, m);
   }
+});
+
+test('isRetryableFailure: an Instagram 403 is hard - the signed CDN link expired (round 25, F2)', () => {
+  // Every shape a 403 reaches the queue in: curl's raw text, the
+  // Node fallback's "HTTP 403", the session fetch's "HTTP 403".
+  const shapes = ['curl: (22) The requested URL returned error: 403',
+    'HTTP 403', 'Status: 403'];
+  for (const m of shapes) {
+    assert.equal(Q.isRetryableFailure(m, job('ig', { platform: 'instagram' })), false, m);
+    assert.equal(Q.isRetryableFailure(m, 'instagram'), false, m);
+    // The same 403 on any other platform stays retryable - only
+    // Instagram's file URLs are signed links that die for good.
+    assert.equal(Q.isRetryableFailure(m, job('yt', { platform: 'youtube' })), true, m);
+    assert.equal(Q.isRetryableFailure(m), true, m);
+  }
+  // And a retry plan built on it never re-queues the dead link.
+  const ig = job('ig', { platform: 'instagram' });
+  const plan = Q.retryPlanFor(ig,
+    Q.isRetryableFailure('curl: (22) The requested URL returned error: 403', ig));
+  assert.equal(plan.retry, false);
 });
 
 test('retryPlanFor: a retryable failure re-queues without any cap (v6.0.0)', () => {

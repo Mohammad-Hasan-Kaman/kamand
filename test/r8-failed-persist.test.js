@@ -30,7 +30,7 @@ test('failed row: enqueueFailedRow persists the queue', () => {
   // batch-paste comment that opens enqueueBatch.
   const body = fnBody(app,
     'function enqueueFailedRow(url, message) {',
-    'async function enqueueBatch(urls) {');
+    'async function enqueueBatch(urls, onProgress) {');
   assert.ok(body.includes('persistQueue()'),
     'enqueueFailedRow must call persistQueue() so the failed row is written to disk');
 });
@@ -48,7 +48,7 @@ test('failed row: every enqueueFailedRow call site goes through the fix', () => 
   // persistQueue() itself - the single call at the end of
   // enqueueFailedRow covers all of them.
   const batch = fnBody(app,
-    'async function enqueueBatch(urls) {',
+    'async function enqueueBatch(urls, onProgress) {',
     'Several links at once');
   const sites = batch.match(/enqueueFailedRow\(/g) || [];
   assert.equal(sites.length, 5, 'expected 5 enqueueFailedRow call sites in enqueueBatch');

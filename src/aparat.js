@@ -92,6 +92,11 @@ function parseAparatChannelVideos(json) {
     if (!it || it.type !== 'Video' || !it.attributes || !it.attributes.uid) continue;
     const a = it.attributes;
     byId.set(String(it.id), {
+      // Round 25, A3: the included Video item's own id is the
+      // NUMERIC video id (e.g. '14294447') - the same id the
+      // single-video API returns as v.id. The hash (uid) names
+      // the URL, the numeric id names the on-disk [id] folder.
+      id: String(it.id),
       uid: String(a.uid),
       title: String(a.title || ''),
       duration: Number(a.duration) || 0,
@@ -191,4 +196,53 @@ function parseAparatInfo(json, pageUrl) {
   };
 }
 
-module.exports = { aparatHash, isAparatUrl, parseAparatInfo, aparatChannelUser, isAparatChannelUrl, parseAparatChannelVideos, parseAparatChannelProfile };
+/**
+ * Round 25, A2: the direct URLs in file_link_all are signed -
+ * their `wmsAuthSign` query value is a JWT whose `exp` claim
+ * is the link's death (verified 2026-12-09: ~5 h from fetch).
+ * A job fetched hours ago - a crowded queue, a pause, a
+ * relaunch restore - therefore dies with a CDN 403 on a URL
+ * that was valid when it was queued. These helpers read that
+ * expiry WITHOUT verifying the signature (expiry is the only
+ * claim ever read); anything unparsable yields null, i.e.
+ * "unknown", never an exception.
+ */
+
+/** Epoch-ms expiry of one signed Aparat URL, or null when the URL carries no readable wmsAuthSign exp. */
+function aparatSignedUrlExpiry(url) {
+  try {
+    const token = new URL(String(url || '')).searchParams.get('wmsAuthSign');
+    if (!token) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(
+      parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    const exp = Number(payload && payload.exp);
+    if (!Number.isFinite(exp) || exp <= 0) return null;
+    return exp * 1000;
+  } catch (_) { return null; }
+}
+
+/** Earliest expiry (epoch ms) across a directMap, or null when no URL in it carries a readable expiry. */
+function aparatDirectMapExpiry(directMap) {
+  if (!directMap || typeof directMap !== 'object') return null;
+  let earliest = null;
+  for (const url of Object.values(directMap)) {
+    const exp = aparatSignedUrlExpiry(url);
+    if (exp !== null && (earliest === null || exp < earliest)) earliest = exp;
+  }
+  return earliest;
+}
+
+// A link counts as expired a little before it really dies, so a
+// download never starts on a URL that expires mid-transfer.
+const APARAT_SIGNED_LINK_REFRESH_MARGIN_MS = 10 * 60 * 1000;
+
+/** True when a directMap's earliest signed link is expired (or dies within the margin). Unknown expiry is NOT expired. */
+function aparatDirectMapExpired(directMap, marginMs = APARAT_SIGNED_LINK_REFRESH_MARGIN_MS) {
+  const exp = aparatDirectMapExpiry(directMap);
+  if (exp === null) return false;
+  return exp - (Number(marginMs) || 0) <= Date.now();
+}
+
+module.exports = { aparatHash, isAparatUrl, parseAparatInfo, aparatChannelUser, isAparatChannelUrl, parseAparatChannelVideos, parseAparatChannelProfile, aparatSignedUrlExpiry, aparatDirectMapExpiry, aparatDirectMapExpired, APARAT_SIGNED_LINK_REFRESH_MARGIN_MS };

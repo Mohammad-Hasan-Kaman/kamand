@@ -328,6 +328,12 @@ function parseMediaInfo(json, pageUrl) {
     uploader: (root.user && root.user.username) || '',
     description: caption,
     likes: Number(root.like_count) || 0,
+    // F4 (round 25): views + comments - the api/v1 answer carries
+    // view_count (reels/video) or play_count, and comment_count.
+    // Logged-out answers usually carry null, so 0 here means
+    // "not given" and the card hides the column (never a fake 0).
+    views: Number(root.view_count) || Number(root.play_count) || 0,
+    comments: Number(root.comment_count) || 0,
     uploadDate,
     duration: Number(root.video_duration) || 0,
     thumb: first ? first.url : (items[0] && items[0].thumb) || '',

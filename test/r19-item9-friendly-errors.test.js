@@ -19,7 +19,9 @@ const path = require('node:path');
 
 const i18n = require('../src/i18n');
 
-const appSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8')
+  // The tree ships CRLF; normalize so the '\n}\n' terminator in extract() matches on either ending.
+  .replace(/\r\n/g, '\n');
 
 // Both mappers end with a closing brace at column 0; the first
 // such brace after the function start is the function's end.

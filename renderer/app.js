@@ -314,11 +314,19 @@ async function persistQueue() {
   // --continue, exactly like a same-session retry.
   const snap = [...jobs.values()]
     .filter((j) => ['queued', 'paused', 'downloading', 'merging', 'failed', 'canceled'].includes(j.status))
-    .map((j) => ({
-      ...j,
-      status: (j.status === 'downloading' || j.status === 'merging') ? 'queued' : j.status,
-      pct: 0, speedKb: 0, eta: '',
-    }));
+    .map((j) => {
+      // Round 25, P4: only pct was zeroed, so a job restarting
+      // at boot read "0%" next to the old attempt's sizes (the
+      // starting state needs both counters at zero). Idle rows
+      // keep their bytes; resumeJob resets them on retry.
+      const restarts = j.status === 'queued' || j.status === 'downloading' || j.status === 'merging';
+      return {
+        ...j,
+        status: (j.status === 'downloading' || j.status === 'merging') ? 'queued' : j.status,
+        pct: 0, speedKb: 0, eta: '',
+        ...(restarts ? { downloadedKb: 0, totalKb: 0, speedEma: 0 } : {}),
+      };
+    });
   try { await K.settingSet('queueV3', snap); } catch (_) { /* non-fatal */ }
 }
 async function persistHistory() {
@@ -448,8 +456,15 @@ function enqueue(input) {
   // compare against the stored shape, or the same track queues twice.
   const effScKind = FL.soundCloudKind(input.originUrl || url, input.infoType);
   const effFormatId = (effScKind && (input.kind || 'video') === 'video') ? 'audio' : formatId;
+  // Round 25, Q25-4: the duplicate check compares canonical URLs,
+  // not the raw string - youtu.be/<id>, watch?v=<id>&t=30s and
+  // www.youtube.com/watch?v=<id> are the same video, and queuing
+  // it twice ran two yt-dlp processes onto one output file / shared
+  // .part. The job keeps the URL the user pasted; only the
+  // comparison is canonicalised (FL.sameJobUrl, src/files.js).
+  const sameUrl = (a, b) => (FL.sameJobUrl ? FL.sameJobUrl(a, b) : a === b);
   for (const j of jobs.values()) {
-    if (j.url === url && j.formatId === effFormatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
+    if (sameUrl(j.url, url) && j.formatId === effFormatId && ['queued', 'downloading', 'merging', 'paused'].includes(j.status)) {
       dupJobs.add(j); // already there - the caller words the toast
       go('queue');
       return j;
@@ -465,14 +480,14 @@ function enqueue(input) {
     // disk copy was deleted needs the row deleted first (the
     // per-row delete exists for that) - a deliberate trade-off,
     // recorded in the round-23 report.
-    if (j.url === url && j.formatId === effFormatId && ['canceled', 'failed'].includes(j.status)) {
+    if (sameUrl(j.url, url) && j.formatId === effFormatId && ['canceled', 'failed'].includes(j.status)) {
       j.status = 'queued'; j.error = ''; j.pct = 0; j.downloadedKb = 0; j.eta = ''; j.speedKb = 0; j.speedEma = 0; j.frozen = false; j.phase = '';
       j.retryCount = 0; j.retryAt = 0; j.userCanceled = false; j.routeUsed = undefined;
       paintJob(j); persistQueue(); pump();
       go('queue');
       return j;
     }
-    if (j.url === url && j.formatId === effFormatId && ['done', 'skipped'].includes(j.status)) {
+    if (sameUrl(j.url, url) && j.formatId === effFormatId && ['done', 'skipped'].includes(j.status)) {
       dupJobs.add(j); // already there - the caller words the toast
       go('queue');
       return j;
@@ -497,6 +512,13 @@ function enqueue(input) {
     // check - never the format selector (see
     // _qualityVariantForDownload in src/yt.js).
     requestedHeight: input.requestedHeight || 0,
+    // Round 25, YT-SKIP-2: the row's fps/HDR/codec ride the job
+    // next to its height, so the engine's skip decision can tell
+    // a 1080p30 file from a 1080p60 request. 0 / null / '' all
+    // mean 'unknown' - 'best', playlist rows and pre-fix jobs.
+    requestedFps: input.requestedFps || 0,
+    requestedHdr: input.requestedHdr === true ? true : (input.requestedHdr === false ? false : null),
+    requestedCodec: input.requestedCodec || '',
     platform: platformKey,
     thumb: input.thumb || '', kind: input.kind || 'video',
     formatId, formatLabel: input.formatLabel || '',
@@ -739,6 +761,9 @@ async function pump() {
             kind: (j.scKind && j.kind === 'video') ? 'audio' : j.kind,
             maxHeight: j.maxHeight || undefined,
             requestedHeight: j.requestedHeight || undefined,
+            requestedFps: j.requestedFps || undefined,
+            requestedHdr: j.requestedHdr ?? undefined,
+            requestedCodec: j.requestedCodec || undefined,
             formatId: j.formatId === 'best' ? 'best' : j.formatId,
             subLang: j.subLang || undefined,
             subLangs: j.subLangs && j.subLangs.length ? j.subLangs : undefined,
@@ -750,6 +775,13 @@ async function pump() {
             rateLimitKb: j.rateLimitKb || 0,
             cookiesBrowser: j.cookiesBrowser || undefined,
             cookiesFile: j.cookiesFile || undefined,
+            // Round 25, V-1 (blocker): the in-app login rides the
+            // job as webLogin (jobOptions/accountOpts) and main
+            // turns it into the derived cookies file - but the
+            // pump never sent it, so every weblogin download ran
+            // anonymously and Vimeo (login mandatory since round
+            // 8) died on 'The web client only works when logged-in'.
+            webLogin: j.webLogin || undefined,
             outDir: j.outDir || downloadsDir,
             fileName: j.fileName || undefined,
             // Page-scan jobs must reach the engine flagged, or their
@@ -795,6 +827,10 @@ async function pump() {
           if (/tunnel-unavailable/.test(String(e && e.message || e))) {
             j.status = 'queued'; j.retryCount = (j.retryCount || 0) + 1;
             j.retryAt = Date.now() + 15000; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+            // Round 25, P4: this re-queue kept the previous
+            // attempt's counters ("54%" through the backoff, no
+            // starting state on the next attempt). Reset like resumeJob.
+            j.pct = 0; j.downloadedKb = 0; j.totalKb = 0; j.frozen = false; j.phase = '';
             paintJob(j); persistQueue(); updateOverall();
             setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, 15250);
           } else {
@@ -835,17 +871,26 @@ async function pump() {
 // Round 22, N3: the 120 s window was not enough - pin 498's
 // video finished ~7 minutes after its image skipped, so the pin
 // still shows two entries. Entries of DIFFERENT kinds for the
-// same URL are the two halves of one pin, so they merge however
-// far apart they finish: the merge searches the whole list for
-// the newest same-URL entry of the other kind (video vs image
-// only - a video and its audio twin are two deliberate downloads,
-// not one pin) and moves the merged entry to the top. Both kinds
+// same URL are the two halves of one pin, so they merge while
+// the pin is still one ongoing download: within PIN_WINDOW_MS
+// of the existing entry, or while that entry is still
+// 'skipped' (its first half landed but the second half - e.g.
+// a long video finishing after its image skipped - has not).
+// Round 25, Q25-3: the N3 merge had NO time cap at all, so a
+// genuine re-download 8 hours later was swallowed into the old
+// entry and left no record of its own. Once the entry records
+// a completed pin ('done'), a later cross-kind arrival is a
+// fresh download and gets its own entry. PIN_WINDOW_MS is 30
+// minutes, not 120 s: the halves can finish ~7 minutes apart,
+// and a slow second half must still merge - the cap only has
+// to separate "same session" from "hours later". Both kinds
 // must be known: entries written before this change carry no
 // kind and keep the window rule below, so same-kind pairs still
 // need the 120 s window and a genuine re-download minutes later
 // stays its own entry.
 function mergeHistoryEntry(list, entry, nowMs) {
   const WINDOW_MS = 120000;
+  const PIN_WINDOW_MS = 1800000; // 30 minutes, round 25 Q25-3
   const rank = (s) => ({ done: 3, failed: 2, skipped: 1 }[s] || 0);
   const items = Array.isArray(list) ? list.slice() : [];
   const now = Number(nowMs) || Date.now();
@@ -863,10 +908,20 @@ function mergeHistoryEntry(list, entry, nowMs) {
   if (entry && entry.kind) {
     const idx = items.findIndex((it) => it && it.url === entry.url && it.kind && pinPair(it.kind, entry.kind));
     if (idx >= 0) {
-      mergeInto(idx);
-      const [row] = items.splice(idx, 1);
-      items.unshift(row);
-      return items.slice(0, 200);
+      // Round 25, Q25-3: the pin halves merge only while the pin
+      // is still one ongoing download - inside the pin window,
+      // or while the old entry is still 'skipped' (its second
+      // half has not landed yet). A completed pin hours old
+      // does not swallow a genuine re-download: fall through
+      // to the window rule / a fresh entry below.
+      const old = items[idx];
+      const fresh = (now - Number(old.when || 0)) <= PIN_WINDOW_MS;
+      if (fresh || old.status === 'skipped') {
+        mergeInto(idx);
+        const [row] = items.splice(idx, 1);
+        items.unshift(row);
+        return items.slice(0, 200);
+      }
     }
   }
   const top = items[0];
@@ -925,6 +980,13 @@ function terminalErrorText(j, em) {
   // clients. A timeout is a slow fetch, not a wrong link.
   if (/tunnel-unavailable/.test(em)) return T.errTunnelNotReady || em.slice(0, 240);
   if (/451|Unavailable For Legal Reasons/.test(em) && ((j && j.platform === 'tiktok') || /TikTok/i.test(em))) return T.errTikTokBlocked || em.slice(0, 240);
+  // Round 25, F2: an Instagram CDN link is signed - a 403 means
+  // the signature expired (the queued URL went stale across an
+  // app restart or hours of waiting), not a broken connection;
+  // say so plainly instead of showing curl's raw "error: 403".
+  if (j && j.platform === 'instagram' && /\b403\b/.test(em)) {
+    return T.errIgLinkExpired || em.slice(0, 240);
+  }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
   if (/No video formats found/i.test(em)) {
     return ((j && j.platform === 'pinterest') || /Pinterest/i.test(em))
@@ -934,8 +996,17 @@ function terminalErrorText(j, em) {
   if (/timed out|ETIMEDOUT|\btimeout\b/i.test(em)) return T.errFetchTimeout || em.slice(0, 240);
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
   if (/^rename-failed/.test(em)) return T.renameFailedHint || em.slice(0, 240);
+  // Round 25, E4: the age gate shares the "Sign in to confirm"
+  // wording with the bot wall, but waiting never fixes it - only
+  // a signed-in account does. It gets its own message, never the
+  // bot-check hint (same split as friendlyError / YT-AGE-1).
+  if (/confirm your age|age[- ]restricted|age[- ]gated|age verification/i.test(em)) return T.ageGateNeeded || em.slice(0, 240);
   if (/Sign in to confirm|not a bot/i.test(em)) return T.botCheckHint || em.slice(0, 240);
-  if (/login required|sign in|cookies/i.test(em) && !j.cookiesBrowser && !j.cookiesFile) {
+  // Round 25, E4: a region lock is terminal now (see queue.js),
+  // so the row must say so in the user's words instead of
+  // leaking the raw extractor sentence.
+  if (/not made this video available in your country|not available in your (country|region)|geo[- ]restricted/i.test(em)) return T.errGeoBlocked || em.slice(0, 240);
+  if (/login required|sign in|cookies|only works when logged-in|members-only|join this channel/i.test(em) && !j.cookiesBrowser && !j.cookiesFile) {
     return T.loginNeededHint || em.slice(0, 240);
   }
   return em.slice(0, 240);
@@ -1055,7 +1126,12 @@ K.onYtEvent((e) => {
     // separate connection and tries again there. A hard failure
     // (the file is gone) does not flip - the other route would
     // meet the same answer.
-    if (!j.routeFlipped && j.routePolicy === 'direct-first' && Q.isRetryableFailure(e.message)) {
+    // Round 25, E4: a geo failure is hard (isRetryableFailure
+    // says false) yet per-egress - the tunnel exit sits in
+    // another country, so direct-first still earns its one flip
+    // to the tunnel here. After the flip the hard list ends
+    // the job instead of re-queueing it for ever.
+    if (!j.routeFlipped && j.routePolicy === 'direct-first' && (Q.isRetryableFailure(e.message, j) || Q.isGeoBlocked(e.message))) {
       j.routeFlipped = true;
       j.forceTunnel = true;
       j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
@@ -1081,7 +1157,7 @@ K.onYtEvent((e) => {
     // and runs. A job the user cancelled never reaches here as
     // 'downloading', and retryPlanFor refuses cancelled jobs
     // outright.
-    const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message));
+    const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message, j));
     if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
       j.retryCount = plan.attempt;
       j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
@@ -1708,7 +1784,7 @@ function mountPreview(mount, info, sourceUrl) {
   // "Best quality" hides what will really be downloaded.
   const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
   const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
-  let chosen = { formatId: 'best', label: bestLabel, height: topHeight, size: 0 };
+  let chosen = { formatId: 'best', label: bestLabel, height: topHeight, size: 0, fps: 0, hdr: null, codec: '' };
   // Round 20, item 11: the button used to show the video-only
   // size, but the download merges the best audio track too - the
   // label is the size of the FILE the user will get, video plus
@@ -1716,7 +1792,7 @@ function mountPreview(mount, info, sourceUrl) {
   // stays video-only: videoSizeCap adds the audio itself, and a
   // display sum stored here would count it twice.
   const audioSize = (info.audio && info.audio.size) || 0;
-  const mkQ = (formatId, label, size, estimated, height, muxed) => {
+  const mkQ = (formatId, label, size, estimated, height, muxed, fps, hdr, codec) => {
     const displaySize = size ? (muxed ? size : size + audioSize) : 0;
     const b = document.createElement('button');
     b.className = 'q-opt' + (formatId === chosen.formatId ? ' selected' : '');
@@ -1724,7 +1800,7 @@ function mountPreview(mount, info, sourceUrl) {
     // real filesize reported) carry a '~', like other download tools.
     b.innerHTML = `${esc(label)}${displaySize ? `<small>${estimated ? '~' : ''}${esc(fmtBytes(displaySize / 1024))}</small>` : ''}`;
     b.addEventListener('click', () => {
-      chosen = { formatId, label, height, size };
+      chosen = { formatId, label, height, size, fps, hdr, codec };
       qsAll('.q-opt', qList).forEach((x) => x.classList.remove('selected'));
       b.classList.add('selected');
       // The pick is this download's choice only (v4.10): nothing
@@ -1736,10 +1812,10 @@ function mountPreview(mount, info, sourceUrl) {
     // 'Best' names the actual top height (owner's request) AND
     // carries it: a re-download at best must be able to tell the
     // engine it asked for that height (round 12, item 2).
-    mkQ('best', bestLabel, 0, false, topHeight);
+    mkQ('best', bestLabel, 0, false, topHeight, false, 0, null, '');
     // A combined format with no height (TikTok's 'download'
     // fallback) is the best available, not "0p".
-    for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height, q.muxed);
+    for (const q of quals) mkQ(q.formatId, (q.height || 0) > 0 ? q.height + 'p' + (q.fps > 30 ? ' ' + q.fps : '') + (q.hdr ? ' HDR' : '') : (T.qualityBest || ''), q.size, q.sizeEstimated, q.height, q.muxed, q.fps || 0, q.hdr || false, q.codec || '');
     qsAll('.q-opt', qList).forEach((x) => x.classList.toggle('selected', x.textContent.startsWith(chosen.label)));
     // Round 18, item 5: when the video simply has no 1080p,
     // say so outright. The human test (round 17) polled the
@@ -1788,6 +1864,12 @@ function mountPreview(mount, info, sourceUrl) {
     // behind by the [id] in its folder name.
     sourceId: info.id || undefined,
     useAccount: sessSel ? sessSel.value !== 'off' : undefined,
+    // Round 25, V-1 note: a detail page whose fetch rode the
+    // scan session (detailScanHosts, set by the login offer)
+    // must download on that session too - the pump already
+    // forwards fromScan, but base() never set it, so the
+    // post-scan-login download ran anonymously.
+    ...(detailScanHosts.has(scanHostOf(sourceUrl)) ? { fromScan: true } : {}),
   });
   // Round 17, item 2: the size sum of the formats this download
   // will fetch - the chosen video row plus the best audio track -
@@ -1827,7 +1909,7 @@ function mountPreview(mount, info, sourceUrl) {
     return v + ((row && row.muxed) ? 0 : a);
   };
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined, sizeCap: videoSizeCap() || undefined, expectedTotal: videoExpectedTotal() || undefined }));
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: chosen.formatId, formatLabel: chosen.label, requestedHeight: chosen.height || undefined, requestedFps: chosen.fps || undefined, requestedHdr: chosen.hdr ?? undefined, requestedCodec: chosen.codec || undefined, sizeCap: videoSizeCap() || undefined, expectedTotal: videoExpectedTotal() || undefined }));
     go('queue');
   });
   qs('[data-role="audio"]', wrap).addEventListener('click', () => {
@@ -1979,7 +2061,7 @@ function mountPlaylist(mount, info, sourceUrl) {
     const eKind = FL.soundCloudKind(sourceUrl, 'track');
     const eKindLabel = eKind === 'playlist' ? T.scPlaylist || '' : (eKind === 'track' ? T.scTrack || '' : '');
     row.innerHTML = `
-      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(eTitle)}" data-thumb="${esc(e.thumb || '')}" data-duration="${e.duration || 0}">
+      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(eTitle)}" data-thumb="${esc(e.thumb || '')}" data-duration="${e.duration || 0}" data-vid="${esc(e.videoId || '')}">
       ${e.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
         <span class="row-title bidi">${esc(eTitle)}</span>
@@ -2009,6 +2091,13 @@ function mountPlaylist(mount, info, sourceUrl) {
       const j = enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
         platform, kind: 'video', formatId: 'best', playlistId: pid,
+        // Round 25, A3: the row's numeric video id. Without
+        // it the engine's skip/variant probe has no id for an
+        // Aparat URL (_youTubeIdFromUrl rescues nothing here),
+        // so a 720p re-download of a 240p file was reported
+        // 'already downloaded'. Only Aparat channel entries
+        // carry videoId.
+        sourceId: b.dataset.vid || undefined,
         playlistTitle: info.title || '', originUrl: sourceUrl, infoType: 'track',
         duration: parseFloat(b.dataset.duration) || 0,
         subDir: plDir, thumbMode: plThumb,
@@ -2110,7 +2199,9 @@ function mountIg(mount, info, sourceUrl) {
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
+        ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
         ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.comments ? `<span>${esc(T.comments)}: ${fmtViews(info.comments)}</span>` : ''}
         ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
         ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
@@ -2197,8 +2288,8 @@ function mountIg(mount, info, sourceUrl) {
 /**
  * One image item of a pick-list card (a Pinterest pin's picture,
  * one photo of an X post) as a queue job: the item's own photo URL
- * through its direct map, its own formatId and sourceId. An X
- * post's photos share one page URL and one title, so the per-photo
+ * through its direct map, its own formatId, sourceId and title.
+ * An X post's photos share one page URL, so the per-photo
  * ids are what keep the queue's duplicate check - same URL + same
  * formatId - from collapsing four photos into one job, and what
  * keep the four downloads from landing on the same file name.
@@ -2207,7 +2298,10 @@ function mountIg(mount, info, sourceUrl) {
  */
 function enqueuePinImageItem(info, item, sourceUrl) {
   return enqueue({
-    url: info.url || sourceUrl, title: info.title, platform: info.platform || 'pinterest',
+    // Round 25, X1: the item's own title when it has one, so the
+    // four photos of one X post land as distinct jobs (Photo 1..4).
+    // Pinterest items carry the pin title, same as info.title.
+    url: info.url || sourceUrl, title: item.title || info.title, platform: info.platform || 'pinterest',
     thumb: item.thumb || info.thumb, kind: 'image',
     formatId: item.formatId || 'pinterest-0',
     formatLabel: T.typeImage, sourceId: item.sourceId || info.id || '',
@@ -2247,7 +2341,7 @@ function mountPin(mount, info, sourceUrl) {
         ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
         ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
-        ${info.description ? `<p class="page-sub bidi">${esc(info.description.slice(0, 280))}</p>` : ''}
+        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
       </div>
     </div>
     <div class="pl-toolbar">
@@ -2314,6 +2408,9 @@ function mountPin(mount, info, sourceUrl) {
           thumb: item.thumb || info.thumb, kind: 'video', formatId,
           formatLabel: label, duration: item.duration || info.duration || 0,
           requestedHeight: pHeight || undefined, sourceId: info.id || undefined,
+          requestedFps: (pPicked && pPicked.fps) || undefined,
+          requestedHdr: (pPicked && pPicked.hdr) ?? undefined,
+          requestedCodec: (pPicked && pPicked.codec) || undefined,
           subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
           subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
         });
@@ -3080,10 +3177,13 @@ function enqueueFailedRow(url, message) {
  * row carrying its error - never a silent drop. Card types
  * (Play/Instagram/GitHub) need a human pick, so they surface as a
  * row pointing at the detail page instead of a wrong guess.
- * Returns how many jobs were added.
+ * Returns how many jobs were added. onProgress, when given, is
+ * called with (done, total) after every link settles, so the
+ * caller can show n/m progress while the batch is still running.
  */
-async function enqueueBatch(urls) {
+async function enqueueBatch(urls, onProgress) {
   let added = 0;
+  let done = 0;
   for (const url of urls) {
     try {
       if (urlBlocked(url)) { enqueueFailedRow(url, T.blockedMsg || ''); continue; }
@@ -3134,11 +3234,21 @@ async function enqueueBatch(urls) {
         // 'pin' type - while the same link worked from its card.)
         for (const item of info.items || []) {
           if (item.kind === 'video') {
+            // Round 25, P25-1: the batch path has no quality
+            // select, so 'best' is the tallest height the pin
+            // offered - pass it (and the pin id) exactly like the
+            // card's download button does, or the engine's
+            // quality/dedup check (_qualityVariantForDownload),
+            // the 'best' height cap and the resume state all stay
+            // blind for this job (no requestedHeight, no sourceId).
+            const pQuals = item.qualities || [];
+            const pHeight = pQuals.reduce((m, q) => Math.max(m, q.height || 0), 0);
             enqueue({
               url: info.url, title: info.title, platform: info.platform || 'pinterest',
               thumb: item.thumb || info.thumb, kind: 'video',
               formatId: 'best', formatLabel: T.qualityBest,
               duration: item.duration || info.duration || 0,
+              requestedHeight: pHeight || undefined, sourceId: info.id || undefined,
               subLang: '', subLangs: (item.subtitles || []).map((s) => s.lang),
               subAutoLangs: (item.autoSubtitles || []).map((s) => s.lang), subsMode: 'separate',
             });
@@ -3154,6 +3264,11 @@ async function enqueueBatch(urls) {
       }
     } catch (e) {
       enqueueFailedRow(url, friendlyError(e && e.message, url));
+    } finally {
+      // Fires on every path out of the iteration, including the
+      // continue branches above, so done counts settled links.
+      done++;
+      if (onProgress) onProgress(done, urls.length);
     }
   }
   return added;
@@ -3167,9 +3282,20 @@ async function enqueueBatch(urls) {
  * (decision made on the clipboard text).
  */
 async function openBatch(urls) {
-  const added = await enqueueBatch(urls.slice(1));
-  if (added) toast((T.multiAdded || '{n} links added').replace('{n}', added));
+  if (!urls || !urls.length) return;
+  // B2 (round 25): the first link opens at once, the rest enqueue in
+  // the background. The old order awaited the whole sequential batch
+  // (up to 60 s of K.info per link) before the detail page appeared;
+  // startFetch paints it synchronously, so calling it first is enough.
   startFetch(urls[0], 'detail', 'home');
+  const rest = urls.slice(1);
+  if (!rest.length) return;
+  const total = rest.length;
+  const showAdding = (done) => toast((T.multiAdding || 'Adding links… {done}/{total}')
+    .replace('{done}', String(done)).replace('{total}', String(total)));
+  showAdding(0);
+  const added = await enqueueBatch(rest, showAdding);
+  if (added) toast((T.multiAdded || '{n} links added').replace('{n}', added));
 }
 
 async function homeFetch() {
@@ -3248,6 +3374,9 @@ function friendlyError(raw, url) {
   const m = String(raw || '').replace(/^Error invoking remote method '[^']+':\s*/, '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
   if (/ig-account-needed/.test(m)) return T.igAccountNeeded || m;
+  // Round 25, F1: a non-account api/v1 failure is terminal - the
+  // main process rethrows it as ig-api-error; show the real cause.
+  if (/ig-api-error/.test(m)) return T.igApiError || m;
   if (/play-paid/.test(m)) return T.playPaid || m;
   if (/play-not-found/.test(m)) return T.playNotFound || m;
   if (/play-not-supported/.test(m)) return T.playNotSupported || m;
@@ -3279,8 +3408,12 @@ function friendlyError(raw, url) {
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
   // Reddit needs a signed-in account - the in-app login on the
   // Reddit page is the path (round 8), so say that instead of
-  // the generic "sign in" hint.
-  if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies/i.test(m)) return T.redditLoginNeeded || m;
+  // the generic "sign in" hint. Round 25, item R25-1: a bare
+  // HTTP 403 ("HTTP Error 403: Blocked") is Reddit's other
+  // login-wall wording - no login words in it, so it used to
+  // fall through to the raw generic text. Gated on a Reddit
+  // URL, so another host's 403 never borrows this wording.
+  if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies|HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.redditLoginNeeded || m;
   // Vimeo needs a signed-in account for every video now (round 8):
   // yt-dlp's "The web client only works when logged-in" maps to
   // the Vimeo login hint, same as Reddit's above.
@@ -3505,7 +3638,7 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|ig-api-error|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };
@@ -3524,7 +3657,7 @@ async function startFetch(raw, dest, from) {
       // the login offer, not the bare failure (round 13): the
       // kept info error is what the wall actually said.
       mount.innerHTML = '';
-      if (PSC.isLoginRequiredError(lastInfoErr && lastInfoErr.message)) {
+      if (PSC.isLoginRequiredError(lastInfoErr && lastInfoErr.message, url)) {
         status.hidden = true; status.textContent = '';
         mountLoginOffer(mount, url, friendlyError(lastInfoErr && lastInfoErr.message, url));
         return;
@@ -3573,7 +3706,7 @@ async function startFetch(raw, dest, from) {
     // Round 13: a thrown login wall (a terminal error from
     // tryInfo) earns the login offer, same as the swallowed one
     // in the empty-info branch above.
-    if (PSC.isLoginRequiredError(e && e.message)) {
+    if (PSC.isLoginRequiredError(e && e.message, url)) {
       status.hidden = true; status.textContent = '';
       mountLoginOffer(mount, url, friendlyError(e && e.message, url));
       return;
@@ -3838,7 +3971,7 @@ async function runScan() {
     // Round 13: a scan that fails on a login wall offers the
     // login row instead of the bare failure - the wall is the
     // answer, and the row is the way in.
-    if (PSC.isLoginRequiredError(e && e.message)) {
+    if (PSC.isLoginRequiredError(e && e.message, url)) {
       status.hidden = false; status.className = 'status-line'; status.textContent = T.scanLoginNeeded;
       qs('#scan-login-row').hidden = false;
       updateScanLoginAutoNote();
@@ -4087,6 +4220,26 @@ async function loadLibrary() {
     if (r.dir) downloadsDir = r.dir;
   } catch (_) { libFiles = []; }
   renderLibrary();
+  // Round 25, Q25-5: `library:list` returns immediately now
+  // (no frame grabs on the listing path), so the rows are on
+  // screen at once. Frame thumbnails fill in afterwards, in the
+  // background: the batch is capped and failed grabs are
+  // remembered, and a late reply only patches rows that are
+  // still listed and still thumb-less, so a reload in between
+  // cannot paint a stale thumbnail onto the wrong row.
+  const missing = libFiles.filter((f) => f.kind === 'video' && !f.thumb);
+  if (missing.length && K.libraryFrameThumbs) {
+    K.libraryFrameThumbs(missing.map((f) => ({ path: f.path, size: f.size, mtime: f.mtime })))
+      .then((map) => {
+        if (!map) return;
+        let changed = false;
+        for (const f of libFiles) {
+          const t = map[f.path];
+          if (t && !f.thumb) { f.thumb = t; changed = true; }
+        }
+        if (changed) renderLibrary();
+      }).catch(() => { /* thumbnails are decoration */ });
+  }
 }
 function renderLibrary() {
   const list = qs('#library-list');
@@ -4463,13 +4616,23 @@ async function loadVersions() {
   // restore queue + history
   const savedQ = await K.settingGet('queueV3').catch(() => null);
   if (Array.isArray(savedQ)) {
-    for (const j of savedQ) {
-      if (!Number.isFinite(j.priority)) j.priority = 0;
-      if (!Number.isFinite(j.seq)) j.seq = ++insertSeq;
-      if (j.seq > insertSeq) insertSeq = j.seq;
-      jobs.set(j.id, j);
-      renderQueueItem(j);
+    // Round 25, Q25-2: one corrupt entry used to throw inside this
+    // loop (a null, a string, a row with no id) and kill the whole
+    // boot - history never loaded and the boot pump never ran.
+    // Q.sanitizeRestoredQueue (src/queue.js) validates each row
+    // and drops the bad ones; a row that passes validation but
+    // still fails to render is dropped on its own too, so no single
+    // row can strand the rest of the queue, the history, or the pump.
+    const restored = Q.sanitizeRestoredQueue(savedQ, insertSeq);
+    insertSeq = restored.insertSeq;
+    let skippedQ = restored.skipped;
+    for (const j of restored.jobs) {
+      try {
+        jobs.set(j.id, j);
+        renderQueueItem(j);
+      } catch (_) { jobs.delete(j.id); skippedQ++; }
     }
+    if (skippedQ) console.warn('[boot] skipped ' + skippedQ + ' corrupt queueV3 entr' + (skippedQ === 1 ? 'y' : 'ies'));
     reorderQueueDom();
   }
   // History lives in its own store since v4.5 (src/history.js):

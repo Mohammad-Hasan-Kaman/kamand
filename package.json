@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kemand",
-  "version": "6.1.28",
+  "version": "6.1.29",
   "description": "Kemand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",
@@ -26,6 +26,9 @@
       "preload.js",
       "src/**/*",
       "renderer/**/*",
+      "LICENSE",
+      "NOTICE",
+      "THIRD_PARTY_NOTICES.md",
       "!dist/**",
       "!dist_out/**",
       "!renderer/assets/site-icons/harvest-report.json"
@@ -37,6 +40,18 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "NOTICE",
+        "to": "NOTICE"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
       }
     ],
     "win": {
@@ -53,7 +68,8 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "license": "installer-license.txt"
     }
   },
   "devDependencies": {

@@ -275,6 +275,34 @@ test('the fromScan flag survives every hand-off to the engine (v4.9)', () => {
   assert.match(app, /fromScan: j\.fromScan \|\| undefined/, 'the pump payload carries the flag across IPC');
 });
 
+test('the webLogin flag survives every hand-off to the engine (round 25, V-1 blocker)', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const A = require('../src/accounts');
+  // The flag is born in accounts: a stored weblogin resolves to
+  // { webLogin: <platform> } for every yt-dlp platform.
+  for (const id of ['youtube', 'tiktok', 'x', 'pinterest', 'reddit', 'vimeo']) {
+    assert.deepEqual(A.resolveForPlatform({ [id]: { mode: 'weblogin' } }, id), { webLogin: id }, id);
+  }
+  // enqueue() merges it onto the job through jobOptions.
+  assert.match(app, /\.\.\.jobOptions\(input\)/, 'enqueue keeps the flag on the job');
+  // The pump is the only download send site: it must carry the
+  // flag across IPC, next to the other session fields - before
+  // this fix it dropped it, so every weblogin download ran
+  // anonymously and Vimeo (login mandatory) died on 'The web
+  // client only works when logged-in'.
+  assert.match(app, /webLogin: j\.webLogin \|\| undefined/, 'the pump payload carries the flag across IPC');
+  // Main turns the flag into the derived cookies file before the
+  // engine (and its bot-wall rotation guard) ever sees the job.
+  assert.match(main, /if \(job && job\.webLogin\)/, 'the download handler translates the flag');
+  assert.match(main, /wlRefreshFile\(String\(job\.webLogin\)\)/, 'the flag resolves to the derived cookies file');
+  // V-1 note: a detail page whose fetch rode the scan session
+  // must download on that session too - base() flags it, enqueue
+  // keeps it, the pump already forwarded it.
+  assert.match(app, /detailScanHosts\.has\(scanHostOf\(sourceUrl\)\) \? \{ fromScan: true \} : \{\}/,
+    'the detail page flags a scan-session download');
+});
+
 test('the directMap survives every hand-off to the engine (v6.1.1 fix)', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
   // Both callers attach the resolved map: the detail page (base())

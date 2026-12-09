@@ -224,6 +224,12 @@ test('info(): 4-photo post -> pin shape, four items, distinct formatIds and sour
   assert.deepEqual(info.items.map((i) => i.sourceId),
     ['2127078004064940254-1', '2127078004064940254-2', '2127078004064940254-3', '2127078004064940254-4']);
   assert.ok(info.items.every((i) => i.kind === 'image'));
+  // Round 25, X1: the tweet text appears once - as the card title -
+  // and each row carries its own short label.
+  assert.equal(info.title, 'One of the most beautiful launches we have seen from space station! Congratulations Cygnus and SpaceX on a successful launch.');
+  assert.equal(info.description, '');
+  assert.deepEqual(info.items.map((i) => i.title), ['Photo 1', 'Photo 2', 'Photo 3', 'Photo 4']);
+  assert.ok(new Set(info.items.map((i) => i.title)).size === 4, 'row titles are distinct');
 });
 
 test('info(): text-only post -> the specific no-media-found answer, not the generic error', async () => {

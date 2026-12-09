@@ -4,6 +4,53 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.29] - 2026-12-09
+
+Round 26, rebased onto the real 6.1.28 base (PC build - Psiphon
+for all platforms, VPN separation, timer in the status line): 31
+of the 36 round-25 fix patches applied (16 MUST + 15
+INCLUDE-IF-CLEAN). The Reddit manifest ladder was already in the
+base. 4 patches were held for a follow-up merge: their hunks
+anchor on lines the round-25 merges already changed (Psiphon leg
+in the route ladder, `errRedditBlocked` in the message table, the
+Psiphon chain in the binary fetcher) - see `r26-rebase-report.md`
+in the round-26 build folder.
+
+### Fixed
+
+- Aparat: channel picks now carry the video id (skip/variant work
+  from a channel page), signed links refresh before their ~5 h
+  expiry, channel fetches stay inside the 60 s budget.
+- Downloads: a verify rejection no longer deletes the file and
+  re-downloads it for ever; a lying quality tag no longer fakes a
+  skip of the real file; dead resume fragments are not counted;
+  subtitle refetch no longer spawns a full yt-dlp run when the
+  subtitle file is already on disk.
+- Downloads: age, region and login failures are terminal now
+  (no endless retry); an expired Instagram CDN link is reported
+  plainly instead of curl's raw 403; the same video pasted in
+  different URL shapes queues once.
+- Queue: consolidation groups by the real video id, one corrupt
+  queue entry no longer kills boot, library thumbnails are capped
+  with a negative cache, pin history merges are time-capped.
+- Settings reset now really logs out (sessions die with the
+  passwords) and no longer wipes the live download queue.
+- Vimeo: the `webLogin` flag reaches the download, and Vimeo is no
+  longer pinned to the direct route it fails on.
+- Tunnel: Instagram API errors surface instead of burning two 60 s
+  timeouts, and post cards show views/comments.
+- Pinterest: batch adds carry `sourceId`/`requestedHeight`, and
+  video thumbnails fall through the proxy ladder.
+- Progress: SOCKS (curl) downloads show a real percent, resume
+  no longer inflates speed, tunnel requeues reset their counters.
+- Search: batch opening no longer blocks behind the first link.
+- UI: pin/photo descriptions clamp to three lines; X multi-photo
+  cards no longer repeat the tweet text.
+- YouTube: skip compares fps as well as height, so 1080p30 no
+  longer answers a 1080p60 request as already downloaded.
+- Installer: the installer ships the AGPL/GPL license files with
+  a license page.
+
 ## [6.1.28] - 2026-12-09
 
 Round 25 follow-up: the live human test (H4pin2) found the pin-498
@@ -12,6 +59,14 @@ kept growing, with pct falling 38 -> 26 -> 8 along the way.
 
 ### Fixed
 
+- Installer licenses (MAJOR-2, round 25): `LICENSE`, `NOTICE` and
+  `THIRD_PARTY_NOTICES.md` are now shipped in the installer - inside
+  the packaged app and as loose files in the install folder's
+  `resources` directory, next to the bundled AGPL/GPL binaries - and
+  the NSIS installer shows a license page (`installer-license.txt`).
+  `THIRD_PARTY_NOTICES.md` no longer claims the full license texts
+  are reproduced in it; it states they are summaries with links to
+  the complete texts.
 - N25b (frozen row on the ffmpeg-HLS retry): the native HLS attempt
   fails on every fragment with "Conflicting range", so the job retries
   once with ffmpeg as the HLS downloader - and ffmpeg prints no

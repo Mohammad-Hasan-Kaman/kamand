@@ -14,7 +14,7 @@ const path = require('node:path');
 
 const i18n = require('../src/i18n');
 
-const appSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 test('item 17: a download with no bytes and no total shows the starting state, not a bare 0%', () => {
   assert.ok(appSrc.includes(`  if (j.status === 'downloading' && !(j.downloadedKb > 0) && !(j.totalKb > 0)) {
