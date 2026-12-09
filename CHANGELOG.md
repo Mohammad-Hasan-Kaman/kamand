@@ -4,6 +4,63 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.25] - 2026-12-09
+
+Round 24: the round-23 human test's open items (N17, N18, N11, N25,
+N28, N7).
+
+### Fixed
+
+- N17 (150 s silent stall on a direct download): the hang
+  watchdog measured any stdout activity, so re-printed identical
+  progress lines and retry lines refreshed it forever and the
+  90 s stall message never fired. It now measures change in the
+  (downloaded, total) pair only: the stdout handler counts
+  activity only before the first progress event, the merger
+  branch still arms it, a new Destination path still counts,
+  and a re-printed line does not. The stall message and the
+  renderer's direct-first-to-tunnel flip are unchanged.
+- N25 (Pinterest pin freezing at 99% for ~5 s): the download
+  total stabilizer's 2x anchor mistook the HLS video part's
+  first fragment-scale estimate (~21 KB) for the whole file and
+  pinned the denominator at ~21 KB until the audio part joined.
+  A confirmed plateau over 10x the current ceiling (3 repeats
+  within 10%) now re-anchors the stabilizer, and progress
+  events are suppressed while the total is ramping. The 2x
+  anchor and the r16/r17/r19 ratchet behaviour are unchanged.
+- N28 (resumed-progress inflation): the resume-state scan
+  counted every .part of the video in every folder - 707 MB of
+  orphans from older title caps read as "674.6 MB resumed"
+  (51-54% on a fresh Mario 720p row) and masked the N17 stall.
+  Resume state is now scoped to the run's own folder and its
+  own variant tag (untagged stem for a variant-0 run); a missing
+  folder means no resume display. The --http-chunk-size decision
+  still uses the unscoped scan, so resume reliability is
+  unchanged.
+- N11 (2160p file landing untagged): per-format part files
+  ([2160p].f315.webm) and merge temps ([2160p].temp.mp4) answered
+  the existing-media probe as a 2160p file, so a fresh 2160p run
+  took variant 0 and overwrote the untagged file. Intermediates
+  are now excluded from every probe (_findExistingMedia,
+  _findByVideoId, _findNewestByVideoId). A done-path backstop
+  tags the landed file when it probes at the asked height and
+  another file of the video probes at a different height.
+- N7 (split folders and surviving triplets): the consolidation
+  canonical folder is now the pin-cap folder when a group folder
+  wears exactly that name (most-files fallback otherwise), so a
+  fresh download's folder and the consolidation target agree.
+  The planner also finds content duplicates (same video +
+  quality + size, different names, different folders) and the
+  confirm now offers to delete them: only after the user's
+  confirm and a SHA-256 hash match, keeping the canonical copy.
+  The consolidation also creates a missing destination folder.
+
+### Closed as genuine
+
+- N18 (Mario Kart 64 capping at 1080p): the source video is
+  1080p60 - no higher format exists on any client. No code
+  change; re-verified on the live PC in the human test.
+
 ## [6.1.24] - 2026-12-09
 
 Round 23, UI timer fix (owner order 2026-12-09 ~07:11, corrected

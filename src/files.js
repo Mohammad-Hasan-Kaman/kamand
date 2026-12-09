@@ -179,8 +179,55 @@ function isLibraryIntermediate(name) {
   const n = String(name || '');
   if (/\.part(-Frag\d*)?$/i.test(n)) return true;
   if (/\.ytdl$/i.test(n)) return true;
+  // Round 24, N11: a finished part file (`[2160p].f315.webm`) or a
+  // merge temp (`[2160p].temp.mp4`) is resume/merge debris, not a
+  // video - the old numeric-only check also missed alphanumeric
+  // format ids (`... .fV_HLSV4-1610.mp4`, Pinterest HLS).
+  if (isIntermediateMedia(n)) return true;
   if (/\.f\d+\.[a-z0-9]{2,5}$/i.test(n)) return true;
   return false;
+}
+
+/**
+ * Round 24, N11: a file that is yt-dlp's intermediate output, never a
+ * finished download. Two shapes, both wearing the video id bracket
+ * like a finished file, so a naive "largest file" probe answers with
+ * them: a per-format part file (`Title [id] [2160p].f315.webm`,
+ * `... .fV_HLSV4-1610.mp4` - a `.f<formatId>.` segment right after
+ * the closing bracket) and a merge temp output
+ * (`Title [id] [2160p].temp.mp4`). The app's own output template
+ * never produces either name, so a finished file cannot match: the
+ * bracket anchor keeps a legit title such as "report.final.mp4"
+ * (no bracket before the segment) out of the rule.
+ */
+function isIntermediateMedia(name) {
+  const n = String(name || '');
+  if (/\]\.temp\./i.test(n)) return true;
+  return /\]\.f[A-Za-z0-9_-]+\.[^.]+$/i.test(n);
+}
+
+/**
+ * Round 24, N7/N28: the shared title-cap rule for the download
+ * folder. _pinTitleArgs (yt.js) caps the pinned title so folder +
+ * file + outDir fit under yt-dlp's --trim-filenames 200 with the
+ * [id] intact; the folder-consolidation planner needs the SAME
+ * number to recognise which folder a fresh download writes to
+ * today. One formula, two callers - a drift here re-splits every
+ * video's folders. outDirLength is the template base's length,
+ * vidLength the video id's length.
+ */
+function pinnedTitleMax(outDirLength, vidLength) {
+  const tailLen = 3 + Number(vidLength || 0) + 8;
+  return Math.max(10, Math.floor((196 - Number(outDirLength || 0) - 2) / 2) - tailLen);
+}
+
+/** The pinned title itself: whitespace collapsed, capped, trailing dots/spaces stripped. */
+function cappedPinTitle(title, outDirLength, vidLength) {
+  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  const maxTitle = pinnedTitleMax(outDirLength, vidLength);
+  return cleanTitle.length > maxTitle
+    ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '')
+    : cleanTitle;
 }
 
 /**
@@ -406,26 +453,49 @@ function deleteOrphanParts(dir, keepIds, keepPaths) {
 }
 
 /**
- * Round 23, N7: plan a consolidation of split download
- * folders - one video's files spread over several folders
- * (the same title downloaded at different times landed in
- * "[title] (4K Rem..." vs "[title] [vid]" vs a plain folder).
- * Pure planner (no disk writes): given a listing of
- * { dir, name, size } files under the downloads root, group
- * by video id (the bracketed [id] in the file name), pick the
- * canonical folder per id (the one holding the most of that
- * id's files, ties broken alphabetically), and plan moves for
- * files in non-canonical folders whose name is free in the
- * canonical one. A file whose name already exists in the
- * canonical folder is NOT moved: same size means a duplicate
- * the user must decide about (deleting it is out of scope),
- * different size means a conflict. Returns
- * { moves: [{ from, to, name, size }], duplicates: [...],
- * conflicts: [...], groups: n }. A move never deletes a user
- * file - it is a rename inside the downloads tree, and only
- * for names free at the destination.
+ * Round 23, N7 (reworked in round 24): plan moving one video's
+ * files into a single folder. Returns { moves: [{ from, to,
+ * name, size }], duplicates: [...], conflicts: [...],
+ * contentDuplicates: [{ keep, remove: [], size, tag }],
+ * deleteGroups: [{ keep, remove: [], size }], groups: n }. A
+ * move never deletes a user file - it is a rename inside the
+ * downloads tree, and only for names free at the destination.
+ *
+ * Round 24, N7: two changes.
+ * (a) Canonical is the folder a fresh download writes to TODAY
+ * (the pin-cap name), not the folder holding the most files.
+ * The most-files folder is legacy - an older cap's truncation -
+ * so consolidating into it left fresh downloads landing outside
+ * it and re-splitting the video (BBB 240p landed in "Short Fi"
+ * right after a merge into "Short Film"). The pin-cap name is
+ * computable from the group's own folders: the longest title
+ * part is the fullest title (truncation only shortens), capped
+ * by the shared rule. When no folder matches the cap name, the
+ * old most-files rule stands.
+ * (b) Content duplicates: files of one video with the same
+ * quality tag and the same size but DIFFERENT names (the title
+ * part was truncated differently per folder: "...PC Ultimat
+ * [id] [144p].mp4" vs "...PC [id] [144p].mp4") are the same
+ * bytes under different names - the old plan only saw
+ * same-name duplicates, so these triplets survived every
+ * merge. They are reported as deleteGroups (keep the copy in
+ * the canonical folder, else the first), deleted only by the
+ * user's confirm and only after a hash check (see
+ * deleteDuplicateFiles) - never on size alone. A file slated
+ * for deletion is never ALSO planned as a move: the delete
+ * step runs after the moves and would look for it at its old
+ * path, so it would survive under its different name in the
+ * canonical folder. The kept copy stays where it is for this
+ * run; once the duplicates are gone a later consolidation
+ * moves it (its name is then free in the canonical folder).
  */
 function planFolderConsolidation(files) {
+  const baseOf = (p) => String(p || '').split(/[\\/]/).pop() || '';
+  const dirOf = (p) => {
+    const s = String(p || '').replace(/[\\/]+$/, '');
+    const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+    return i >= 0 ? s.slice(0, i) : '';
+  };
   const byId = new Map();
   for (const f of (files || [])) {
     const ids = partBracketIds(f.name || '').filter((t) => !/^\d+p$/i.test(t));
@@ -437,6 +507,8 @@ function planFolderConsolidation(files) {
   const moves = [];
   const duplicates = [];
   const conflicts = [];
+  const contentDuplicates = [];
+  const deleteGroups = [];
   let groups = 0;
   for (const [id, list] of byId) {
     const folders = [...new Set(list.map((f) => f.dir))];
@@ -444,12 +516,64 @@ function planFolderConsolidation(files) {
     groups += 1;
     const counts = new Map();
     for (const f of list) counts.set(f.dir, (counts.get(f.dir) || 0) + 1);
-    const canonical = [...counts.entries()]
+    const mostFiles = [...counts.entries()]
       .sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))[0][0];
+    // (a) the pin-cap folder, when one of the group's folders
+    // wears exactly that name.
+    let canonical = mostFiles;
+    {
+      let longestTitle = '';
+      for (const dir of folders) {
+        const titlePart = baseOf(dir).replace(/\s*\[[^\[\]]+\]\s*$/, '');
+        if (titlePart.length > longestTitle.length) longestTitle = titlePart;
+      }
+      if (longestTitle) {
+        const outDir = dirOf(folders[0]);
+        const capped = cappedPinTitle(longestTitle, outDir.length, id.length);
+        const wanted = `${capped} [${id}]`;
+        const hit = folders.find((dir) => baseOf(dir) === wanted);
+        if (hit) canonical = hit;
+      }
+    }
     const canonicalNames = new Map();
     for (const f of list) if (f.dir === canonical) canonicalNames.set(f.name, f.size);
+    // (b) same content, different names: same video id, same
+    // quality tag, same size, in different folders, with
+    // different file names. The canonical copy is kept; the
+    // rest are one deleteGroup. Files already counted as
+    // same-name duplicates below are not double-counted: a
+    // same-name duplicate shares its name, so it never lands in
+    // a different-name group. Computed BEFORE the move loop:
+    // a file slated for deletion is never also planned as a
+    // move (see the doc above).
+    const tagOf = (name) => {
+      const stem = String(name || '').replace(/\.[^.]+$/, '');
+      const m = /\[(\d+p)\]\s*$/.exec(stem) || /\[(\d+p)\]/.exec(stem);
+      return m ? m[1].toLowerCase() : '';
+    };
+    const byContent = new Map();
+    for (const f of list) {
+      const key = `${tagOf(f.name)}|${Number(f.size) || 0}`;
+      if (!byContent.has(key)) byContent.set(key, []);
+      byContent.get(key).push(f);
+    }
+    const contentPaths = new Set();
+    for (const [key, g] of byContent) {
+      const names = new Set(g.map((f) => f.name));
+      const dirs = new Set(g.map((f) => f.dir));
+      if (g.length < 2 || names.size < 2 || dirs.size < 2) continue;
+      const [tag] = key.split('|');
+      const keep = (g.find((f) => f.dir === canonical) || g.slice().sort((a, b) => (a.path < b.path ? -1 : 1))[0]);
+      const remove = g.filter((f) => f !== keep).map((f) => f.path);
+      if (!remove.length) continue;
+      contentDuplicates.push({ keep: keep.path, remove, size: Number(keep.size) || 0, tag });
+      deleteGroups.push({ keep: keep.path, remove, size: Number(keep.size) || 0 });
+      contentPaths.add(keep.path);
+      for (const p of remove) contentPaths.add(p);
+    }
     for (const f of list) {
       if (f.dir === canonical) continue;
+      if (contentPaths.has(f.path)) continue;
       if (!canonicalNames.has(f.name)) {
         moves.push({ from: f.path, to: `${canonical}/${f.name}`, name: f.name, size: f.size || 0 });
       } else if (canonicalNames.get(f.name) === f.size) {
@@ -459,7 +583,25 @@ function planFolderConsolidation(files) {
       }
     }
   }
-  return { moves, duplicates, conflicts, groups };
+  // Same-name duplicates delete as one group too: keep the
+  // canonical copy, remove the rest. Once, AFTER the loop -
+  // inside it the same group was re-pushed for every video id
+  // after the first (with size 0, because the keep path was not
+  // in that group's list), so the confirm counted one duplicate
+  // twice and the delete step saw it as already gone.
+  {
+    const allFiles = [];
+    for (const list of byId.values()) allFiles.push(...list);
+    const dupByName = new Map();
+    for (const d of duplicates) {
+      if (!dupByName.has(d.canonical)) dupByName.set(d.canonical, []);
+      dupByName.get(d.canonical).push(d.path);
+    }
+    for (const [keep, remove] of dupByName) {
+      deleteGroups.push({ keep, remove, size: Number((allFiles.find((f) => f.path === keep) || {}).size) || 0 });
+    }
+  }
+  return { moves, duplicates, conflicts, contentDuplicates, deleteGroups, groups };
 }
 
 /**
@@ -483,6 +625,10 @@ function consolidateFolders(dir, plan) {
     const to = path.resolve(String(m.to || ''));
     if (!from.startsWith(root + path.sep) || !to.startsWith(root + path.sep)) { skipped.push(m); continue; }
     try {
+      // Round 24, N7: the canonical folder is the pin-cap name,
+      // which may not exist yet - a rename into a missing folder
+      // fails instead of creating it.
+      fs.mkdirSync(path.dirname(to), { recursive: true });
       if (!fs.existsSync(from) || fs.existsSync(to)) { skipped.push(m); continue; }
       fs.renameSync(from, to);
       moved.push(m);
@@ -492,6 +638,58 @@ function consolidateFolders(dir, plan) {
   return { moved, skipped, bytes };
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders };
+/**
+ * Round 24, N7: delete the planner's duplicate groups - but only
+ * after proving the bytes match. Size + tag alone is a candidate
+ * filter, never proof: each extra is SHA-256-hashed (streamed,
+ * so a 1.5 GB file costs seconds, not memory) and deleted only
+ * when its hash equals the kept copy's. A hash mismatch, a
+ * missing file, or a path outside the downloads root skips that
+ * file instead of deleting it. The kept copy is never touched.
+ * Async (hashing is I/O); returns { deleted: [], skipped: [],
+ * bytes }. Node only.
+ */
+async function deleteDuplicateFiles(dir, deleteGroups) {
+  if (typeof require === 'undefined') return { deleted: [], skipped: [], bytes: 0 };
+  const fs = require('fs');
+  const path = require('path');
+  const crypto = require('crypto');
+  const root = path.resolve(String(dir || ''));
+  const deleted = [];
+  const skipped = [];
+  let bytes = 0;
+  const hashFile = (p) => new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const s = fs.createReadStream(p);
+    s.on('data', (c) => h.update(c));
+    s.on('error', reject);
+    s.on('end', () => resolve(h.digest('hex')));
+  });
+  for (const g of ((deleteGroups) || [])) {
+    const keep = path.resolve(String((g && g.keep) || ''));
+    if (!keep.startsWith(root + path.sep)) continue;
+    let keepHash = '';
+    try {
+      if (!fs.existsSync(keep)) continue;
+      keepHash = await hashFile(keep);
+    } catch (_) { continue; }
+    for (const r of ((g && g.remove) || [])) {
+      const p = path.resolve(String(r || ''));
+      if (!p.startsWith(root + path.sep) || p === keep) { skipped.push(r); continue; }
+      try {
+        if (!fs.existsSync(p)) { skipped.push(r); continue; }
+        const h = await hashFile(p);
+        if (h !== keepHash) { skipped.push(r); continue; }
+        const size = fs.statSync(p).size;
+        fs.rmSync(p, { force: true });
+        deleted.push(r);
+        bytes += size;
+      } catch (_) { skipped.push(r); }
+    }
+  }
+  return { deleted, skipped, bytes };
+}
+
+const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, isIntermediateMedia, pinnedTitleMax, cappedPinTitle, partBracketIds, isOrphanPart, videoIdsFromUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders, deleteDuplicateFiles };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

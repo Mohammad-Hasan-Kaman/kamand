@@ -17,6 +17,7 @@ const reddit = require('./reddit');
 const x = require('./x');
 const { isBlocked } = require('./providers');
 const files = require('./files');
+const { isIntermediateMedia } = files;
 
 /* ------------------------------------------- YouTube bot-wall rotation
  * When YouTube answers an extraction with its bot wall ("Sign in to
@@ -357,6 +358,22 @@ function createTotalStabilizer(capBytes) {
   let shown = 0;
   let pending = 0;
   let pendingCount = 0;
+  // Round 24, N25: the ceiling is fixed by the first estimate -
+  // except when the first estimate is a fragment-scale artifact.
+  // An HLS part's first progress lines carry totals extrapolated
+  // from one fragment (pin 498: 10.44 KiB, then 20.90 KiB, then
+  // 2.03 MiB and climbing to tens of MiB) - anchoring the ceiling
+  // at 2x 10 KiB pinned the row at "99% | 21 KB / 21 KB" while
+  // the fragments honestly grew on disk, until the audio part
+  // joined and re-anchored it. A spike must still never ratchet
+  // the ceiling (round 17: 74.6 -> 341.3 for a 46 MB file), so a
+  // re-anchor needs a CONFIRMED plateau (3 repeats within 10%,
+  // the same band as the display gate) that is more than 10x the
+  // current ceiling: a real spike climbs ~2-5x, the HLS ramp
+  // climbs ~100x from the artifact. With a cap the ceiling comes
+  // from the cap and this tracker stays off.
+  let ceilPending = 0;
+  let ceilPendingCount = 0;
   const fn = (estimate) => {
     let est = Number(estimate) || 0;
     if (est <= 0) return shown;
@@ -364,6 +381,29 @@ function createTotalStabilizer(capBytes) {
     // once - with shown still 0 it falls through to the repeat
     // gate below, like any other unconfirmed value.
     if (!first) first = est;
+    if (cap <= 0 && first > 0) {
+      if (est > ceiling() * 10) {
+        if (ceilPending && Math.abs(est - ceilPending) <= ceilPending * 0.10) ceilPendingCount += 1;
+        else { ceilPending = est; ceilPendingCount = 1; }
+        if (ceilPendingCount >= 3) {
+          first = est;
+          ceilPending = 0;
+          ceilPendingCount = 0;
+          pending = 0;
+          pendingCount = 0;
+          // The plateau already confirmed (that is what fired
+          // the re-anchor), so the display takes it at once
+          // instead of waiting out the gate again under the new
+          // ceiling - otherwise the row wears the stale tiny
+          // ceiling for three more lines while the real bytes
+          // clamp against it at 99%.
+          shown = est;
+        }
+      } else if (ceilPending && Math.abs(est - ceilPending) > ceilPending * 0.10) {
+        ceilPending = 0;
+        ceilPendingCount = 0;
+      }
+    }
     if (est > ceiling()) est = ceiling();
     if (est >= shown) {
       // Round 18, item 2: a small rise is a joining part and
@@ -393,6 +433,16 @@ function createTotalStabilizer(capBytes) {
       pendingCount = 0;
     }
     return shown;
+  };
+  // Round 24, N25: is the current raw estimate still in the
+  // fragment-scale ramp-up (more than 10x the ceiling the first
+  // estimate anchored)? While it is, no displayed total is honest
+  // - the caller suppresses the progress event instead of showing
+  // a pinned 99% on a 21 KB total. With a cap the ceiling is
+  // anchored on real data and this is never true.
+  fn.isRamping = (estimate) => {
+    if (cap > 0 || !first) return false;
+    return Number(estimate) > ceiling() * 10;
   };
   // Round 21, N1 (b): a media part joined after progress was
   // already shown - the scope grew, so the ceiling anchored on
@@ -2160,25 +2210,26 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
-   * Round 22, N7: the title/id pin for an output template
-   * (--replace-in-metadata), shared by the media run and the
-   * subtitle pass so both land in the same folder. The cap
-   * reserves the WORST-CASE variant tail on every run - a
-   * 4-digit height plus ' [p]' is 8 chars - instead of the
-   * tag the current run happens to wear: the old cap shrank
-   * with the variant, so the same video's qualities landed in
-   * differently-truncated folders ("Short Fil" vs "Short
-   * Film"), orphaning old .part files and hiding old complete
-   * files from the skip. A plain run's title is a few chars
-   * shorter than strictly needed; every quality shares one
-   * folder name. Returns [] when nothing is safe to pin.
+   * Round 24, N28: the pinned title + id, shared by the
+   * --replace-in-metadata args below and by the run-folder
+   * computation (resumeStateFiles must know which folder THIS
+   * run writes into - see downloadYt). Returns { title, vid }
+   * or null. The cap reserves the WORST-CASE variant tail on
+   * every run - a 4-digit height plus ' [p]' is 8 chars -
+   * instead of the tag the current run happens to wear: the old
+   * cap shrank with the variant, so the same video's qualities
+   * landed in differently-truncated folders ("Short Fil" vs
+   * "Short Film"), orphaning old .part files and hiding old
+   * complete files from the skip. A plain run's title is a few
+   * chars shorter than strictly needed; every quality shares one
+   * folder name. Returns null when nothing is safe to pin.
    * A bare stream URL pins too (r7c, #2/#27; r10, #1): yt-dlp
    * names a stream extraction "playlist", so without the pin
    * the outtmpl's title folder would be "playlist [playlist]".
    */
-  _pinTitleArgs(job, outDir, qualityVariant, dlUrl) {
+  _pinnedTitle(job, outDir, qualityVariant, dlUrl) {
     const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
-    if (!(dlUrl || isStreamUrl || isYouTubeHost(job.url))) return [];
+    if (!(dlUrl || isStreamUrl || isYouTubeHost(job.url))) return null;
     let vid = (job.sourceId && String(job.sourceId)) || '';
     if (!vid) {
       vid = aparat.aparatHash(job.url)
@@ -2189,14 +2240,16 @@ class YtdlpService extends EventEmitter {
     if (!vid && (dlUrl || isStreamUrl)) vid = isStreamUrl ? 'stream' : 'aparat';
     const hasTitle = typeof job.title === 'string' && job.title.trim().length > 0;
     const pinTitle = hasTitle ? String(job.title) : ((dlUrl || isStreamUrl) ? 'video' : '');
-    if (!vid || !pinTitle) return [];
-    const cleanTitle = pinTitle.replace(/\s+/g, ' ').trim();
-    const tailLen = 3 + String(vid).length + 8;
-    const maxTitle = Math.max(10, Math.floor((196 - String(outDir).length - 2) / 2) - tailLen);
-    const cappedTitle = cleanTitle.length > maxTitle ? cleanTitle.slice(0, maxTitle).replace(/[. ]+$/, '') : cleanTitle;
-    const safeTitle = cappedTitle.replace(/\\/g, '\\\\');
+    if (!vid || !pinTitle) return null;
+    return { title: files.cappedPinTitle(pinTitle, String(outDir).length, String(vid).length), vid: String(vid) };
+  }
+
+  _pinTitleArgs(job, outDir, qualityVariant, dlUrl) {
+    const pinned = this._pinnedTitle(job, outDir, qualityVariant, dlUrl);
+    if (!pinned) return [];
+    const safeTitle = pinned.title.replace(/\\/g, '\\\\');
     return ['--replace-in-metadata', 'title', '^.*$', safeTitle,
-      '--replace-in-metadata', 'id', '^.*$', String(vid)];
+      '--replace-in-metadata', 'id', '^.*$', String(pinned.vid)];
   }
 
   /**
@@ -2592,7 +2645,56 @@ class YtdlpService extends EventEmitter {
       || reddit.redditVideoId(job.url)
       || this._youTubeIdFromUrl(job.url)
       || '';
+    // Round 24, N28: the folder THIS run writes into. The
+    // template folder is the pinned title (YouTube / direct /
+    // stream jobs) or the raw title (everything else); either
+    // way it is computable from the job, and it must exist on
+    // disk already - a resume's parts were written there by the
+    // previous run. When it cannot be computed or does not
+    // exist, there is no resume state to show (a fresh run's
+    // first progress line corrects the row within seconds) -
+    // never fall back to the all-folders glob below.
+    const runFolder = (() => {
+      const vid = resumeVid();
+      if (!vid || !job.title) return '';
+      const pinned = this._pinnedTitle(job, outDir, qualityVariant, dlUrl);
+      const title = pinned ? pinned.title : String(job.title).replace(/\s+/g, ' ').trim();
+      if (!title) return '';
+      const name = files.sanitizeFileName(`${title} [${vid}]`);
+      if (!name) return '';
+      const dir = path.join(outDir, name);
+      try { return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : ''; } catch (_) { return ''; }
+    })();
+    // Round 24, N28: resume state belongs to THIS run only - its
+    // own folder, and its own variant tag (or the untagged stem
+    // for a variant-0 run). The old glob counted every .part of
+    // the video in every folder: 707 MB of orphans from older
+    // title caps read as "674.6 MB resumed" (51-54% on a fresh
+    // Mario 720p row) and masked the N17 stall behind a fake
+    // percentage. A part of another quality in this same folder
+    // is another run's resume state, not this one's.
     const resumeStateFiles = () => {
+      const vid = resumeVid();
+      if (!vid || !runFolder) return [];
+      const tag = qualityVariant > 0 ? `[${parseInt(qualityVariant, 10)}p]` : '';
+      let names = [];
+      try { names = fs.readdirSync(runFolder); } catch (_) { return []; }
+      const files = [];
+      for (const name of names) {
+        if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+        if (!/\.part$/i.test(name) && !/\.ytdl$/i.test(name)) continue;
+        if (tag ? !name.includes(tag) : /\[\d+p\]/.test(name)) continue;
+        files.push(path.join(runFolder, name));
+      }
+      return files;
+    };
+    // The old all-folders glob, kept for ONE decision only: whether
+    // the run has anything to resume at all (the --http-chunk-size
+    // flag below). A chunked resume demands the server's
+    // Content-Range end match the chunk end exactly, so any .part
+    // anywhere for this video keeps the run unchunked - the byte
+    // count and the snapshot above still use the scoped list.
+    const resumeStateFilesAny = () => {
       const vid = resumeVid();
       if (!vid) return [];
       const needle = `[${vid}]`;
@@ -2887,7 +2989,7 @@ class YtdlpService extends EventEmitter {
           }
         }
       } catch (_) { /* best-effort: never block the spawn */ }
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFiles().length > 0);
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
       this._jobs.set(id, child);
       let settled = false;
@@ -2901,7 +3003,20 @@ class YtdlpService extends EventEmitter {
       // not) and post-processing (a long merge / audio re-encode runs
       // minutes after its single log line, so that phase gets a
       // 10-minute budget instead of 3).
-      let lastProgress = Date.now();
+      // Round 24, N17: the round-23 watchdog (90 s, 15 s checks)
+      // NEVER fired on the live PC - Mario 720p sat 150 s on a dead
+      // direct route with the .part locked and the row frozen at
+      // 54%. The timer measured chunk arrival, and yt-dlp keeps
+      // printing the SAME progress line (and retry lines) while the
+      // bytes stand still, so every chunk refreshed it forever.
+      // The watchdog now measures a CHANGE in the progress values
+      // (downloaded bytes, total) - a re-printed line is not
+      // progress. Only the pre-progress extraction phase still
+      // counts stdout activity (F4), and a merge still refreshes
+      // with its 10-minute budget.
+      let lastRealProgress = Date.now();
+      let lastRealDown = -1;
+      let lastRealTot = -1;
       // Round 23, N17: the budget was 180 s with a 30 s check
       // interval - a dead direct route sat silent for 150 s on
       // the hunt (the .part locked at 219,380,000 B in all 31
@@ -2914,7 +3029,7 @@ class YtdlpService extends EventEmitter {
       let stallBudget = 90000;
       const hangWatch = setInterval(() => {
         if (ctl.canceled) { clearInterval(hangWatch); return; }
-        if (Date.now() - lastProgress > stallBudget) {
+        if (Date.now() - lastRealProgress > stallBudget) {
           clearInterval(hangWatch);
           this._jobs.delete(id);
           this._ctls.delete(id);
@@ -3043,10 +3158,6 @@ class YtdlpService extends EventEmitter {
         return parts[curPart];
       };
       const pushProgress = (speedKb, eta) => {
-        // Any progress-shaped line is activity - including the ones
-        // whose total is unknown (live/HLS downloads), which used to
-        // leave the watchdog blind until it killed a healthy job.
-        lastProgress = Date.now();
         // Round 19, item 2 remainder: one total per destination
         // (see sumPartTotals) - a re-printed Destination line
         // used to double-count the restarted file's total.
@@ -3087,8 +3198,16 @@ class YtdlpService extends EventEmitter {
         // Round 16, item 3: the total on screen is the
         // stabilized one (see createTotalStabilizer), and pct
         // is computed from that same total.
+        const rawTot = tot;
         tot = totalStabilizer(tot);
         if (!tot) return;
+        // Round 24, N25: while the raw estimate is still in the
+        // fragment-scale ramp-up, no total is honest - suppress
+        // the event (the row keeps its starting state) instead
+        // of showing a pinned 99% on a 21 KB total. The
+        // stabilizer call above already fed the ceiling tracker,
+        // so the ramp ends as soon as a plateau confirms.
+        if (typeof totalStabilizer.isRamping === 'function' && totalStabilizer.isRamping(rawTot)) return;
         // Round 18, item 2: the downloaded figure is computed
         // from the RAW estimate, so when the stabilizer holds
         // an old total against a ballooned line (50% of a 47
@@ -3097,6 +3216,17 @@ class YtdlpService extends EventEmitter {
         // aggregate downloaded to the stabilized total, like
         // each part already is to its own display total above.
         down = Math.min(down, tot);
+        // Round 24, N17: only a CHANGED (downloaded, total)
+        // counts as progress for the watchdog - a re-printed
+        // line with identical values (the frozen row's diet,
+        // and the dead route's) must not refresh it. A line
+        // whose total is unknown (live/HLS) still refreshes
+        // through the change below whenever its numbers move.
+        if (down !== lastRealDown || tot !== lastRealTot) {
+          lastRealDown = down;
+          lastRealTot = tot;
+          lastRealProgress = Date.now();
+        }
         // Round 21, N1 (b): a part joined after progress was
         // shown, and the total has now caught up with the bigger
         // scope - consume the join. pct rescales honestly even
@@ -3178,7 +3308,13 @@ class YtdlpService extends EventEmitter {
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
       child.stdout.on('data', (chunk) => {
-        lastProgress = Date.now(); // extraction-phase activity (F4)
+        // Round 24, N17: stdout activity is extraction-phase life
+        // ONLY while no progress event has gone out yet (F4) - once
+        // the run has shown progress, a re-printed line (same
+        // values) is not progress, and the watchdog must not be
+        // blinded by it. The value-change refresh lives in
+        // pushProgress; stderr never refreshes it.
+        if (!progressSent) lastRealProgress = Date.now();
         const lines = (stdoutTail + decodeConsoleText(chunk)).split('\n');
         stdoutTail = lines.pop() || '';
         for (const line of lines) {
@@ -3199,6 +3335,10 @@ class YtdlpService extends EventEmitter {
             sawDestination = true;
             curPart = parts.length;
             parts.push({ totalKb: 0, downKb: 0 });
+            // Round 24, N17: a NEW part starting is real forward
+            // movement (the previous part finished); a re-printed
+            // Destination for the same path is not.
+            if (dest[1].trim() !== lastDest) lastRealProgress = Date.now();
             lastDest = dest[1].trim();
             partDests[curPart] = lastDest;
             // Round 21, N1 (b): a media part joining after the row
@@ -3242,7 +3382,7 @@ class YtdlpService extends EventEmitter {
             // branch - a line whose total is under a tenth of
             // the part's established total is not the part
             // shrinking, so it must not rewrite finalKb/downKb.
-            if (p.totalKb > 0 && aria.totalKb > 0 && aria.totalKb < p.totalKb * 0.1) { lastProgress = Date.now(); continue; }
+            if (p.totalKb > 0 && aria.totalKb > 0 && aria.totalKb < p.totalKb * 0.1) { continue; }
             if (aria.totalKb > p.totalKb) p.totalKb = aria.totalKb;
             // The latest total, not the max (v6.1.3): HLS/DASH totals
             // balloon mid-download, so the completion size check must
@@ -3286,10 +3426,14 @@ class YtdlpService extends EventEmitter {
             // and a line whose total is under a tenth of the
             // part's established total is a sidecar's activity,
             // not the part shrinking 10x in one line. Either
-            // way the line is skipped (activity only: the
-            // watchdog still sees the run as alive).
-            if (isThumbDest(partDests[curPart])) { lastProgress = Date.now(); continue; }
-            if (p.totalKb > 0 && totalKb > 0 && totalKb < p.totalKb * 0.1) { lastProgress = Date.now(); continue; }
+            // way the line is skipped. Round 24, N17: a skipped
+            // sidecar line is NOT progress - once the run has shown
+            // progress, only a changed (downloaded, total) refreshes
+            // the watchdog, so a live thumbnail must not mask a
+            // stalled media part. (Before any progress event, the
+            // stdout handler above still counts the chunk.)
+            if (isThumbDest(partDests[curPart])) { continue; }
+            if (p.totalKb > 0 && totalKb > 0 && totalKb < p.totalKb * 0.1) { continue; }
             if (totalKb > p.totalKb) p.totalKb = totalKb;
             p.finalKb = totalKb; // latest estimate (see the aria branch)
             // Downloaded from the LATEST total, not the max (round 8,
@@ -3300,7 +3444,7 @@ class YtdlpService extends EventEmitter {
             if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
             pushProgress((parseFloat(m[4]) || 0) * units[m[5]], m[6] ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
-            lastProgress = Date.now();
+            lastRealProgress = Date.now();
             stallBudget = 600000; // post-processing may run silently for minutes (F4)
             send({ type: 'merging', message: 'merging' });
           }
@@ -3644,6 +3788,32 @@ class YtdlpService extends EventEmitter {
         if (!skippedRun && !recoveredSize && verdict.file) {
           const tagged = this._applyVariantTag(verdict.file, qualityVariant);
           if (tagged && tagged !== verdict.file) doneEv.dir = path.dirname(tagged);
+          // Round 24, N11 backstop: the pre-run probe can still
+          // miss (ffprobe failed on the lower file, or no file
+          // was there to probe) and leave qualityVariant 0, so
+          // a freshly downloaded file lands untagged over a
+          // different-quality file - the hunt's shape exactly.
+          // When the landed file probes at the asked height AND
+          // another file of this video probes at a different
+          // height, tag the landed file now. A first download
+          // (no other file) keeps the plain base name, and a
+          // file whose height is not the asked one is untouched.
+          if (tagged === verdict.file && job.kind === 'video') {
+            const wantH = parseInt(job.requestedHeight, 10) || parseInt(job.maxHeight, 10) || 0;
+            const stem0 = path.basename(verdict.file, path.extname(verdict.file));
+            if (wantH > 0 && !stem0.includes(` [${wantH}p]`)) {
+              try {
+                const landedProbe = await this._probeMedia(verdict.file).catch(() => null);
+                const other = landedProbe && Number(landedProbe.height) === wantH
+                  ? this._findExistingMedia(outDir, resumeVid(), job, wantH, verdict.file) : '';
+                const otherProbe = other ? await this._probeMedia(other).catch(() => null) : null;
+                if (otherProbe && Number(otherProbe.height) > 0 && Number(otherProbe.height) !== wantH) {
+                  const tagged2 = this._applyVariantTag(verdict.file, wantH);
+                  if (tagged2 && tagged2 !== verdict.file) doneEv.dir = path.dirname(tagged2);
+                }
+              } catch (_) { /* backstop only: never fail a done run */ }
+            }
+          }
         }
         // Round 23, N26: delete this job's .resume-bak files on
         // disk too - clearResumeSnapshot only knows the ones
@@ -3740,6 +3910,10 @@ class YtdlpService extends EventEmitter {
       let bestMedia = -1; let bestMediaPath = '';
       for (const name of files) {
         if (/\.part$/i.test(name)) continue;
+        // Round 24, N11: intermediates never answer (see
+        // _findExistingMedia) - a [2160p].f315.webm is not the
+        // run's file.
+        if (isIntermediateMedia(name)) continue;
         const p = path.join(dir, name);
         let s = -1;
         try { const st = fs.statSync(p); s = st.isFile() ? st.size : -1; } catch (_) { s = -1; }
@@ -3782,6 +3956,9 @@ class YtdlpService extends EventEmitter {
       try { files = fs.readdirSync(dir); } catch (_) { continue; }
       for (const name of files) {
         if (/\.part$/i.test(name)) continue;
+        // Round 24, N11: intermediates never answer (see
+        // _findExistingMedia).
+        if (isIntermediateMedia(name)) continue;
         const p = path.join(dir, name);
         let st = null;
         try { st = fs.statSync(p); } catch (_) { st = null; }
@@ -3886,6 +4063,12 @@ class YtdlpService extends EventEmitter {
         try { files = fs.readdirSync(dir); } catch (_) { continue; }
         for (const name of files) {
           if (/\.part$/i.test(name) || !mediaRe.test(name)) continue;
+          // Round 24, N11: a per-format part file or a merge temp
+          // is not a finished download (see isIntermediateMedia)
+          // - the [2160p].f315.webm / [2160p].temp.mp4 leftovers
+          // answered the probe as a 2160p file, so a fresh 2160p
+          // run took variant 0 and landed untagged.
+          if (isIntermediateMedia(name)) continue;
           const stem = path.basename(name).replace(/\.[^.]+$/, '');
           if (!stem.endsWith(`[${want}p]`)) continue;
           const p = path.join(dir, name);
@@ -3910,6 +4093,8 @@ class YtdlpService extends EventEmitter {
       const media = [];
       for (const name of files) {
         if (/\.part$/i.test(name) || !mediaRe.test(name)) continue;
+        // Round 24, N11: intermediates never answer (see above).
+        if (isIntermediateMedia(name)) continue;
         const p = path.join(dir, name);
         let s = -1;
         try { const st = fs.statSync(p); s = st.isFile() ? st.size : -1; } catch (_) { s = -1; }

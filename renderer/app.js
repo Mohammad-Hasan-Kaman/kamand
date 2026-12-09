@@ -4144,25 +4144,35 @@ qs('#lib-clean-parts').addEventListener('click', async () => {
 // files spread over several folders (the same title downloaded
 // at different times landed in different folders). The plan is
 // computed from the library listing; the confirm shows how many
-// files move and how many are duplicates/conflicts (those are
-// never moved or deleted - the user decides about them). A
-// plan with no moves reports that plainly instead of asking.
+// files move, how many identical duplicates are deleted (hash
+// verified, canonical copy kept) and how many conflicts are
+// left untouched. A plan with no moves and nothing to delete
+// reports that plainly instead of asking.
 qs('#lib-consolidate').addEventListener('click', async () => {
   const listing = await K.libraryList().catch(() => null);
+  // Round 24, N7: the same-name duplicates and the content
+  // duplicates (same video + quality + size, different names)
+  // are listed but never moved. Deleting them is the user's
+  // choice at the confirm: deleteGroups only holds files the
+  // planner verified as identical content, and the main process
+  // re-verifies by hash before deleting - a mismatch skips.
   const plan = await K.libraryPlanConsolidation(listing || { files: [] }).catch(() => null);
-  if (!plan || !plan.moves || !plan.moves.length) {
-    const dups = (plan && plan.duplicates ? plan.duplicates.length : 0);
-    toast((T.consolidateNone || '').replace('{n}', String(dups)));
+  const delCount = (plan && plan.deleteGroups ? plan.deleteGroups.reduce((n, g) => n + (g.remove || []).length, 0) : 0);
+  const dupCount = (plan && plan.duplicates ? plan.duplicates.length : 0)
+    + (plan && plan.contentDuplicates ? plan.contentDuplicates.length : 0);
+  if (!plan || (!plan.moves.length && !delCount)) {
+    toast((T.consolidateNone || '').replace('{n}', String(dupCount)));
     return;
   }
   const msg = (T.consolidateConfirm || '')
     .replace('{n}', String(plan.moves.length))
-    .replace('{d}', String((plan.duplicates || []).length))
+    .replace('{d}', String(delCount))
     .replace('{c}', String((plan.conflicts || []).length));
   if (!window.confirm(msg)) return;
   const r = await K.libraryConsolidateFolders(plan).catch(() => null);
   const n = r && r.moved ? r.moved.length : 0;
-  toast((T.consolidateDone || '').replace('{n}', String(n)));
+  const d = r && r.deleted ? r.deleted.length : 0;
+  toast((T.consolidateDone || '').replace('{n}', String(n)).replace('{d}', String(d)));
   loadLibrary();
 });
 qsAll('#lib-filter .seg-btn').forEach((b) => b.addEventListener('click', () => {

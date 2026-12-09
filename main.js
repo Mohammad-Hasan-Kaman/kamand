@@ -3018,10 +3018,17 @@ ipcMain.handle('library:planConsolidation', async (_e, listing) => {
       dir: f.dir || path.dirname(f.path || ''), path: f.path || '', name: f.name || '', size: f.size || 0,
     }));
     return files.planFolderConsolidation(norm);
-  } catch (_) { return { moves: [], duplicates: [], conflicts: [], groups: 0 }; }
+  } catch (_) { return { moves: [], duplicates: [], conflicts: [], contentDuplicates: [], deleteGroups: [], groups: 0 }; }
 });
 ipcMain.handle('library:consolidateFolders', async (_e, plan) => {
-  try { return files.consolidateFolders(downloadsRoot(), plan || { moves: [] }); } catch (_) { return { moved: [], skipped: [], bytes: 0 }; }
+  try {
+    const moved = files.consolidateFolders(downloadsRoot(), plan || { moves: [] });
+    // Round 24, N7: the plan's duplicate groups delete only after
+    // the user's confirm AND a hash check (see deleteDuplicateFiles)
+    // - the kept copy is never touched, a hash mismatch skips.
+    const deleted = await files.deleteDuplicateFiles(downloadsRoot(), (plan && plan.deleteGroups) || []).catch(() => ({ deleted: [], skipped: [], bytes: 0 }));
+    return { ...moved, deleted: deleted.deleted || [], deleteSkipped: deleted.skipped || [], deletedBytes: deleted.bytes || 0 };
+  } catch (_) { return { moved: [], skipped: [], bytes: 0, deleted: [], deleteSkipped: [], deletedBytes: 0 }; }
 });
 // Local thumbnail inside a completed download's own folder (history
 // rows prefer it over the stored remote URL, whose signed CDN links
