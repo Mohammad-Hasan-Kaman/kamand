@@ -118,6 +118,13 @@ function ogImage(html) {
   return m ? m[1] : '';
 }
 
+/** The og:description (the pin's own text) of a page's HTML, or ''. */
+function ogDescription(html) {
+  const m = /<meta[^>]*property=["']og:description["'][^>]*content=["']([^"']+)["']/i.exec(html)
+    || /<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:description["']/i.exec(html);
+  return m ? m[1].replace(/&amp;/g, '&') : '';
+}
+
 /**
  * Shape a pin page's HTML into the pin's image (same idea as
  * aparat.parseAparatInfo, but for one picture): { id, imageUrl, thumb,
@@ -172,6 +179,7 @@ function parsePinterestPin(html, pageUrl) {
     thumb,
     title: title || (id ? `Pin ${id}` : 'Pinterest image'),
     uploader,
+    description: ogDescription(text),
     ext,
   };
 }

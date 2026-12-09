@@ -308,6 +308,17 @@ function parseMediaInfo(json, pageUrl) {
   if (!items.length) return null;
   const caption = root.caption && typeof root.caption.text === 'string' ? root.caption.text : '';
   const first = bestImage(root);
+  // A unix timestamp as the YYYYMMDD the detail card formats -
+  // the same shape yt-dlp's upload_date arrives in.
+  let uploadDate = '';
+  const taken = Number(root.taken_at) || 0;
+  if (taken) {
+    const d = new Date(taken * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      const p = (v) => String(v).padStart(2, '0');
+      uploadDate = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}`;
+    }
+  }
   return {
     type: 'ig',
     id: String(root.id || '').split('_')[0] || String(root.code || ''),
@@ -315,6 +326,10 @@ function parseMediaInfo(json, pageUrl) {
     url: pageUrl,
     title: (caption.split('\n')[0] || '').slice(0, 140),
     uploader: (root.user && root.user.username) || '',
+    description: caption,
+    likes: Number(root.like_count) || 0,
+    uploadDate,
+    duration: Number(root.video_duration) || 0,
     thumb: first ? first.url : (items[0] && items[0].thumb) || '',
     items,
   };

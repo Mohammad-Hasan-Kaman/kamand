@@ -488,6 +488,10 @@ function deleteOrphanParts(dir, keepIds, keepPaths) {
  * canonical folder. The kept copy stays where it is for this
  * run; once the duplicates are gone a later consolidation
  * moves it (its name is then free in the canonical folder).
+ * Follow-up (live test, H3b): same-folder triplets count too
+ * (the BBB [240p] three all sit in "Short Film"); resume and
+ * merge debris (.part, .temp, .f<id>) never count, so a .part
+ * and its .resume-bak cannot be flagged as a duplicate pair.
  */
 function planFolderConsolidation(files) {
   const baseOf = (p) => String(p || '').split(/[\\/]/).pop() || '';
@@ -498,7 +502,13 @@ function planFolderConsolidation(files) {
   };
   const byId = new Map();
   for (const f of (files || [])) {
-    const ids = partBracketIds(f.name || '').filter((t) => !/^\d+p$/i.test(t));
+    // Round 24 follow-up (live test, H3b): a filename truncated
+    // before its [id] bracket ("...Mario Kart 64 P [144p].mp4")
+    // carries no id of its own - fall back to the folder name,
+    // which is "<title> [<id>]" for every download folder. A
+    // folder without brackets still yields nothing, as before.
+    let ids = partBracketIds(f.name || '').filter((t) => !/^\d+p$/i.test(t));
+    if (!ids.length) ids = partBracketIds(f.dir || '').filter((t) => !/^\d+p$/i.test(t));
     if (!ids.length) continue;
     const id = ids[0];
     if (!byId.has(id)) byId.set(id, []);
@@ -551,8 +561,18 @@ function planFolderConsolidation(files) {
       const m = /\[(\d+p)\]\s*$/.exec(stem) || /\[(\d+p)\]/.exec(stem);
       return m ? m[1].toLowerCase() : '';
     };
+    // Round 24 follow-up (live test, H3b): the folders guard is
+    // gone - the BBB [240p] triplets all sit in ONE folder
+    // ("Short Film") under three truncated title prefixes, so
+    // requiring two folders let them survive. A same-folder
+    // group with the same tag and size is the same duplicate.
+    // Resume/merge debris is excluded first: a .part and its
+    // .resume-bak share tag and size by construction, and
+    // deleting the backup would destroy resumable progress -
+    // isLibraryIntermediate covers .part, .temp and .f<id>.
     const byContent = new Map();
     for (const f of list) {
+      if (isLibraryIntermediate(f.name)) continue;
       const key = `${tagOf(f.name)}|${Number(f.size) || 0}`;
       if (!byContent.has(key)) byContent.set(key, []);
       byContent.get(key).push(f);
@@ -560,8 +580,7 @@ function planFolderConsolidation(files) {
     const contentPaths = new Set();
     for (const [key, g] of byContent) {
       const names = new Set(g.map((f) => f.name));
-      const dirs = new Set(g.map((f) => f.dir));
-      if (g.length < 2 || names.size < 2 || dirs.size < 2) continue;
+      if (g.length < 2 || names.size < 2) continue;
       const [tag] = key.split('|');
       const keep = (g.find((f) => f.dir === canonical) || g.slice().sort((a, b) => (a.path < b.path ? -1 : 1))[0]);
       const remove = g.filter((f) => f !== keep).map((f) => f.path);

@@ -361,3 +361,101 @@ test('N7: consolidation creates a missing canonical folder', () => {
     rmDir(root);
   }
 });
+
+test('N7 follow-up (live H3b): same-folder triplets are deleteGroups too', () => {
+  // The BBB [240p] three all sit in ONE folder ("Short Film")
+  // under three truncated title prefixes - the old two-folder
+  // guard let them survive every merge. The group still needs a
+  // second folder to be processed at all, so the pin-cap folder
+  // holds the fresh [2160p].mp4 (as on the real disk).
+  const root = tmpRoot('kt-r24-samefolder-');
+  try {
+    const bbbFull = 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+    const bbbCapped = files.cappedPinTitle(bbbFull, root.length, 11);
+    const bbbFi = `${bbbCapped} [aqz-KE-bpKQ]`;
+    const bbbFilm = `${bbbFull} [aqz-KE-bpKQ]`;
+    const listing = [];
+    const add = (dir, name, size) => {
+      const d = path.join(root, dir);
+      fs.mkdirSync(d, { recursive: true });
+      const p = path.join(d, name);
+      fs.writeFileSync(p, Buffer.alloc(100, 7));
+      listing.push({ dir: d, path: p, name, size });
+      return p;
+    };
+    add(bbbFi, 'Big Buck Bunny [aqz-KE-bpKQ] [2160p].mp4', 1500118345);
+    add(bbbFilm, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fi [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    add(bbbFilm, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Fil [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    add(bbbFilm, 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ] [240p].mp4', 41694200);
+    const plan = files.planFolderConsolidation(listing);
+    const g240 = plan.contentDuplicates.filter((g) => g.tag === '240p');
+    assert.equal(g240.length, 1, `expected one 240p content group, got ${JSON.stringify(plan.contentDuplicates)}`);
+    assert.equal(g240[0].remove.length, 2, 'two of the three same-folder copies must be removed');
+    assert.ok(!plan.moves.some((m) => m.name.includes('[240p]')), 'a file slated for deletion is never also a move');
+    assert.equal(plan.deleteGroups.filter((g) => g.size === 41694200).length, 1);
+  } finally {
+    rmDir(root);
+  }
+});
+
+test('N7 follow-up (live H3b): a filename truncated before its [id] is attributed via its folder', () => {
+  // The Mario full-title [144p] file's name was cut before the
+  // [id] bracket ("...Mario Kart 64 P [144p].mp4") - the old
+  // planner could not attribute it to any video, so the
+  // triplet never formed. The folder name carries the [id].
+  const root = tmpRoot('kt-r24-truncname-');
+  try {
+    const mFull = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate Bart, Jason, Chucky, Goku';
+    const mCapped = files.cappedPinTitle(mFull, root.length, 11);
+    const mPC = `${mCapped} [bCiYTuyhDN8]`;
+    const mFullDir = `${mFull} [bCiYTuyhDN8]`;
+    const listing = [];
+    const add = (dir, name, size) => {
+      const d = path.join(root, dir);
+      fs.mkdirSync(d, { recursive: true });
+      const p = path.join(d, name);
+      fs.writeFileSync(p, Buffer.alloc(100, 7));
+      listing.push({ dir: d, path: p, name, size });
+      return p;
+    };
+    add(mFullDir, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 P [144p].mp4', 111323469);
+    add(mPC, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC [bCiYTuyhDN8] [144p].mp4', 111323469);
+    add(mPC, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimat [bCiYTuyhDN8] [144p].mp4', 111323469);
+    const plan = files.planFolderConsolidation(listing);
+    const m144 = plan.contentDuplicates.filter((g) => g.tag === '144p');
+    assert.equal(m144.length, 1, `expected one 144p content group, got ${JSON.stringify(plan.contentDuplicates)}`);
+    assert.equal(m144[0].remove.length, 2);
+    assert.ok(m144[0].keep.includes('[144p].mp4'));
+  } finally {
+    rmDir(root);
+  }
+});
+
+test('N7 follow-up (live H3b): a .part and its .resume-bak are never a duplicate pair', () => {
+  // A .part and its backup share tag and size by construction;
+  // flagging them would delete the resume backup and destroy
+  // resumable progress. Intermediates are excluded from the
+  // content-duplicate grouping outright.
+  const root = tmpRoot('kt-r24-partpair-');
+  try {
+    const listing = [];
+    const add = (dir, name, size) => {
+      const d = path.join(root, dir);
+      fs.mkdirSync(d, { recursive: true });
+      const p = path.join(d, name);
+      fs.writeFileSync(p, Buffer.alloc(100, 7));
+      listing.push({ dir: d, path: p, name, size });
+      return p;
+    };
+    const run = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC [bCiYTuyhDN8]';
+    const full = '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate Bart, Jason, Chucky, Goku [bCiYTuyhDN8]';
+    add(run, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC [bCiYTuyhDN8] [1080p].f299.mp4.part', 247440075);
+    add(run, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC [bCiYTuyhDN8] [1080p].f299.mp4.resume-bak.part', 247440075);
+    add(full, '150 player Mario Kart 64 - over a 100 karts - Mario Kart 64 PC Ultimate Bart, Jason, Chucky, Goku [bCiYTuyhDN8] [144p].mp4', 111323469);
+    const plan = files.planFolderConsolidation(listing);
+    assert.equal(plan.contentDuplicates.filter((g) => g.tag === '1080p').length, 0, 'the .part pair must never be a content duplicate');
+    assert.equal(plan.deleteGroups.filter((g) => g.size === 247440075).length, 0);
+  } finally {
+    rmDir(root);
+  }
+});

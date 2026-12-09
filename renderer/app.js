@@ -135,6 +135,15 @@ const fmtViews = (n) => {
   try { return new Intl.NumberFormat(loc, { notation: 'compact' }).format(n); }
   catch (_) { return String(n); }
 };
+// Publish date for the detail card: yt-dlp, FxTwitter and the
+// Instagram API all arrive as YYYYMMDD; a display string (Aparat's
+// Persian sdate) passes through as-is.
+const fmtDate = (d) => {
+  const s = String(d || '').trim();
+  if (!s) return '';
+  const m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : s;
+};
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function toast(msg, isErr) {
@@ -1644,7 +1653,10 @@ function mountPreview(mount, info, sourceUrl) {
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
         ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
+        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
       </div>
+      ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
       ${info.audio ? `<div class="preview-meta"><span>${esc(T.audioOnly)}: ${esc(info.audio.ext || '')}${info.audio.size ? ' \u00b7 ' + esc(fmtBytes(info.audio.size / 1024)) : ''}</span></div>` : ''}
       ${platform === 'web' ? `<div class="status-line warn-line">${esc(T.genericWarn)}</div>` : ''}
       ${info.streamMatch ? `<div class="status-line warn-line">${esc(T.streamMatchNote)}</div>` : ''}
@@ -1889,9 +1901,13 @@ function mountImage(mount, info, sourceUrl) {
       <div class="preview-meta">
         <span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
         <span class="kind-badge">${esc(T.typeImage)}</span>
+        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         ${dims ? `<span class="mono">${dims}</span>` : ''}
         ${info.image && info.image.size ? `<span>${esc(T.size)}: ${esc(fmtBytes(info.image.size / 1024))}</span>` : ''}
+        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
       </div>
+      ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.imgDownload)}</span></button>
       </div>
@@ -1922,7 +1938,9 @@ function mountPlaylist(mount, info, sourceUrl) {
         <div class="pl-head-title bidi">${esc(info.title || T.playlistBadge)}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
         ${plScKind ? `<span>${esc(plScKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
+        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         <span>${(info.entries || []).length} ${esc(T.items)}</span></div>
+        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
       </div>
     </div>
     <div class="pl-toolbar">
@@ -2087,7 +2105,11 @@ function mountIg(mount, info, sourceUrl) {
         <div class="pl-head-title bidi">${esc(info.title || info.uploader || 'Instagram')}</div>
         <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
+        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
+        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
+        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
       </div>
     </div>
     <div class="pl-toolbar">
@@ -2218,6 +2240,8 @@ function mountPin(mount, info, sourceUrl) {
         ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
         ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
         ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
+        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
         <span>${(info.items || []).length} ${esc(T.items)}</span></div>
         ${info.description ? `<p class="page-sub bidi">${esc(info.description.slice(0, 280))}</p>` : ''}
       </div>

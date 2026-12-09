@@ -4,6 +4,45 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.26] - 2026-12-09
+
+Round 24 follow-up: the live human test (H3b) found the N7
+consolidation still left two triplet shapes behind.
+
+### Fixed
+
+- N7 (same-folder triplets): the content-duplicate check
+  required the group to span two folders, so the BBB [240p]
+  three - all in "Short Film" under three truncated title
+  prefixes - were never flagged. The folder guard is gone;
+  resume and merge debris (.part, .temp, .f<id>) is excluded
+  from the grouping instead, so a .part and its .resume-bak
+  can never be flagged as a duplicate pair. Deletion is still
+  confirm-gated and hash-verified.
+- N7 (truncated filename): a file whose name was cut before
+  its [id] bracket ("...Mario Kart 64 P [144p].mp4") could not
+  be attributed to any video, so its triplet never formed. The
+  planner now falls back to the folder name, which always
+  carries the [id].
+
+### Changed
+
+- Detail view (user order 2026-12-09): the detail card now
+  shows the same fields on every platform - thumbnail, title,
+  channel/uploader, duration, views, likes, publish date,
+  short description, available qualities - whatever each
+  platform actually provides, and nothing it does not. The
+  engine passes likes through from yt-dlp (like_count), the
+  FxTwitter resolver (likes, views, created date), Aparat
+  (like_cnt, Persian sdate) and the Instagram API (like_count,
+  taken_at, video duration, full caption); Pinterest image
+  pins take their description from the page's og:description.
+  The card renders only the fields that exist: a platform
+  with no view or like counts (Pinterest, Reddit's bare MPD
+  manifest) simply shows no such row, and a long description
+  is clamped to three lines. New strings: likes, published
+  (all 7 locales).
+
 ## [6.1.25] - 2026-12-09
 
 Round 24: the round-23 human test's open items (N17, N18, N11, N25,

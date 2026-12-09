@@ -178,10 +178,27 @@ function parseFxTweet(raw) {
     || (Array.isArray(media.all) && media.all.some((m) => m && (m.type === 'video' || m.type === 'animated_gif')))
     || quoteMedia.video);
   if (photos.length) {
-    return { status: 'photos', id, user: author, text, author, photos, thumb: photos[0].thumb };
+    return { status: 'photos', id, user: author, text, author, photos, thumb: photos[0].thumb,
+      created: t.created_timestamp || 0, likes: t.likes || 0, views: t.views || 0 };
   }
-  if (hasVideo) return { status: 'video', id, user: author, text, author, photos: [], thumb: '' };
-  return { status: 'text', id, user: author, text, author, photos: [], thumb: '' };
+  if (hasVideo) return { status: 'video', id, user: author, text, author, photos: [], thumb: '',
+    created: t.created_timestamp || 0, likes: t.likes || 0, views: t.views || 0 };
+  return { status: 'text', id, user: author, text, author, photos: [], thumb: '',
+    created: t.created_timestamp || 0, likes: t.likes || 0, views: t.views || 0 };
+}
+
+/**
+ * A unix timestamp (seconds) as the YYYYMMDD the detail card
+ * formats - the same shape yt-dlp's upload_date arrives in, so
+ * the renderer needs no second date format. '' when absent.
+ */
+function fxDateString(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (v) => String(v).padStart(2, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}`;
 }
 
 /** The og:image / twitter:image URL of a page's HTML, or ''. */
@@ -228,5 +245,5 @@ function parseXPagePhoto(html, pageUrl) {
 module.exports = {
   xHostOf, xStatusParts, isXStatusUrl, fxApiUrl, canonicalXUrl,
   origPhotoUrl, thumbPhotoUrl, parseFxTweet, parseXPagePhoto,
-  pageOgImage, pageOgDescription,
+  pageOgImage, pageOgDescription, fxDateString,
 };
