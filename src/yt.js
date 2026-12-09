@@ -225,6 +225,30 @@ function isEgressRejection(msg, url) {
 }
 
 /**
+ * Round 27, P1-1: hosts whose egress refusal is documented past
+ * behaviour, not a guess. TikTok answers the tunnel egress with
+ * HTTP 451 (observed live 2026-12-08; the ladder's 451 rule and
+ * errTikTokBlocked exist for it), and on some egresses it hangs
+ * instead of answering at all. A timeout on such a host earns the
+ * alternate-egress arm; a timeout anywhere else does not. Reddit
+ * is NOT in the seed: its egress signal is a fast 403, not a
+ * hang, so it already reaches the Psiphon leg through the 451/403
+ * refusal path.
+ */
+function isKnownEgressRefusedHost(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
+  return /(^|\.)tiktok\.com$/.test(host);
+}
+
+/** Round 27, P1-1: a timeout (or stall) failure of a run. */
+function isTimeoutFailure(msg) {
+  const m = String(msg || '');
+  return /exec-timeout/i.test(m) || /info-timeout/i.test(m)
+    || /download stalled/i.test(m) || /timed? ?out/i.test(m);
+}
+
+/**
  * A transient transport error on the route (v6.1.3): the request
  * itself broke - the server or a middlebox closed the connection
  * mid-response (requests' EOFError), the connection was reset, or
@@ -728,6 +752,16 @@ class YtdlpService extends EventEmitter {
     // route ladder. Without it the ladder is the old
     // tunnel-only one.
     this._getSystemProxy = hooks.getSystemProxy || null;
+    // Optional main-process hook (round 25, B1): whether the
+    // info ladder may try the direct route ('') as a leg - see
+    // _withTunnelFallback. Main answers from the connection
+    // mode: every mode except 'tunnel' (in 'tunnel' the mode
+    // is the user's explicit choice, so direct is never used -
+    // round 17, item 1b) and never while separated from the
+    // system VPN. Unwired (standalone use, unit tests)
+    // the leg stays off, so the ladder keeps its old shape.
+    this._allowDirectFallback = (hooks && typeof hooks.allowDirectFallback === 'function')
+      ? hooks.allowDirectFallback : null;
     // Optional main-process hook (round 25, Psiphon fallback):
     // return the alternate egress's SOCKS proxy URL ('' when it
     // cannot be brought up, when the Psiphon core is not
@@ -737,6 +771,12 @@ class YtdlpService extends EventEmitter {
     // without it the ladder keeps its old shape. Used by
     // _withTunnelFallback and the download route ladder.
     this._getPsiphonProxy = hooks.getPsiphonProxy || null;
+    // Round 27, P1-1: hosts that refused this egress, seen in this
+    // session - the timeout arm consults it (see
+    // _hasEgressBlockHistory). A timeout carries no HTTP answer,
+    // so without this memory the arm could never tell a blocked
+    // host from a merely slow one.
+    this._egressBlockedHosts = new Set();
     // The JS runtime for yt-dlp (v6.1.3): '' means none detected
     // (yt-dlp runs as before, with its deprecation warning) or
     // Deno is present (its default, no arg needed); 'node' means
@@ -970,8 +1010,13 @@ class YtdlpService extends EventEmitter {
    * IP), then the user's own OS proxy (v6.1.6, TikTok: the one
    * route the ladder never tried - on the owner's PC the direct
    * route is dead and the tunnel egress times out for TikTok,
-   * while his VPN proxy answers in ~2 s), then one fresh tunnel
-   * draw (a new egress from the pool). Each route runs at most
+   * while his VPN proxy answers in ~2 s), then the direct route
+   * (round 25, B1 - only when the allowDirectFallback hook says
+   * so, i.e. every connection mode except 'tunnel', and never
+   * while separated from the system VPN), then the alternate
+   * egress (round 25, Psiphon fallback - only when a platform
+   * refused the normal egress), then one fresh tunnel draw (a new
+   * egress from the pool). Each route runs at most
    * once; a route that cannot offer a new proxy is skipped, and
    * a failure that is not retryable ends the call at once with
    * that error. When every retryable attempt fails, the FIRST
@@ -998,9 +1043,30 @@ class YtdlpService extends EventEmitter {
    * is why the draw sometimes worked). The fresh step runs once
    * per call, so allowing the repeat URL cannot loop.
    */
+  /** Round 27, P1-1: remember a host that refused this egress. */
+  _noteEgressBlocked(url) {
+    try {
+      const host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase();
+      if (host) this._egressBlockedHosts.add(host);
+    } catch (_) { /* unparseable: nothing to remember */ }
+  }
+
+  /** Round 27, P1-1: does this host have an egress-block history -
+   * a refusal seen in this session, or a known egress-refusing
+   * host (TikTok, documented 451)? Only then does a timeout earn
+   * the alternate-egress arm. */
+  _hasEgressBlockHistory(url) {
+    if (isKnownEgressRefusedHost(url)) return true;
+    try {
+      const host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase();
+      return !!(host && this._egressBlockedHosts && this._egressBlockedHosts.has(host));
+    } catch (_) { return false; }
+  }
+
   async _withTunnelFallback(fn, proxy, youtube, url, deadline) {
     const tried = new Set([proxy || '']);
     let firstErr = null;
+    let firstErrProxy = '';
     // Round 25: whether any attempt so far failed because the
     // platform refused this egress - the only signal that earns
     // the alternate-egress leg below. A bot wall or a transport
@@ -1016,15 +1082,39 @@ class YtdlpService extends EventEmitter {
     // deadline (every caller outside info/playlist) keeps the old
     // unbounded ladder exactly.
     const remainingMs = () => (deadline ? deadline - Date.now() : undefined);
+    // Round 25, B3: a spent budget must not bury a diagnosed
+    // cause. The ladder already keeps the first failure in
+    // firstErr, but every budget-exhaustion throw below used to
+    // raise a plain 'info-timeout' - so a TikTok 451 diagnosed
+    // on the first route surfaced as "fetch took too long"
+    // whenever the fresh tunnel draw (a 2.5-4.5 min bring-up
+    // against a 60 s budget) ate the time left, and the user
+    // saw the generic timeout text with its misleading "check
+    // your connection" advice instead of the blocked message.
+    // When the recorded cause is the 451 egress refusal,
+    // re-throw it - but only when it was diagnosed on a
+    // proxied route (the tunnel, or the user's own proxy).
+    // A 451 on the direct route with the tunnel still
+    // untried keeps the timeout (round 16, item 1b): the
+    // tunnel might have worked, and the ladder simply ran
+    // out of time before it could be tried, so the timeout
+    // is the honest answer there. Every other first error
+    // keeps the old behaviour too, so the round 14/15
+    // timeout guarantees for transport and exec-timeout
+    // failures are untouched.
+    const spentError = () => {
+      if (firstErr && firstErrProxy && /HTTP Error 451\b/i.test(String(firstErr.message || ''))) return firstErr;
+      return new Error('info-timeout');
+    };
     const attempt = async (p) => {
       const left = remainingMs();
-      if (left !== undefined && left <= 0) throw new Error('info-timeout');
+      if (left !== undefined && left <= 0) throw spentError();
       try {
         return { ok: true, value: await fn(p, left) };
       } catch (e) {
         if (!isInfoRetryable(e && e.message, youtube, url)) throw e;
-        if (isEgressRejection(e && e.message, url)) sawEgressRejection = true;
-        if (!firstErr) firstErr = e;
+        if (isEgressRejection(e && e.message, url)) { sawEgressRejection = true; this._noteEgressBlocked(url); }
+        if (!firstErr) { firstErr = e; firstErrProxy = p || ''; }
         return { ok: false };
       }
     };
@@ -1040,7 +1130,7 @@ class YtdlpService extends EventEmitter {
     const raceHook = async (hook) => {
       const left = remainingMs();
       if (left === undefined) return hook();
-      if (left <= 0) throw new Error('info-timeout');
+      if (left <= 0) throw spentError();
       // The fallback timer is unref'd: once the race has
       // settled it must not keep the process alive for the
       // whole budget on its own (an info-timeout test file
@@ -1055,7 +1145,7 @@ class YtdlpService extends EventEmitter {
     };
     const checkLeft = () => {
       const left = remainingMs();
-      if (left !== undefined && left <= 0) throw new Error('info-timeout');
+      if (left !== undefined && left <= 0) throw spentError();
     };
     let r = await attempt(proxy);
     if (r.ok) return r.value;
@@ -1082,6 +1172,30 @@ class YtdlpService extends EventEmitter {
         if (r.ok) return r.value;
       }
     }
+    // The direct route (round 25, B1): in 'auto' mode a fetch
+    // pinned to the tunnel (the renderer pins the live tunnel
+    // proxy, so main's withRouteFallback never runs) used to
+    // end here - TikTok answers the tunnel egress with HTTP 451
+    // while the same video works direct, and this ladder had no
+    // direct leg at all. The direct attempt runs AFTER the system
+    // proxy (a configured VPN is the user's own explicit network)
+    // and BEFORE the fresh draw (a rebuild takes minutes; one
+    // direct extraction is cheap). Skipped when the call already
+    // started direct ('' is in `tried`), and skipped entirely in
+    // 'tunnel' mode: the hook answers false there, so the mode's
+    // explicit choice is honoured (round 17, item 1b). The
+    // Psiphon chain is untouched - this leg is the bare direct
+    // route only, no proxy of any kind.
+    if (this._allowDirectFallback && !tried.has('')) {
+      let allowed = false;
+      try { allowed = !!(await this._allowDirectFallback()); } catch (_) { allowed = false; }
+      if (allowed) {
+        checkLeft();
+        tried.add('');
+        r = await attempt('');
+        if (r.ok) return r.value;
+      }
+    }
     // The alternate egress (round 25, Psiphon fallback): only
     // when a platform refused the normal egress - never for a
     // bot wall or a transport break, and never as the first
@@ -1093,10 +1207,12 @@ class YtdlpService extends EventEmitter {
     // new process behind the same port is a new egress, not
     // the same route. At most once per call - there is no loop
     // back to it.
+    let psiphonTried = false;
     if (sawEgressRejection && this._getPsiphonProxy) {
       const pp = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
       checkLeft();
       if (pp) {
+        psiphonTried = true;
         tried.add(pp);
         r = await attempt(pp);
         if (r.ok) return r.value;
@@ -1118,6 +1234,31 @@ class YtdlpService extends EventEmitter {
     // Round 15, item 2: every route timed out inside a deadline
     // (exec-timeout as firstErr) - the fetch timed out, so the
     // caller reports the bright timeout, not the generic error.
+    // Round 27, P1-1: the timeout arm - when every route timed
+    // out (firstErr is a timeout) and this host has an egress-block
+    // history (a refusal seen in this session, or a known
+    // egress-refusing host like TikTok), try the alternate egress
+    // once in the remaining budget before reporting the timeout.
+    // A timeout carries no HTTP answer, so it can never set
+    // sawEgressRejection - without this arm the Psiphon leg above
+    // never runs for a host the egress hangs instead of refusing
+    // with 451. Once per call: psiphonTried is set by the leg
+    // above, so the arm never runs after it. Fallback-only:
+    // Psiphon never runs first, and never for a host without
+    // that history. A 451 diagnosed on a proxied route still
+    // surfaces instead of the timeout (B3, spentError above).
+    if (!psiphonTried && firstErr && (firstErr.message === 'exec-timeout' || firstErr.message === 'info-timeout')
+      && this._getPsiphonProxy && this._hasEgressBlockHistory(url)) {
+      checkLeft();
+      const pp = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
+      checkLeft();
+      if (pp) {
+        psiphonTried = true;
+        tried.add(pp);
+        r = await attempt(pp);
+        if (r.ok) return r.value;
+      }
+    }
     if (deadline && firstErr && firstErr.message === 'exec-timeout') throw new Error('info-timeout');
     throw firstErr || new Error('request failed');
   }
@@ -3086,6 +3227,37 @@ class YtdlpService extends EventEmitter {
       }
       return files;
     };
+    // Round 27, P0-2: the run-folder media scan for the disk
+    // ticker (see diskBytesKb below). Every file of THIS run's
+    // folder whose name carries the video id [vid] - the final
+    // file and its .part alike - except fragments, .ytdl state
+    // files and .resume-bak backups. The Destination lines alone
+    // cannot feed the ticker: in the ffmpeg-HLS retry the
+    // Destination may arrive late (or name a path ffmpeg never
+    // writes), and then partDests is empty (or stale) and the
+    // ticker is blind for the whole silent phase. Deliberately
+    // NO variant-tag filter here (unlike resumeStateFiles):
+    // qualityVariant is 0 whenever the existing file already
+    // matches the request - the common case - so a tag rule
+    // would exclude exactly the files the retry writes. Growth
+    // is detected off deltas, and the event caps at the last
+    // known total, so a static file of another variant can only
+    // inflate the shown bytes, never freeze the row.
+    const runFolderMediaFiles = () => {
+      const vid = resumeVid();
+      if (!vid || !runFolder) return [];
+      let names = [];
+      try { names = fs.readdirSync(runFolder); } catch (_) { return []; }
+      const files = [];
+      for (const name of names) {
+        if (!name.includes(`[${vid}]`)) continue;
+        if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
+        if (isFragmentPartName(name)) continue;
+        if (/\.ytdl$/i.test(name)) continue;
+        files.push(path.join(runFolder, name));
+      }
+      return files;
+    };
     // The old all-folders glob, kept for ONE decision only: whether
     // the run has anything to resume at all (the --http-chunk-size
     // flag below). A chunked resume demands the server's
@@ -3447,6 +3619,13 @@ class YtdlpService extends EventEmitter {
           }
         }
       } catch (_) { /* best-effort: never block the spawn */ }
+      // Round 27, P0-2: the ticker's silence clock and dedup
+      // state. Declared up here, before the ffmpeg reset below -
+      // the reset re-arms them, and a `let` declared below the
+      // reset would throw a TDZ error when the reset assigns it.
+      let lastSentBucket = -1;
+      let lastSentTot = 0;
+      let lastSentAt = Date.now();
       // Round 25, N25b: the ffmpeg-HLS retry downloads silently
       // (no progress lines) - without this the row wears the dead
       // attempt's last numbers (pin 498: 8% / 3.1 MB / 36.7 MB)
@@ -3457,6 +3636,13 @@ class YtdlpService extends EventEmitter {
       // retry rewrites from scratch, so its orphans are not).
       if (ffmpegHls && isRetryAttempt && anyProgressSent && lastTotalKb > 0) {
         send({ type: 'progress', pct: 0, downloaded: 0, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+        // Round 27, P0-2: re-arm the ticker's silence clock and
+        // dedup state from the reset, not from the run start - the
+        // row was just refreshed by this event, so the 5 s silence
+        // window and the bucket/total dedup measure from here.
+        lastSentAt = Date.now();
+        lastSentTot = 0;
+        lastSentBucket = -1;
       }
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
@@ -3548,6 +3734,11 @@ class YtdlpService extends EventEmitter {
       let prevDiskKb = -1;
       let prevDiskAt = 0;
       let tickerSent = false;
+      // Round 27, P0-2: the watch-set counts of the last ticker
+      // evaluation, for the diagnostic log line below.
+      let lastDiskDestCount = 0;
+      let lastDiskFolderCount = 0;
+      let lastDiskDiagKey = '';
       const diskBytesKb = () => {
         const seen = new Set();
         let sum = 0;
@@ -3558,6 +3749,22 @@ class YtdlpService extends EventEmitter {
         };
         for (const d of partDests) { if (!d) continue; addFile(d); addFile(`${d}.part`); }
         try { for (const f of resumeStateFiles()) addFile(f); } catch (_) { /* best-effort */ }
+        // Round 27, P0-2: the run-folder scan - a Destination line
+        // may arrive late or name a path ffmpeg never writes, and
+        // then the two sources above are empty (or stale) and the
+        // ticker is blind for the whole silent phase. The scan
+        // counts this run's variant files in its own folder; the
+        // `seen` set keeps the union exact (no double count).
+        let folderAdded = 0;
+        try {
+          for (const f of runFolderMediaFiles()) {
+            const before = seen.size;
+            addFile(f);
+            if (seen.size > before) folderAdded += 1;
+          }
+        } catch (_) { /* best-effort */ }
+        lastDiskDestCount = partDests.filter(Boolean).length;
+        lastDiskFolderCount = folderAdded;
         return sum;
       };
       diskWatch = setInterval(() => {
@@ -3569,6 +3776,22 @@ class YtdlpService extends EventEmitter {
         const grew = diskKb > prevDiskKb;
         const speedKb = grew && now > prevDiskAt ? (diskKb - prevDiskKb) / ((now - prevDiskAt) / 1000) : 0;
         prevDiskKb = diskKb; prevDiskAt = now;
+        // Round 27, P0-2: diagnostic - during a silent phase (no
+        // progress event for 5 s) log the watch set when it
+        // changes, so a blind ticker can be told apart live: an
+        // empty partDests with a growing run-folder file means the
+        // Destination arrived late; a non-empty partDests with a
+        // flat diskKb means it named a path ffmpeg never writes.
+        // Gated on silence and on change, so a normal download
+        // never sees it and a long stall logs one line, not one
+        // per tick.
+        if (now - lastSentAt >= 5000) {
+          const diagKey = `${lastDiskDestCount}:${lastDiskFolderCount}:${Math.round(diskKb)}`;
+          if (diagKey !== lastDiskDiagKey) {
+            lastDiskDiagKey = diagKey;
+            send({ type: 'log', message: `disk ticker: partDests=${lastDiskDestCount} runFolderFiles=${lastDiskFolderCount} diskKb=${Math.round(diskKb)} grew=${grew}` });
+          }
+        }
         if (!grew) return;
         // Disk growth is real progress even when yt-dlp is silent.
         lastRealProgress = now;
@@ -3617,10 +3840,13 @@ class YtdlpService extends EventEmitter {
       // already had numbers). The stabilizer needs a couple of
       // lines to confirm the bigger total, so the flag waits
       // until the total actually grows, then pushProgress
-      // consumes it with an honest rescale. pctPeakBeforeJoin is
-      // the peak the old scope reached; while pct stays below it
-      // and the audio part is the active one, the event carries
-      // phase 'audio' so the row can say what it is doing.
+      // consumes it - round 27, P1-2 (join-hold): by HOLDING the
+      // peak the old scope reached, not by rescaling down to the
+      // honest pct (pin 498 fell 47% -> 8% when the audio part
+      // joined, and the row looked broken). pctPeakBeforeJoin is
+      // that peak; while pct holds at it and the audio part is
+      // the active one, the event carries phase 'audio' so the
+      // row can say what it is doing.
       let joinPending = false;
       // Round 23, N25: which part joined (its first total must
       // exist before the re-anchor fires, or the ceiling anchors
@@ -3630,8 +3856,6 @@ class YtdlpService extends EventEmitter {
       let joinAnchored = false;
       let progressSent = false;
       let pctPeakBeforeJoin = 0;
-      let lastSentBucket = -1;
-      let lastSentTot = 0;
       // Round 20, item 6: the values the row shows, and when
       // they last changed - see pushProgress below.
       let lastShown = null;
@@ -3647,7 +3871,6 @@ class YtdlpService extends EventEmitter {
       // event went out (the disk ticker's silence clock).
       let restartObserved = false;
       let downMaxKb = 0;
-      let lastSentAt = Date.now();
       const seenDests = new Set();
       // Round 22, Pinterest 498: has any Destination line been
       // seen in this run? A progress line before the first one
@@ -3783,14 +4006,20 @@ class YtdlpService extends EventEmitter {
         }
         // Round 21, N1 (b): a part joined after progress was
         // shown, and the total has now caught up with the bigger
-        // scope - consume the join. pct rescales honestly even
-        // below the peak the old scope reached (the 99% the
-        // video-only total earned), instead of wearing that 99%
-        // through the whole new part. The rescale is flagged so
-        // the renderer may let the bar fall - a late event from
-        // a previous attempt still cannot move it. The update
-        // below is the single place pct otherwise moves (round
-        // 16, item 3 wiring - keep its shape).
+        // scope - consume the join. Round 27, P1-2 (join-hold):
+        // the drop comes only from the join - the total grew,
+        // the bytes did not fall - so the bar HOLDS at the peak
+        // the old scope reached instead of wearing the honest
+        // pct (pin 498 fell 47% -> 8% when the audio part
+        // joined). Remember the peak; the update below holds it
+        // (max(shownPct, honestPct)) until the honest pct
+        // catches up, then releases it. No rescaled flag:
+        // nothing was rescaled. If the join coincides with a
+        // real restart (the bytes fell), the N17 block below
+        // still passes the drop once - this block only ever
+        // holds, never drops. The update below is the single
+        // place pct otherwise moves (round 16, item 3 wiring -
+        // keep its shape).
         const honestPct = (down / tot) * 100;
         let phase = '';
         let rescaled = false;
@@ -3799,8 +4028,6 @@ class YtdlpService extends EventEmitter {
           joinAnchored = false;
           if (honestPct < shownPct) {
             pctPeakBeforeJoin = shownPct;
-            shownPct = Math.min(99, honestPct);
-            rescaled = true;
           }
         }
         // Round 22, N17: the download restarted from 0 mid-run
@@ -3819,7 +4046,14 @@ class YtdlpService extends EventEmitter {
         }
         if (!rescaled) shownPct = Math.min(99, Math.max(shownPct, (down / tot) * 100));
         if (pctPeakBeforeJoin > 0) {
-          if (shownPct >= pctPeakBeforeJoin) pctPeakBeforeJoin = 0;
+          // Round 27, P1-2: strictly greater - with the hold,
+          // shownPct sits exactly at the peak for the whole
+          // joined part, so >= would clear it on the join event
+          // itself and the audio phase would never be tagged.
+          // (The 99% cap can keep the peak past the audio part;
+          // that is honest - the row is still on the audio part
+          // - and the peak is per-run state, so it never leaks.)
+          if (shownPct > pctPeakBeforeJoin) pctPeakBeforeJoin = 0;
           else if (activeIsAudioPart()) phase = 'audio';
         }
         // Round 20, item 6: the 99% freeze - yt-dlp keeps
@@ -4036,7 +4270,7 @@ class YtdlpService extends EventEmitter {
             // Remember an egress refusal for the whole job (see
             // sawEgressRejection): the final line alone may be
             // its mask, like sawWall.
-            if (isEgressRejection(line, job.url)) sawEgressRejection = true;
+            if (isEgressRejection(line, job.url)) { sawEgressRejection = true; this._noteEgressBlocked(job.url); }
             // Remember an HLS range conflict for the whole job
             // (see sawRangeConflict): the final line alone may be
             // its mask ("The downloaded file is empty").
@@ -4146,6 +4380,7 @@ class YtdlpService extends EventEmitter {
           // alternate egress - a bot wall or a transport break
           // never spawns it.
           const egressRej = sawEgressRejection || isEgressRejection(lastError, job.url);
+          if (egressRej) this._noteEgressBlocked(job.url);
           // Bot wall: extraction died before any byte moved, so the
           // downloader choice is irrelevant - rotate the player
           // client first (tv -> ios -> web_safari, three attempts).
@@ -4249,8 +4484,17 @@ class YtdlpService extends EventEmitter {
             // that hands back the current route's URL is still
             // attempted - a new process behind the same port is
             // a new egress, not the same route (round 17, 1b).
+            // Round 27, P1-1: the timeout arm - a run that died by
+            // timeout on an egress-sensitive host (a refusal seen
+            // in this session, or a known egress-refusing host
+            // like TikTok) earns the alternate egress once, even
+            // though no HTTP answer ever arrived to set the
+            // refusal flag. A timeout is not a refusal by itself:
+            // without that history the job goes to the fresh draw
+            // as before.
+            const timeoutRej = !egressRej && isTimeoutFailure(lastError) && this._hasEgressBlockHistory(job.url);
             const tryPsiphonOrFresh = () => {
-              if (!psiphonTried && egressRej && this._getPsiphonProxy) {
+              if (!psiphonTried && (egressRej || timeoutRej) && this._getPsiphonProxy) {
                 psiphonTried = true;
                 this._getPsiphonProxy().then((pp) => {
                   if (ctl.canceled) return;
@@ -4410,18 +4654,35 @@ class YtdlpService extends EventEmitter {
         // ended on its 21 KB thumbnail-part total).
         const skippedRun = mediaAlready && !mediaDownloaded;
         let doneSize = recoveredSize || verdict.size || 0;
-        // Round 22, N10: a run that skipped on a file yt-dlp found
-        // reports the ASKED file's size, not the found one's - the
-        // verifier judged the file at the plain destination, which
-        // can be a different quality in another folder (the
-        // round-21 BBB 240p re-add reported the 2160p file's
-        // 1.40 GB). The pre-run probe names the file matching the
-        // asked quality; its current size is the honest number.
-        if (skippedRun && preProbe && preProbe.existing) {
-          try {
-            const st = fs.statSync(preProbe.existing);
-            if (st.isFile() && st.size > 0) doneSize = st.size;
-          } catch (_) { /* keep the verifier's size */ }
+        // Round 27: a run that skipped on a file yt-dlp found
+        // reports the file matching the ASKED quality - which
+        // file that is depends on the shape. The probe matches
+        // globally (round 22, N10: the largest exact-tag file
+        // across all folders with this id), so it can name a
+        // different folder's copy - pin 498's row read 23.7 MB
+        // off a 24.8 MB file in another folder while the run
+        // skipped on the 18.4 MB file in its own folder, which
+        // carries the asked tag. But the file yt-dlp found is
+        // not always the asked one either - the N10 shape has
+        // yt-dlp skip on the plain base (a 2160p file) while the
+        // asked 240p file sits in the other folder, and the row
+        // must show the asked file. So: yt-dlp's found file
+        // wins only when it carries the asked quality tag; the
+        // probe's file wins otherwise (and when no height was
+        // asked, as before).
+        if (skippedRun) {
+          const want = (preProbe && preProbe.want)
+            || parseInt(job.requestedHeight, 10) || parseInt(job.maxHeight, 10) || 0;
+          const stem = alreadyPath ? path.basename(alreadyPath).replace(/\.[^.]+$/, '') : '';
+          const alreadyMatches = want > 0 && !!alreadyPath
+            && new RegExp(`\\[${want}p\\]$`, 'i').test(stem);
+          const skippedFile = (alreadyMatches && fs.existsSync(alreadyPath) ? alreadyPath : (preProbe && preProbe.existing)) || '';
+          if (skippedFile) {
+            try {
+              const st = fs.statSync(skippedFile);
+              if (st.isFile() && st.size > 0) doneSize = st.size;
+            } catch (_) { /* keep the verifier's size */ }
+          }
         }
         // Round 22, N11 (round-19 item 13, kept): a run that moved
         // 0 bytes of media must leave the disk as it found it -
@@ -6307,4 +6568,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

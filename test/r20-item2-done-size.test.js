@@ -18,13 +18,19 @@ const ytSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8'
 test('item 2: the engine puts the verified size on every done event', () => {
   // Round 22, N10: the base is still recovered first, then the
   // verifier's size - but a run that skipped on a file yt-dlp
-  // found reports the ASKED file's size (preProbe.existing),
-  // not the found one's, so the done size is computed in a
-  // doneSize variable the N10 override can reach, not inline.
+  // found reports the ASKED file's size, not the found one's,
+  // so the done size is computed in a doneSize variable the
+  // N10 override can reach, not inline. Round 27 refines the
+  // rule: yt-dlp's found file wins when it carries the asked
+  // quality tag (pin 498: the run folder's [1152p] file), and
+  // the probe's file wins otherwise (N10: yt-dlp found the
+  // 2160p base while the asked 240p file sits elsewhere).
   assert.ok(ytSrc.includes("let doneSize = recoveredSize || verdict.size || 0;"),
     'the main done event must carry the verified file size (recovered size first)');
-  assert.ok(ytSrc.includes("if (skippedRun && preProbe && preProbe.existing)"),
-    'a skipped run must report the asked file size, not yt-dlp\'s found file');
+  assert.ok(ytSrc.includes("const alreadyMatches = want > 0 && !!alreadyPath"),
+    'a skipped run prefers the found file only when it matches the asked quality');
+  assert.ok(ytSrc.includes("const skippedFile = (alreadyMatches && fs.existsSync(alreadyPath) ? alreadyPath : (preProbe && preProbe.existing)) || '';"),
+    'a skipped run reports the asked-quality file: the found one when tagged, the probe one otherwise');
   assert.ok(ytSrc.includes("skipped: true, size: verdict.size || 0"),
     'the video skip shortcut must carry the existing file size');
   assert.ok(ytSrc.includes("skipped: true, size: imgSize"),

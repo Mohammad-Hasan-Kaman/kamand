@@ -396,12 +396,16 @@ test('r25 (5): main wires getPsiphonProxy - refused in direct, allowed in tunnel
 test('r25 (5): the download ladder earns Psiphon only on an egress refusal, once per job', () => {
   assert.ok(ytSrc.includes('let psiphonTried = false;'), 'one Psiphon step per job');
   assert.ok(ytSrc.includes('let sawEgressRejection = false;'), 'the refusal is remembered across runs');
-  assert.ok(ytSrc.includes('if (isEgressRejection(line, job.url)) sawEgressRejection = true;'),
+  // Round 27, P1-1: the stderr line also remembers the host, so a
+  // later timeout on the same host earns the arm.
+  assert.ok(ytSrc.includes('if (isEgressRejection(line, job.url)) { sawEgressRejection = true; this._noteEgressBlocked(job.url); }'),
     'stderr lines feed the refusal flag');
   assert.ok(ytSrc.includes('const tryPsiphonOrFresh = () => {'), 'the step exists');
   const step = ytSrc.slice(ytSrc.indexOf('const tryPsiphonOrFresh = () => {'));
-  assert.ok(step.slice(0, 400).includes('if (!psiphonTried && egressRej && this._getPsiphonProxy) {'),
-    'the step is gated on the refusal and on once-per-job');
+  // Round 27, P1-1: the gate also opens for a timeout on a host
+  // with egress-block history - still never for a bare timeout.
+  assert.ok(step.slice(0, 400).includes('if (!psiphonTried && (egressRej || timeoutRej) && this._getPsiphonProxy) {'),
+    'the step is gated on the refusal (or a timeout with history) and on once-per-job');
   assert.ok(ytSrc.includes("? 'reddit-egress-blocked (HTTP 403)'"), 'a refused Reddit download reports its own code');
 });
 
@@ -434,6 +438,24 @@ test('r25 (5): the vendor guard requires the Psiphon core and its license texts'
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, Buffer.alloc(min + 16, 'x'));
   }
+  // Round 27 (unpinned merge): the guard also requires the manifest
+  // fetch-binaries.js writes, with the real hash of each fake file.
+  const crypto = require('crypto');
+  const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+  const manifest = {
+    appVersion: '6.1.29',
+    generatedBy: 'scripts/fetch-binaries.js',
+    fetchedAt: '2026-12-09T00:00:00.000Z',
+    engines: [...REQUIRED, ...REQUIRED_TEXT].map(([rel]) => ({
+      name: rel.split('/')[0],
+      repo: 'x/y',
+      tag: 'v0',
+      asset: 'x.zip',
+      url: 'https://example.invalid/x.zip',
+      files: [{ path: rel, sha256: sha(fs.readFileSync(path.join(dir, rel))) }],
+    })),
+  };
+  fs.writeFileSync(path.join(dir, 'vendor-manifest.json'), JSON.stringify(manifest));
   assert.deepEqual(checkVendor(dir), [], 'a complete vendor passes');
 });
 

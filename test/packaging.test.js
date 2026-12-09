@@ -16,13 +16,36 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const { checkVendor, REQUIRED, REQUIRED_TEXT } = require('../scripts/check-vendor');
 
+const _vendorDirs = [];
 function fakeVendor(files) {
+  // The fake binaries are tens of MB (the REQUIRED minimums); drop
+  // the previous temp dir so a full run never fills the tmpfs.
+  while (_vendorDirs.length) fs.rmSync(_vendorDirs.shift(), { recursive: true, force: true });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-vendor-'));
+  _vendorDirs.push(dir);
   for (const [rel, body] of Object.entries(files)) {
     const full = path.join(dir, rel);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, body);
   }
+  // vendor-manifest.json as fetch-binaries.js writes it: one engine
+  // entry per binary, with the real SHA-256 of each fake file.
+  const crypto = require('crypto');
+  const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+  const manifest = {
+    appVersion: '6.1.28',
+    generatedBy: 'scripts/fetch-binaries.js',
+    fetchedAt: '2026-12-09T00:00:00.000Z',
+    engines: Object.entries(files).map(([rel, body]) => ({
+      name: rel.split('/')[0],
+      repo: 'x/y',
+      tag: 'v0',
+      asset: 'x.zip',
+      url: 'https://example.invalid/x.zip',
+      files: [{ path: rel, sha256: sha(body) }],
+    })),
+  };
+  fs.writeFileSync(path.join(dir, 'vendor-manifest.json'), JSON.stringify(manifest));
   return dir;
 }
 function mzFile(size) {
@@ -61,6 +84,24 @@ test('vendor guard: a truncated binary is refused', () => {
   files['aria2/aria2c.exe'] = mzFile(120);
   const problems = checkVendor(fakeVendor(files));
   assert.ok(problems.some((p) => p.includes('aria2/aria2c.exe') && p.includes('bytes')), problems.join('; '));
+});
+
+test('vendor guard: a vendor dir without a manifest is refused', () => {
+  const dir = fakeVendor(fullSet());
+  fs.rmSync(path.join(dir, 'vendor-manifest.json'));
+  const problems = checkVendor(dir);
+  assert.ok(problems.some((p) => p.includes('vendor-manifest.json') && p.includes('missing')), problems.join('; '));
+});
+
+test('vendor guard: a binary swapped after the manifest was written is refused', () => {
+  const dir = fakeVendor(fullSet());
+  // Same size and MZ header, different bytes: the old size/MZ guard
+  // would pass, the manifest hash must catch it.
+  const swapped = mzFile(REQUIRED.find(([r]) => r === 'yt-dlp/yt-dlp.exe')[1] + 16);
+  swapped.fill(0x41, 2);
+  fs.writeFileSync(path.join(dir, 'yt-dlp', 'yt-dlp.exe'), swapped);
+  const problems = checkVendor(dir);
+  assert.ok(problems.some((p) => p.includes('yt-dlp/yt-dlp.exe') && p.includes('sha256 mismatch')), problems.join('; '));
 });
 
 test('packaging: the window/splash icon lives inside the shipped file set', () => {

@@ -104,8 +104,10 @@ test('P2 (static): both resume filters skip fragment parts', () => {
   assert.ok(ytSrc.includes('/\\.part-Frag\\d+(\\.part)?$/i'),
     'the predicate matches `.part-FragN.part` and bare `.part-FragN`');
   const uses = ytSrc.split('if (isFragmentPartName(name)) continue;').length - 1;
-  assert.equal(uses, 2,
-    `both filters skip fragments (scoped list and all-folders glob), got ${uses}`);
+  // Round 27, P0-2: a third use - the run-folder media scan that
+  // feeds the disk ticker skips fragments too.
+  assert.equal(uses, 3,
+    `all three filters skip fragments (scoped list, all-folders glob, run-folder ticker scan), got ${uses}`);
 });
 
 test('P2: a fragments-only folder reads as no resume state (pin-498 shape)', async () => {

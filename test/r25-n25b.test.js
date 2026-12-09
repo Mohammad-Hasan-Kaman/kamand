@@ -256,3 +256,95 @@ test('N25b F3: a silent ffmpeg-HLS retry resets the row and reports disk growth'
     fs.rmSync(vendor, { recursive: true, force: true });
   }
 });
+
+// --- F3b (round 27, P0-2): the same silent ffmpeg retry, but the
+// Destination line never arrives - the ticker must still move off
+// the run-folder scan, and the diagnostic log must say so.
+test('N25b F3b: a silent ffmpeg-HLS retry with no Destination line still reports disk growth', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3b-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3b-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    // The live precondition: the folder exists (a previous run of
+    // this pin left it), so runFolder resolves and the folder scan
+    // can see the retry's output file.
+    fs.mkdirSync(folder, { recursive: true });
+    const dest = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    const argsFile = path.join(outDir, 'argv.log');
+    const counterFile = path.join(outDir, 'count');
+    // Stateful fake (node): invocation 1 = native HLS attempt - three
+    // identical lines so the stabilizer shows 32%, then Conflicting
+    // range on stdout + "downloaded file is empty" on stderr, exit 1.
+    // Invocation 2 = ffmpeg attempt - one Destination, then silence
+    // while the output file grows in steps (the live ffmpeg phase),
+    // then the Merger line, exit 0. argv is logged per invocation.
+    const dir = path.join(vendor, 'yt-dlp');
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, 'yt-dlp.exe');
+    const script = '#!/usr/bin/env node\n'
+      + 'const fs = require("fs");\n'
+      + `const dest = ${JSON.stringify(dest)};\n`
+      + `const folder = ${JSON.stringify(folder)};\n`
+      + `const argsFile = ${JSON.stringify(argsFile)};\n`
+      + `const counterFile = ${JSON.stringify(counterFile)};\n`
+      + 'fs.appendFileSync(argsFile, process.argv.slice(2).join(" ") + "\\n---\\n");\n'
+      + 'let n = 0;\n'
+      + 'try { n = parseInt(fs.readFileSync(counterFile, "utf8"), 10) || 0; } catch (_) {}\n'
+      + 'fs.writeFileSync(counterFile, String(n + 1));\n'
+      + 'fs.mkdirSync(folder, { recursive: true });\n'
+      + 'const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n'
+      + 'if (n === 0) {\n'
+      + '  console.log("[download] Destination: " + dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4"));\n'
+      + '  for (let i = 0; i < 3; i++) console.log("[download]  32.0% of  157.70MiB at    2.50MiB/s ETA 00:10");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Retrying (1/5)...");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Giving up after 5 retries");\n'
+      + '  console.error("ERROR: The downloaded file is empty");\n'
+      + '  process.exit(1);\n'
+      + '} else {\n'
+      // No Destination line at all: the retry's output grows on the
+      // path the folder scan must find on its own.
+      // Grow the ffmpeg output in 4 steps over ~8 s of silence.
+      + '  const sizes = [4000000, 9000000, 14000000, 19342439];\n'
+      + '  for (const s of sizes) { fs.writeFileSync(dest, Buffer.alloc(s, 0x41)); sleep(2000); }\n'
+      + '  console.log("[Merger] Merging formats into \\"" + dest + "\\"");\n'
+      + '  process.exit(0);\n'
+      + '}\n';
+    fs.writeFileSync(fake, script, { mode: 0o755 });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc, 45000);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done, 'the ffmpeg retry completes the job');
+    assert.ok(done.size > 0, 'done carries the landed file size');
+    // The retry really used the ffmpeg HLS downloader.
+    const argv = fs.readFileSync(argsFile, 'utf8').split('\n---\n').filter(Boolean);
+    assert.equal(argv.length, 2, `expected two spawns, got ${argv.length}`);
+    assert.ok(!argv[0].includes('--hls-prefer-ffmpeg'), 'the first attempt is native');
+    assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
+    const prog = events.filter((e) => e.type === 'progress');
+    // The reset: a 0% rescaled ffmpeg-phase event at the retry start,
+    // clearing the dead attempt's 32% instead of wearing it.
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 0 && e.downloaded === 0);
+    assert.ok(reset, `no ffmpeg-retry reset event: ${JSON.stringify(prog)}`);
+    // The ticker: ffmpeg-phase events while the child prints nothing,
+    // with downloaded strictly growing off the disk truth.
+    const ticked = prog.filter((e) => e.phase === 'ffmpeg' && e.downloaded > 0);
+    assert.ok(ticked.length >= 1, `no disk-ticker event during the silent retry: ${JSON.stringify(prog)}`);
+    for (let i = 1; i < ticked.length; i++) {
+      assert.ok(ticked[i].downloaded > ticked[i - 1].downloaded,
+        `ticker downloaded must grow: ${JSON.stringify(ticked)}`);
+    }
+    assert.ok(ticked[ticked.length - 1].downloaded > 1000,
+      `ticker must report real disk bytes: ${JSON.stringify(ticked)}`);
+    // The diagnostic: the watch set was empty on the Destination
+    // side and fed by the folder scan.
+    const diag = events.filter((e) => e.type === 'log' && /disk ticker: partDests=0/.test(e.message || ''));
+    assert.ok(diag.length >= 1, `no disk-ticker diagnostic with empty partDests: ${JSON.stringify(events.filter((e) => e.type === 'log'))}`);
+    assert.ok(diag.some((e) => /runFolderFiles=1/.test(e.message)), `diagnostic must name the folder file: ${JSON.stringify(diag)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});

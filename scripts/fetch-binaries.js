@@ -10,11 +10,28 @@
  *   vendor/ffmpeg/ffmpeg.exe, ffprobe.exe (merging)
  *   vendor/aria2/aria2c.exe    (aria2 - multi-connection downloads)
  * Run: node scripts/fetch-binaries.js
+ *
+ * Reproducibility (MAJOR-1, round 25): every engine is pinned to a
+ * fixed upstream release tag in scripts/vendor-pins.json - never
+ * the newest release, so the same source commit always fetches the
+ * same engines. Every download is checksum-verified before it is
+ * unpacked or copied into vendor/: Aether and yt-dlp against the
+ * checksum file their own pinned release publishes, ffmpeg and
+ * aria2 against the asset SHA-256 pinned in vendor-pins.json (they
+ * publish no checksum file). A download that fails verification
+ * never reaches vendor/. The fetch also writes
+ * vendor/vendor-manifest.json recording each shipped engine's
+ * version, source URL and SHA-256, so a built installer can be
+ * traced back to the exact engines inside it; the manifest ships
+ * inside the installer (vendor/ is an extraResource) and
+ * scripts/check-vendor.js re-verifies it at build time.
  */
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const zlib = require('zlib');
+
+const PINS = JSON.parse(fs.readFileSync(path.join(__dirname, 'vendor-pins.json'), 'utf8'));
 
 // curl.exe is used for everything (it honours the proxy env vars that
 // restricted networks need; Node's fetch does not). --fail is part of
@@ -30,22 +47,47 @@ function sha256Of(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// Pinned release download URL - no "latest" anywhere in the fetch path.
+function releaseDownloadUrl(repo, tag, asset) {
+  return `https://github.com/${repo}/releases/download/${tag}/${asset}`;
+}
+
+// Parse a checksum file line for `filename`: accepts the common
+// formats - "hash  filename", "hash *filename" (binary mode),
+// a bare hash (single-file .sha256, e.g. Aether's), CRLF or LF.
+// Returns the lowercase hex digest, or null when not found.
+function parseChecksumFile(text, filename) {
+  const lines = text.split(/\r?\n/);
+  if (filename) {
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      const parts = line.split(/\s+/);
+      if (parts.length >= 2 && parts.slice(1).join(' ').replace(/^\*/, '') === filename) {
+        return parts[0].toLowerCase();
+      }
+    }
+    return null;
+  }
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (/^[0-9a-f]{64}$/i.test(line)) return line.toLowerCase();
+  }
+  return null;
+}
+
+function verifyFileSha256(file, expected, label) {
+  const actual = sha256Of(file);
+  if (actual !== expected.toLowerCase()) {
+    throw new Error(`${label} checksum mismatch (expected ${expected.toLowerCase()}, got ${actual})`);
+  }
+  return actual;
+}
+
 function dl(url, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   console.log('downloading', url);
   execFileSync('curl.exe', curlArgs(['--max-time', '900', '-C', '-', '-o', dest, url]), { stdio: 'inherit' });
-}
-
-async function ghAsset(repo, asset) {
-  // resolve latest release asset URL via GitHub API (through curl)
-  const out = execFileSync('curl.exe', curlArgs([
-    '-H', 'User-Agent: KamanTube',
-    `https://api.github.com/repos/${repo}/releases/latest`,
-  ]), { maxBuffer: 16 * 1024 * 1024 }).toString();
-  const rel = JSON.parse(out);
-  const a = (rel.assets || []).find((x) => x.name === asset);
-  if (!a) throw new Error(`asset ${asset} not found in ${repo} latest`);
-  return a.browser_download_url;
 }
 
 function unzip(src, extractTo, filter) {
@@ -63,20 +105,52 @@ function unzip(src, extractTo, filter) {
   }
 }
 
+// One manifest entry per shipped engine: version, source URL and the
+// SHA-256 of each binary as it lands in vendor/.
+function buildManifest(appVersion, fetchedAt, engines) {
+  return {
+    appVersion,
+    generatedBy: 'scripts/fetch-binaries.js',
+    fetchedAt,
+    engines,
+  };
+}
+
+function manifestEngine(name, pin, files) {
+  return {
+    name,
+    repo: pin.repo,
+    tag: pin.tag,
+    asset: pin.asset,
+    url: releaseDownloadUrl(pin.repo, pin.tag, pin.asset),
+    files: files.map(({ rel, full }) => ({ path: rel.replace(/\\/g, '/'), sha256: sha256Of(full) })),
+  };
+}
+
 async function main() {
   const vendor = path.join(__dirname, '..', 'vendor');
   const tmp = path.join(__dirname, '..', '.tmp-vendor');
   fs.mkdirSync(vendor, { recursive: true });
   fs.mkdirSync(tmp, { recursive: true });
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const engines = [];
 
-  // 1) Aether (round 25: the Psiphon chain ships in the same zip -
-  // pt/psiphon-tunnel-core.exe is the Psiphon core Aether chains
-  // as the alternate egress, and LICENSES/ carries the upstream
-  // license texts. The lyrebird transport in pt/ is Tor-only and
-  // is NOT shipped.)
-  const aetherUrl = await ghAsset('CluvexStudio/Aether', 'aether-windows-x86_64.zip');
+  // 1) Aether (pinned tag) - verified against the .sha256 file the
+  //    pinned release itself publishes, before unzipping.
+  //    Round 25: the Psiphon chain ships in the same zip -
+  //    pt/psiphon-tunnel-core.exe is the Psiphon core Aether chains
+  //    as the alternate egress, and LICENSES/ carries the upstream
+  //    license texts. The lyrebird transport in pt/ is Tor-only and
+  //    is NOT shipped.
+  const aether = PINS.aether;
+  const aetherUrl = releaseDownloadUrl(aether.repo, aether.tag, aether.asset);
   const az = path.join(tmp, 'aether.zip');
   dl(aetherUrl, az);
+  const aetherSumsPath = path.join(tmp, 'aether.zip.sha256');
+  dl(releaseDownloadUrl(aether.repo, aether.tag, aether.checksumAsset), aetherSumsPath);
+  const aetherExpected = parseChecksumFile(fs.readFileSync(aetherSumsPath, 'utf8'), aether.asset);
+  if (!aetherExpected) throw new Error(`${aether.checksumAsset} does not list ${aether.asset}`);
+  verifyFileSha256(az, aetherExpected, 'aether.zip');
   unzip(az, tmp);
   const aetherDir = path.join(vendor, 'aether');
   fs.mkdirSync(aetherDir, { recursive: true });
@@ -95,39 +169,38 @@ async function main() {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
   }
-  console.log('aether ok (with Psiphon chain + LICENSES)');
+  engines.push(manifestEngine('aether', aether, [
+    { rel: 'aether/aether.exe', full: path.join(aetherDir, 'aether.exe') },
+    ...psiphonFiles.map((rel) => ({ rel: `aether/${rel}`, full: path.join(aetherDir, rel) })),
+  ]));
+  console.log('aether ok (sha256 verified, with Psiphon chain + LICENSES)');
 
-  // 2) yt-dlp - verified against the release's own SHA2-256SUMS
+  // 2) yt-dlp (pinned tag) - verified against the release's own SHA2-256SUMS
   //    (v5.0.4, team review): a download that is not the real
   //    binary never reaches vendor/.
-  const ydlUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
+  const ydl = PINS['yt-dlp'];
+  const ydlUrl = releaseDownloadUrl(ydl.repo, ydl.tag, ydl.asset);
   const ydlDest = path.join(vendor, 'yt-dlp', 'yt-dlp.exe');
   dl(ydlUrl, ydlDest);
   const sumsPath = path.join(tmp, 'SHA2-256SUMS');
-  dl('https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS', sumsPath);
+  dl(releaseDownloadUrl(ydl.repo, ydl.tag, ydl.checksumAsset), sumsPath);
   const sums = fs.readFileSync(sumsPath, 'utf8');
-  const line = sums.split(/\r?\n/).find((l) => /yt-dlp\.exe\s*$/.test(l.trim()));
-  if (!line) throw new Error('yt-dlp.exe not listed in SHA2-256SUMS');
-  const expected = line.trim().split(/\s+/)[0].toLowerCase();
-  const actual = sha256Of(ydlDest);
-  if (actual !== expected) {
-    throw new Error(`yt-dlp.exe checksum mismatch (expected ${expected}, got ${actual})`);
-  }
+  const expected = parseChecksumFile(sums, ydl.asset);
+  if (!expected) throw new Error('yt-dlp.exe not listed in SHA2-256SUMS');
+  verifyFileSha256(ydlDest, expected, 'yt-dlp.exe');
+  engines.push(manifestEngine('yt-dlp', ydl, [
+    { rel: 'yt-dlp/yt-dlp.exe', full: ydlDest },
+  ]));
   console.log('yt-dlp ok (sha256 verified)');
 
-  // 3) ffmpeg essentials (just the two exe files) - asset names are versioned,
-  //    so pick the one matching ..._essentials_build.zip from the latest release
-  const ffRepo = 'GyanD/codexffmpeg';
-  const rlOut = execFileSync('curl.exe', curlArgs([
-    '-H', 'User-Agent: KamanTube',
-    `https://api.github.com/repos/${ffRepo}/releases/latest`,
-  ]), { maxBuffer: 16 * 1024 * 1024 }).toString();
-  const rl = JSON.parse(rlOut);
-  const ffA = (rl.assets || []).find((x) => /essentials_build\.zip$/.test(x.name));
-  if (!ffA) throw new Error(`essentials_build.zip not found in ${ffRepo} latest`);
-  const ffUrl = ffA.browser_download_url;
+  // 3) ffmpeg essentials (pinned tag) - GyanD publishes no checksum
+  //    file, so the release asset's SHA-256 pinned in vendor-pins.json
+  //    is verified before unzipping.
+  const ff = PINS.ffmpeg;
+  const ffUrl = releaseDownloadUrl(ff.repo, ff.tag, ff.asset);
   const fz = path.join(tmp, 'ffmpeg.zip');
   dl(ffUrl, fz);
+  verifyFileSha256(fz, ff.sha256, 'ffmpeg.zip');
   const ffDir = path.join(tmp, 'ffmpeg-x');
   unzip(fz, ffDir);
   const inner = fs.readdirSync(ffDir).find((d) => fs.statSync(path.join(ffDir, d)).isDirectory());
@@ -135,22 +208,37 @@ async function main() {
   for (const exe of ['ffmpeg.exe', 'ffprobe.exe']) {
     fs.copyFileSync(path.join(ffDir, inner, 'bin', exe), path.join(vendor, 'ffmpeg', exe));
   }
-  console.log('ffmpeg ok');
+  engines.push(manifestEngine('ffmpeg', ff, [
+    { rel: 'ffmpeg/ffmpeg.exe', full: path.join(vendor, 'ffmpeg', 'ffmpeg.exe') },
+    { rel: 'ffmpeg/ffprobe.exe', full: path.join(vendor, 'ffmpeg', 'ffprobe.exe') },
+  ]));
+  console.log('ffmpeg ok (sha256 verified)');
 
-  // 4) aria2 1.37.0 (official win-64bit build) - accelerates direct-route
-  //    downloads as yt-dlp's external downloader and fetches direct
-  //    files. Pinned version: the app is tested against this one.
-  const ariaUrl = 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip';
+  // 4) aria2 (pinned tag, as before) - now also checksum-verified:
+  //    aria2 publishes no checksum file, so the release asset's
+  //    SHA-256 pinned in vendor-pins.json is verified before unzipping.
+  const aria = PINS.aria2;
+  const ariaUrl = releaseDownloadUrl(aria.repo, aria.tag, aria.asset);
   const ariaZip = path.join(tmp, 'aria2.zip');
   dl(ariaUrl, ariaZip);
+  verifyFileSha256(ariaZip, aria.sha256, 'aria2.zip');
   const ariaDir = path.join(tmp, 'aria2-x');
   unzip(ariaZip, ariaDir);
   const ariaInner = fs.readdirSync(ariaDir).find((d) => fs.statSync(path.join(ariaDir, d)).isDirectory());
   fs.mkdirSync(path.join(vendor, 'aria2'), { recursive: true });
   fs.copyFileSync(path.join(ariaDir, ariaInner, 'aria2c.exe'), path.join(vendor, 'aria2', 'aria2c.exe'));
-  console.log('aria2 ok');
+  engines.push(manifestEngine('aria2', aria, [
+    { rel: 'aria2/aria2c.exe', full: path.join(vendor, 'aria2', 'aria2c.exe') },
+  ]));
+  console.log('aria2 ok (sha256 verified)');
 
   fs.rmSync(tmp, { recursive: true, force: true });
+
+  // Record exactly which engines went into this vendor/ - the
+  // manifest ships inside the installer with them.
+  const manifest = buildManifest(pkg.version, new Date().toISOString(), engines);
+  fs.writeFileSync(path.join(vendor, 'vendor-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  console.log('vendor-manifest.json written');
 
   // Final sanity (v5.0.4): every binary present, plausibly sized
   // and a real Windows executable - the same guard predist runs.
@@ -162,4 +250,8 @@ async function main() {
   console.log('ALL BINARIES READY');
 }
 
-main().catch((e) => { console.error('FAILED:', e.message); process.exit(1); });
+if (require.main === module) {
+  main().catch((e) => { console.error('FAILED:', e.message); process.exit(1); });
+}
+
+module.exports = { PINS, releaseDownloadUrl, parseChecksumFile, verifyFileSha256, sha256Of, buildManifest, manifestEngine };

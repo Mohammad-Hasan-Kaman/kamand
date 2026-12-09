@@ -11,6 +11,15 @@
  * binary is present, non-trivial in size, and a real Windows
  * executable (MZ magic): an HTTP error page saved as .exe by a
  * failed download fails HERE, not on a user's machine.
+ *
+ * Manifest (MAJOR-1, round 25): scripts/fetch-binaries.js writes
+ * vendor/vendor-manifest.json recording each engine's pinned
+ * release tag and the SHA-256 of every shipped binary. The guard
+ * also requires that manifest and re-checks every listed hash, so
+ * a vendor/ whose binaries were swapped - or fetched before
+ * pinning - cannot slip into an installer unnoticed. A vendor/
+ * without a manifest fails here; build.bat then re-runs
+ * fetch-binaries.js, which regenerates it.
  */
 const fs = require('fs');
 const path = require('path');
@@ -69,6 +78,54 @@ function checkVendor(vendorDir) {
       problems.push(`${rel}: unreadable (${e.message})`);
     }
   }
+  for (const p of checkManifest(vendorDir)) problems.push(p);
+  return problems;
+}
+
+// vendor-manifest.json (written by fetch-binaries.js): every listed
+// binary must exist and hash to the recorded SHA-256, and every
+// required binary must be listed - a manifest that does not cover
+// the shipped set is as useless as no manifest.
+function checkManifest(vendorDir) {
+  const problems = [];
+  const manifestPath = path.join(vendorDir, 'vendor-manifest.json');
+  let manifest = null;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (_) {
+    problems.push('vendor-manifest.json: missing or unreadable (re-fetch binaries: node scripts/fetch-binaries.js)');
+    return problems;
+  }
+  if (!Array.isArray(manifest.engines) || !manifest.engines.length) {
+    problems.push('vendor-manifest.json: no engines listed');
+    return problems;
+  }
+  const crypto = require('crypto');
+  const listed = new Set();
+  for (const engine of manifest.engines) {
+    if (!engine || !engine.tag || !Array.isArray(engine.files)) {
+      problems.push('vendor-manifest.json: malformed engine entry (missing tag/files)');
+      continue;
+    }
+    for (const f of engine.files) {
+      if (!f || !f.path || !/^[0-9a-f]{64}$/i.test(f.sha256 || '')) {
+        problems.push(`vendor-manifest.json: malformed file entry for ${engine.name || 'unknown engine'}`);
+        continue;
+      }
+      listed.add(f.path);
+      const full = path.join(vendorDir, f.path);
+      let actual = null;
+      try {
+        actual = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      } catch (_) { /* missing: already reported by the REQUIRED loop */ }
+      if (actual !== null && actual !== f.sha256.toLowerCase()) {
+        problems.push(`${f.path}: sha256 mismatch with vendor-manifest.json (manifest ${f.sha256.toLowerCase()}, file ${actual})`);
+      }
+    }
+  }
+  for (const [rel] of REQUIRED) {
+    if (!listed.has(rel)) problems.push(`vendor-manifest.json: does not list ${rel}`);
+  }
   return problems;
 }
 
@@ -84,4 +141,4 @@ if (require.main === module) {
   console.log('vendor ok: all runtime binaries present and sane');
 }
 
-module.exports = { checkVendor, REQUIRED, REQUIRED_TEXT };
+module.exports = { checkVendor, checkManifest, REQUIRED, REQUIRED_TEXT };

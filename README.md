@@ -275,7 +275,10 @@ build.bat
 ```
 
 `build.bat` fetches the runtime binaries into `vendor\` (Aether, yt-dlp,
-ffmpeg — see `scripts/fetch-binaries.js`), installs dependencies and builds
+ffmpeg (see `scripts/fetch-binaries.js`). The engines are pinned to fixed
+upstream release tags in `scripts/vendor-pins.json` and every download is
+SHA-256-verified; a `vendor/vendor-manifest.json` records the exact engine
+versions shipped in the installer. It then installs dependencies and builds
 the installer into `dist_out\`. The steps individually:
 
 ```bat

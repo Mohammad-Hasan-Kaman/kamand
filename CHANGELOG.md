@@ -4,6 +4,62 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.30] - 2026-12-10
+
+Round 27, the live fixes P0-1 to P1-2 plus the three MUST patches
+the 6.1.29 rebase held back, and the 23.7 MB / 18.4 MiB skipped-row
+discrepancy from the round-26 human test.
+
+### Fixed
+
+- TikTok (B1): in 'auto' mode a fetch pinned to the tunnel used to
+  end without a direct leg - TikTok answers the tunnel egress with
+  HTTP 451 while the same video works direct. The ladder now tries
+  the direct route after the system proxy and before the Psiphon
+  leg (cheap before expensive), except in 'tunnel' mode and while
+  separated from the system VPN, where the mode's explicit choice
+  is honoured.
+- Installer (MAJOR-1): vendor binaries are pinned by tag and hash
+  (`scripts/vendor-pins.json` - Aether v2.4.0, yt-dlp 2026.12.06,
+  ffmpeg 9.1, aria2 release-1.37.0) with checksum verification
+  before unpack; the fetch writes `vendor/vendor-manifest.json`
+  and the vendor guard refuses a missing manifest or a swapped
+  binary.
+- Status (P0-1): `tunnel:get` now reports `psiphonUp`,
+  `psiphonPort` and `psiphonExitIp` alongside the tunnel state, so
+  the status line can say whether the alternate egress is up and
+  where it exits.
+- Progress (P0-2): the disk ticker that keeps a silent ffmpeg-HLS
+  retry alive now also scans the run folder for this run's variant
+  files - a Destination line that arrives late or names a path
+  ffmpeg never writes no longer blinds it - and logs the watch
+  set (`partDests`, run-folder files, disk bytes, growth) when a
+  silent phase's ticker cannot see growth.
+- TikTok (B3): a 451 diagnosed on a proxied route no longer turns
+  into a generic info-timeout when the fresh tunnel draw eats the
+  budget - the recorded cause is re-thrown at the three
+  budget-exhaustion sites. A 451 on the direct route with the
+  tunnel still untried keeps the timeout, as do transport and
+  exec-timeout first errors.
+- TikTok (P1-1): the alternate egress now earns a try on a timeout
+  too, not only on a refusal - when every route timed out and the
+  host has an egress-block history (a refusal seen in this session,
+  or a known egress-refusing host: TikTok, documented 451). Once
+  per call, fallback-only, in the info ladder and in the download
+  close handler alike. A timeout on any other host keeps the old
+  behaviour.
+- Progress (P1-2): when an audio part joins late, the bar no longer
+  drops off its peak (pin 498 fell 47% -> 8%) - it holds the
+  pre-join peak with phase 'audio' until the honest pct catches
+  up, then releases it. The downloaded/total numbers stay honest
+  in every event, and a real restart still drops through once.
+- Skipped rows: a skip now reports the file matching the asked
+  quality - yt-dlp's found file when it carries the asked tag
+  (pin 498: the run folder's 18.4 MiB [1152p] file, not the 23.7 MB
+  the row showed off a 24.8 MB copy in another folder), the
+  probe's file otherwise (the round-22 N10 shape, where yt-dlp
+  found the 2160p base while the asked 240p file sits elsewhere).
+
 ## [6.1.29] - 2026-12-09
 
 Round 26, rebased onto the real 6.1.28 base (PC build - Psiphon

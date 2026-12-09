@@ -1,0 +1,27 @@
+{
+  "_comment": "Pinned upstream engine releases for scripts/fetch-binaries.js (MAJOR-1, round 25). Every binary comes from a fixed release tag, never releases/latest, so the same source commit always builds the same installer. Aether and yt-dlp are verified against the checksum file their own pinned release publishes; ffmpeg and aria2 publish no checksum file, so the SHA-256 of the release asset itself is pinned here (measured from the asset at the pinned tag). To bump an engine: change the tag (and asset name if it is versioned), re-measure the asset hash with sha256sum, and update scripts/fetch-binaries.js tests if the asset name pattern changed.",
+  "aether": {
+    "asset": "aether-windows-x86_64.zip",
+    "checksumAsset": "aether-windows-x86_64.zip.sha256",
+    "repo": "CluvexStudio/Aether",
+    "tag": "v2.4.0"
+  },
+  "aria2": {
+    "asset": "aria2-1.37.0-win-64bit-build1.zip",
+    "repo": "aria2/aria2",
+    "sha256": "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
+    "tag": "release-1.37.0"
+  },
+  "ffmpeg": {
+    "asset": "ffmpeg-9.1-essentials_build.zip",
+    "repo": "GyanD/codexffmpeg",
+    "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+    "tag": "9.1"
+  },
+  "yt-dlp": {
+    "asset": "yt-dlp.exe",
+    "checksumAsset": "SHA2-256SUMS",
+    "repo": "yt-dlp/yt-dlp",
+    "tag": "2026.12.06"
+  }
+}

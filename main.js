@@ -159,6 +159,18 @@ if (!gotLock) {
         const alive = await systemProxyAlive(proxy, url).catch(() => false);
         return alive ? proxy : '';
       },
+      // Round 25, B1: the direct leg of the info ladder (see
+      // src/yt.js _withTunnelFallback). In 'auto' mode a fetch
+      // pinned to the tunnel must still fall back to the user's
+      // own connection when the tunnel egress is refused (TikTok
+      // HTTP 451) - the direct route is the documented fallback
+      // there. In 'tunnel' mode the answer is false: the mode is
+      // the user's explicit choice and direct is never used
+      // (round 17, item 1b). While separated from the system VPN
+      // the answer is also false: separation means the app's own
+      // connection stands alone, so the ladder never falls back
+      // onto the user's connection either.
+      allowDirectFallback: () => state.get('tunnelMode', 'auto') !== 'tunnel' && !separatedFromSystem(),
       // The alternate egress (round 25, Psiphon fallback): when a
       // platform refuses the normal WARP egress (TikTok 451, Reddit
       // 403), the engine asks here for the Psiphon chain's proxy
@@ -577,6 +589,13 @@ ipcMain.handle('tunnel:get', async () => ({
   vpnSeparation: tunnel.separationMode(),
   separated: tunnel.separated,
   separationReason: tunnel.separationReason,
+  // Round 27, P0-1: the alternate egress, wired the same way as
+  // emitStatus in src/tunnel.js - the live drivers read tunnel:get
+  // (not the pushed status event), so without these fields a
+  // running Psiphon chain is invisible to them.
+  psiphonUp: tunnel._psiphonReady && !!tunnel.psiphonPort,
+  psiphonPort: tunnel.psiphonPort,
+  psiphonExitIp: tunnel.psiphonExitIp,
 }));
 // VPN separation (round 25): the vpnSeparation setting
 // (three modes) - see src/vpnSeparation.js.

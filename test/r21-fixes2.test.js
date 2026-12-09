@@ -206,11 +206,14 @@ test('N1 (a) Mario 144p: with expectedTotal the denominator is the full 104.0 MB
 // N1 (b): sizes unknown (no sizeCap, no expectedTotal - a
 // playlist/batch job). The audio phase lasts long enough live
 // (~18 s, dozens of progress lines) for the stall to bite, so
-// the canned run uses seven audio lines: without the fix the
-// third audio line emits "99% | 21.8 / 39.4 MB" and the rest
-// are swallowed by the bucket gate. With the fix the rescale
-// fires, pct drops honestly, and the event is flagged audio.
-test('N1 (b) BBB 240p, sizes unknown: a late-joining audio part rescales pct honestly with phase audio', async () => {
+// the canned run uses seven audio lines. Round 27, P1-2
+// (join-hold): the bar no longer drops off the 99% peak when
+// the audio part joins (pin 498 fell 47% -> 8%) - it holds the
+// peak with phase 'audio' until the honest pct catches up, and
+// the downloaded/total numbers stay honest throughout. A 99%
+// event is a stall only when it carries no phase: the hold
+// explains itself with 'audio'.
+test('N1 (b) BBB 240p, sizes unknown: a late-joining audio part holds the peak with phase audio', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r21n1-nocap-'));
   try {
     const { events, done } = await runCanned({
@@ -223,12 +226,23 @@ test('N1 (b) BBB 240p, sizes unknown: a late-joining audio part rescales pct hon
     // A stall is 99% after the denominator already knows the
     // full scope - the video phase's own 99% | 10.0/10.0 is the
     // honest end of the known scope, not a stall.
-    const stall = prog.find((e) => e.pct >= 99 && e.total > BBB_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95);
+    const stall = prog.find((e) => e.pct >= 99 && e.total > BBB_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95 && e.phase !== 'audio');
     assert.ok(!stall, `fake-99% stall event still present: ${JSON.stringify(stall)}`);
-    const audioPhase = prog.find((e) => e.phase === 'audio' && e.pct < 99 && e.downloaded > BBB_VIDEO_KB);
-    assert.ok(audioPhase, `no honest audio-phase event: ${JSON.stringify(prog)}`);
-    assert.ok(audioPhase.pct > 40 && audioPhase.pct < 70, `audio-phase pct is on the honest slope, got ${audioPhase.pct}`);
-    assert.ok(prog.some((e) => e.rescaled), 'the rescale that drops pct off its 99% peak is flagged');
+    const audioPhase = prog.find((e) => e.phase === 'audio' && e.downloaded > BBB_VIDEO_KB);
+    assert.ok(audioPhase, `no audio-phase event: ${JSON.stringify(prog)}`);
+    assert.ok(audioPhase.pct >= 99, `the audio-phase event holds the pre-join peak, got ${audioPhase.pct}`);
+    assert.ok(Math.abs(audioPhase.total - BBB_TOTAL_KB) < 1, `the hold event carries the joined total, got ${audioPhase.total}`);
+    // pct never falls: the join holds the peak instead of rescaling.
+    for (let i = 1; i < prog.length; i++) {
+      assert.ok(prog[i].pct >= prog[i - 1].pct, `pct fell ${prog[i - 1].pct} -> ${prog[i].pct}: ${JSON.stringify(prog)}`);
+    }
+    assert.ok(!prog.some((e) => e.rescaled), `the join must not rescale: ${JSON.stringify(prog)}`);
+    // The numbers stay honest through the hold: the hold event
+    // carries downloaded bytes already past the video part (the
+    // audio lines kept arriving while pct held at 99).
+    const peakEvent = prog.find((e) => e.pct >= 99 && e.total <= BBB_VIDEO_KB * 1.05);
+    assert.ok(peakEvent && audioPhase.downloaded > peakEvent.downloaded,
+      `the downloaded bytes grow past the video part through the hold: ${JSON.stringify(prog)}`);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
