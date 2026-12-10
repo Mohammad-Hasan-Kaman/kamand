@@ -376,7 +376,11 @@ test('r25 (4): the Psiphon attempts chain Psiphon in the tunnel, never reverse',
   assert.ok(!/args: \['--psiphon-reverse'\]/.test(tunnelSrc), 'reverse keeps the WARP egress and helps nothing');
   const startup = /const ATTEMPTS = \[[\s\S]*?\];/.exec(tunnelSrc);
   assert.ok(startup && !startup[0].includes('--psiphon'), 'Psiphon is not in the startup ladder');
-  assert.ok(tunnelSrc.includes('if (port === this.psiphonPort) continue;'), 'adopt skips the Psiphon port');
+  // Round 27: the adopt skip also covers the chain's inner WARP leg
+  // port (its --bind), so a second instance never adopts either
+  // half of the live Psiphon chain as 'the tunnel'.
+  assert.ok(tunnelSrc.includes('if (port === this.psiphonPort || port === this.psiphonWarpPort) continue;'), 'adopt skips the Psiphon port');
+  assert.ok(tunnelSrc.includes('this.psiphonWarpPort = 0;'), 'the inner WARP port is tracked and reset');
   assert.ok(tunnelSrc.includes('this._killPsiphonProc();'), 'stop kills the chain too');
 });
 

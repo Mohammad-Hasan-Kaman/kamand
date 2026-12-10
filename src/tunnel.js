@@ -151,6 +151,10 @@ class TunnelManager extends EventEmitter {
     // instead of it: healthy platforms keep riding WARP.
     this.psiphonProc = null;
     this.psiphonPort = 0;
+    // Round 27: the --psiphon chain's inner WARP leg listens on its
+    // own --bind port (the psiphon egress is on --psiphon-bind).
+    // Recorded so adoptExisting never mistakes it for the tunnel.
+    this.psiphonWarpPort = 0;
     this.psiphonExitIp = null;
     this.psiphonExitCountry = null;
     this.psiphonLabel = null;
@@ -349,6 +353,7 @@ class TunnelManager extends EventEmitter {
     const p = this.psiphonProc;
     this.psiphonProc = null;
     this.psiphonPort = 0;
+    this.psiphonWarpPort = 0;
     this._psiphonReady = false;
     this.psiphonExitIp = null;
     this.psiphonExitCountry = null;
@@ -424,7 +429,7 @@ class TunnelManager extends EventEmitter {
       // Round 25: our own alternate egress listens here -
       // adopting it as 'the tunnel' would hand Psiphon to
       // every platform and lose the WARP handle.
-      if (port === this.psiphonPort) continue;
+      if (port === this.psiphonPort || port === this.psiphonWarpPort) continue;
       if (await this._portInUse(port)) {
         const startedAt = Date.now();
         const proxy = `socks5h://127.0.0.1:${port}`;
@@ -675,7 +680,10 @@ class TunnelManager extends EventEmitter {
       return '';
     }
     for (const attempt of PSIPHON_ATTEMPTS) {
-      const r = await this.runPsiphonAttempt(attempt, 120000);
+      const sni = attempt.id === 'psiphon'
+        ? TunnelManager.masqueSnisFor(this.lastIp)[0]
+        : null;
+      const r = await this.runPsiphonAttempt(attempt, 120000, sni);
       if (r.ok) {
         this._psiphonReady = true;
         this.psiphonLabel = attempt.label;
@@ -699,9 +707,9 @@ class TunnelManager extends EventEmitter {
    * tunnel, so a rejected identity here only fails this attempt
    * (logged) instead of archiving files out from under it.
    */
-  async runPsiphonAttempt(attempt, timeoutMs) {
+  async runPsiphonAttempt(attempt, timeoutMs, sni) {
     const port = await this.freePort();
-    const proc = this._spawnPsiphonAttempt(attempt, port);
+    const proc = await this._spawnPsiphonAttempt(attempt, port, sni);
     this.psiphonProc = proc;
     this.psiphonPort = port;
     let sawPort = false;
@@ -742,19 +750,57 @@ class TunnelManager extends EventEmitter {
     return { ok: false, error: 'timeout' };
   }
 
-  _spawnPsiphonAttempt(attempt, port) {
+  /**
+   * Round 27, Psiphon fix (measured 2026-12-10, owner's PC):
+   * the --psiphon spawn passed NO protocol flag, so Aether 2.4.0
+   * stopped at its interactive "Choose [1-9]" protocol prompt and
+   * waited on stdin forever - the --bind port listened but served
+   * no traffic, the attempt timed out after 120 s, and TikTok kept
+   * 451ing. The WARP attempts all carry their protocol flag, which
+   * is why the tunnel itself always worked. Fix: the chain's inner
+   * tunnel is MASQUE over HTTP/2 with the same server-name
+   * rotation as the WARP ladder (first name: chatgpt.com - the
+   * Aether default is blocked for MASQUE on IPv4 here).
+   *
+   * Second half of the same fix: with --psiphon the chained
+   * egress is served on --psiphon-bind, NOT on --bind (which
+   * serves the inner WARP leg). The old code polled and verified
+   * --bind, so even a working chain would have been verified as
+   * WARP. The passed port is now the --psiphon-bind port (the
+   * egress psiphonPort/psiphonProxyUrl point at), and --bind gets
+   * a second, separately allocated port. For --psiphon-only the
+   * proxy on --bind IS plain psiphon, so no second port.
+   *
+   * Belt and braces: stdin is closed ('ignore'), so if Aether
+   * ever prompts for anything else it reads EOF and takes its
+   * default instead of hanging the attempt forever - the same
+   * reason the translator's Psiphon (inherited/closed stdin)
+   * always worked while Kemend's (open pipe) did not.
+   */
+  async _spawnPsiphonAttempt(attempt, port, sni) {
     fs.mkdirSync(this.dataDir(), { recursive: true });
-    const args = [
-      ...attempt.args,
+    const isChain = attempt.id === 'psiphon';
+    let warpPort = 0;
+    const args = [...attempt.args];
+    if (isChain) {
+      warpPort = await this.freePort();
+      this.psiphonWarpPort = warpPort;
+      args.push('--masque', '--h2');
+      if (sni) args.push('--masque-sni', sni);
+    }
+    args.push(
       '--noize', 'firewall',
       '--scan', 'balanced',
       '--quick-reconnect',
-      '--bind', `127.0.0.1:${port}`,
+      '--bind', `127.0.0.1:${isChain ? warpPort : port}`,
+    );
+    if (isChain) args.push('--psiphon-bind', `127.0.0.1:${port}`);
+    args.push(
       '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
       '--wg-config', path.join(this.dataDir(), 'aether.toml'),
-    ];
+    );
     const cwd = this.dataDir();
-    const proc = spawn(this.binPath, args, { cwd, windowsHide: true });
+    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     proc.on('error', (e) => this.emit('log', `alternate egress failed to start: ${(e && e.message) || e}`));
     return proc;
   }

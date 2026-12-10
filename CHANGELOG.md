@@ -4,6 +4,37 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.31] - 2026-12-10
+
+Round 27, continued: the live Psiphon test of 6.1.30 failed - the
+chain never came up, so TikTok kept 451ing. The root cause was in
+the Psiphon spawn itself, measured on the owner's PC with manual
+Aether probes the same morning.
+
+### Fixed
+
+- Psiphon (P0): the `--psiphon` spawn passed no protocol flag, so
+  Aether 2.4.0 stopped at its interactive "Choose [1-9]" protocol
+  prompt and waited on stdin forever - the `--bind` port listened
+  but served no traffic, and the attempt timed out after 120 s.
+  The chain's inner tunnel is now MASQUE over HTTP/2 with the
+  first server name of the WARP rotation (`chatgpt.com` on IPv4),
+  the same recipe the WARP ladder uses. Second half of the same
+  fix: with `--psiphon` the chained egress is served on
+  `--psiphon-bind`, not on `--bind` (which serves the inner WARP
+  leg) - the old code polled and verified `--bind`, so even a
+  working chain would have been verified as WARP. The spawn now
+  allocates a second port for `--bind` and points
+  `--psiphon-bind` at the egress port, and closes stdin so a
+  future prompt reads EOF and takes its default instead of
+  hanging the attempt. Proven live before the fix: a manual probe
+  with the same flags brought the chain up in ~60 s, `--bind`
+  serving the WARP egress 104.28.214.161 (IR) and
+  `--psiphon-bind` serving the Psiphon egress 146.59.46.9 (PL).
+- Psiphon (P0): `adoptExisting` now also skips the chain's inner
+  WARP leg port, so a second app instance never adopts either
+  half of a live Psiphon chain as "the tunnel".
+
 ## [6.1.30] - 2026-12-10
 
 Round 27, the live fixes P0-1 to P1-2 plus the three MUST patches
