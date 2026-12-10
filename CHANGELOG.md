@@ -4,6 +4,20 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.35] - 2026-12-11
+
+- N25b retry freeze (round 28): the ffmpeg-HLS retry downloads its
+  fragments as `<dest>.part-Frag<N>.part` and only muxes them into
+  the .part at the end, so the row froze ~16 s at the held pct
+  (44.6% live, pin 498) while the fragments downloaded - the disk
+  ticker never saw them (the folder scan excludes fragments) and
+  ffmpeg prints no progress until the mux. The ticker now counts
+  this run's fragment files (progress signal only, never resume
+  state) and climbs on the disk DELTA since the row's last advance,
+  so stale bytes from dead attempts can no longer jump the row to
+  99% at the first fire. New unit test F3e (fails on the old code,
+  passes on the fix).
+
 ## [6.1.34] - 2026-12-11
 
 Round 28, continued: the 6.1.33 probe still froze the Pinterest row

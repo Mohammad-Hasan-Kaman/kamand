@@ -3769,10 +3769,20 @@ class YtdlpService extends EventEmitter {
       let prevDiskKb = -1;
       let prevDiskAt = 0;
       let tickerSent = false;
+      // Round 28, N25b: the ticker's baseline - the disk size and
+      // the shown numbers as of the row's last advance. Only bytes
+      // arriving AFTER that advance count toward the climb (see
+      // the delta below); the folder total carries stale bytes
+      // from dead attempts, so an absolute diskKb/tot would jump
+      // the row to 99% at the first fire.
+      let tickBaseDiskKb = -1;
+      let tickBaseDownKb = 0;
+      let tickBasePct = 0;
       // Round 27, P0-2: the watch-set counts of the last ticker
       // evaluation, for the diagnostic log line below.
       let lastDiskDestCount = 0;
       let lastDiskFolderCount = 0;
+      let lastDiskFragCount = 0;
       let lastDiskDiagKey = '';
       const diskBytesKb = () => {
         const seen = new Set();
@@ -3783,6 +3793,34 @@ class YtdlpService extends EventEmitter {
           try { const st = fs.statSync(p); if (st.isFile()) sum += st.size / 1024; } catch (_) { /* missing */ }
         };
         for (const d of partDests) { if (!d) continue; addFile(d); addFile(`${d}.part`); }
+        // Round 28, N25b: HLS fragment files of this run's parts -
+        // the ffmpeg-HLS retry downloads its 24 fragments as
+        // `<dest>.part-Frag<N>.part` and only muxes them into the
+        // .part at the end, so the .part (and the folder scan, which
+        // excludes fragments) stays flat for the whole fragment
+        // download while the row sits at the held pct (pin 498:
+        // diskKb flat at 72,170 KB for 8 s, row frozen at 44.6%).
+        // Fragments ARE real downloaded bytes for the ticker's
+        // progress signal (the round-25 P2 exclusion is about
+        // RESUME state, not progress). Scoped to this run's
+        // partDests so stale fragments of other variants never
+        // count.
+        let fragAdded = 0;
+        for (const d of partDests) {
+          if (!d) continue;
+          try {
+            const dir = path.dirname(d);
+            const base = path.basename(d);
+            for (const name of fs.readdirSync(dir)) {
+              if (name.startsWith(`${base}.part-Frag`) && /\.part$/i.test(name)) {
+                const before = seen.size;
+                addFile(path.join(dir, name));
+                if (seen.size > before) fragAdded += 1;
+              }
+            }
+          } catch (_) { /* best-effort */ }
+        }
+        lastDiskFragCount = fragAdded;
         try { for (const f of resumeStateFiles()) addFile(f); } catch (_) { /* best-effort */ }
         // Round 27, P0-2: the run-folder scan - a Destination line
         // may arrive late or name a path ffmpeg never writes, and
@@ -3807,7 +3845,8 @@ class YtdlpService extends EventEmitter {
         if (child.exitCode !== null && child.exitCode !== undefined) { clearDiskWatch(); return; }
         const now = Date.now();
         const diskKb = diskBytesKb();
-        if (prevDiskKb < 0) { prevDiskKb = diskKb; prevDiskAt = now; return; }
+        const prevKb = prevDiskKb;
+        if (prevDiskKb < 0) { prevDiskKb = diskKb; prevDiskAt = now; tickBaseDiskKb = diskKb; tickBaseDownKb = lastShownDownKb; tickBasePct = lastShownPct; return; }
         const grew = diskKb > prevDiskKb;
         const speedKb = grew && now > prevDiskAt ? (diskKb - prevDiskKb) / ((now - prevDiskAt) / 1000) : 0;
         prevDiskKb = diskKb; prevDiskAt = now;
@@ -3821,15 +3860,12 @@ class YtdlpService extends EventEmitter {
         // never sees it and a long stall logs one line, not one
         // per tick.
         if (now - lastSentAt >= 5000) {
-          const diagKey = `${lastDiskDestCount}:${lastDiskFolderCount}:${Math.round(diskKb)}`;
+          const diagKey = `${lastDiskDestCount}:${lastDiskFolderCount}:${lastDiskFragCount}:${Math.round(diskKb)}`;
           if (diagKey !== lastDiskDiagKey) {
             lastDiskDiagKey = diagKey;
-            send({ type: 'log', message: `disk ticker: partDests=${lastDiskDestCount} runFolderFiles=${lastDiskFolderCount} diskKb=${Math.round(diskKb)} grew=${grew}` });
+            send({ type: 'log', message: `disk ticker: partDests=${lastDiskDestCount} runFolderFiles=${lastDiskFolderCount} frags=${lastDiskFragCount} diskKb=${Math.round(diskKb)} grew=${grew}` });
           }
         }
-        if (!grew) return;
-        // Disk growth is real progress even when yt-dlp is silent.
-        lastRealProgress = now;
         // Round 28, N25b: the gate is the ROW's stall, not the
         // send silence - yt-dlp re-prints the same HLS progress
         // line (new speed/total, same pct) for seconds while the
@@ -3838,9 +3874,28 @@ class YtdlpService extends EventEmitter {
         // while .part grew 17.9 -> 19.36 MB). lastRowAdvanceAt
         // moves only when a send actually lifts the row.
         if (now - lastRowAdvanceAt < 5000) return;
+        // Round 28, N25b: re-anchor the baseline whenever the row
+        // moved since the last tick - the baseline is the disk size
+        // as of the PREVIOUS tick, so only bytes arriving after the
+        // row's last advance count toward the climb. The folder
+        // total carries stale bytes from dead attempts (pin 498:
+        // 72,170 KB of old parts), so an absolute diskKb/tot would
+        // jump the row to 99% at the first fire; the delta keeps it
+        // honest (and never double-counts bytes the lines already
+        // reported, because the baseline re-anchors on every
+        // advance).
+        if (lastShownPct > tickBasePct || lastShownDownKb > tickBaseDownKb) {
+          tickBaseDiskKb = prevKb;
+          tickBaseDownKb = lastShownDownKb;
+          tickBasePct = lastShownPct;
+        }
+        const deltaKb = Math.max(0, diskKb - tickBaseDiskKb);
+        if (deltaKb <= 0) return;
+        // Disk growth is real progress even when yt-dlp is silent.
+        lastRealProgress = now;
         const tot = lastTotalKb;
         if (!tot) return;
-        const down = Math.min(diskKb, tot);
+        const down = Math.min(tickBaseDownKb + deltaKb, tot);
         const pct = Math.min(99, (down / tot) * 100);
         // Round 28: never move the row backwards - the ffmpeg retry
         // holds the last shown numbers (see the reset above) and the

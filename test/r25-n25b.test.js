@@ -514,3 +514,85 @@ test('N25b F3d: a stuck HLS progress line must not starve the disk ticker', asyn
     fs.rmSync(vendor, { recursive: true, force: true });
   }
 });
+// --- F3e (round 28): the ffmpeg-HLS retry's fragment download is
+// silent at the child level (no progress lines, no ffmpeg time=
+// lines until the mux) AND invisible to the disk ticker (the
+// .part only appears at the mux, and the folder scan excludes
+// .part-Frag<N>.part files) - live, pin 498 froze 16 s at 44.6%
+// while the 24 fragments downloaded. The ticker now counts the
+// retry's fragment files (progress signal, not resume state) and
+// climbs the row on the disk delta since its last advance, so the
+// row must walk up from the held 32% while the fragments arrive.
+test('N25b F3e: a silent ffmpeg-HLS retry climbs the row on its fragment files', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3e-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3e-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    const dest = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    const argsFile = path.join(outDir, 'argv.log');
+    const counterFile = path.join(outDir, 'count');
+    const dir = path.join(vendor, 'yt-dlp');
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, 'yt-dlp.exe');
+    const script = '#!/usr/bin/env node\n'
+      + 'const fs = require("fs");\n'
+      + `const dest = ${JSON.stringify(dest)};\n`
+      + `const folder = ${JSON.stringify(folder)};\n`
+      + `const argsFile = ${JSON.stringify(argsFile)};\n`
+      + `const counterFile = ${JSON.stringify(counterFile)};\n`
+      + 'fs.appendFileSync(argsFile, process.argv.slice(2).join(" ") + "\\n---\\n");\n'
+      + 'let n = 0;\n'
+      + 'try { n = parseInt(fs.readFileSync(counterFile, "utf8"), 10) || 0; } catch (_) {}\n'
+      + 'fs.writeFileSync(counterFile, String(n + 1));\n'
+      + 'fs.mkdirSync(folder, { recursive: true });\n'
+      + 'const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n'
+      + 'if (n === 0) {\n'
+      + '  console.log("[download] Destination: " + dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4"));\n'
+      + '  for (let i = 0; i < 3; i++) console.log("[download]  32.0% of  157.70MiB at    2.50MiB/s ETA 00:10");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Retrying (1/5)...");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Giving up after 5 retries");\n'
+      + '  console.error("ERROR: The downloaded file is empty");\n'
+      + '  process.exit(1);\n'
+      + '} else {\n'
+      + '  console.log("[download] Destination: " + dest);\n'
+      + '  for (let i = 0; i < 5; i++) { fs.writeFileSync(dest + ".part-Frag" + i + ".part", Buffer.alloc(3868488, 0x41)); sleep(2500); }\n'
+      + '  fs.writeFileSync(dest, Buffer.alloc(19342439, 0x41));\n'
+      + '  console.log("[Merger] Merging formats into \\"" + dest + "\\"");\n'
+      + '  process.exit(0);\n'
+      + '}\n';
+    fs.writeFileSync(fake, script, { mode: 0o755 });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc, 45000);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done, 'the ffmpeg retry completes the job');
+    const argv = fs.readFileSync(argsFile, 'utf8').split('\n---\n').filter(Boolean);
+    assert.equal(argv.length, 2, `expected two spawns, got ${argv.length}`);
+    assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
+    const prog = events.filter((e) => e.type === 'progress');
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 32 && e.downloaded > 0);
+    assert.ok(reset, `no ffmpeg-retry hold event: ${JSON.stringify(prog)}`);
+    // The fragment download moves the row: the ticker counts the
+    // .part-Frag files and climbs on the disk delta since the last
+    // advance (32% -> ~37% -> ~39% -> ~41% against the inflated
+    // 157.70 MiB total). Strictly increasing, never below the held
+    // 32%, never 0%.
+    const climb = prog.filter((e) => e.phase === 'ffmpeg' && e.pct > 32);
+    assert.ok(climb.length >= 2, `no fragment climb events: ${JSON.stringify(prog)}`);
+    for (let i = 1; i < climb.length; i++) {
+      assert.ok(climb[i].pct > climb[i - 1].pct,
+        `fragment climb pct must rise: ${JSON.stringify(climb)}`);
+    }
+    assert.ok(climb[climb.length - 1].pct >= 36,
+      `fragment climb must clear 36%: ${JSON.stringify(climb)}`);
+    assert.ok(prog.filter((e) => e.phase === 'ffmpeg').every((e) => e.pct >= 32),
+      `row fell below the held 32% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    assert.ok(!prog.some((e) => e.phase === 'ffmpeg' && e.pct === 0),
+      `row fell to 0% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});
