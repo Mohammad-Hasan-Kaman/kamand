@@ -4,6 +4,21 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.36] - 2026-12-11
+
+- N25b retry freeze, second half (round 28): live on 6.1.35 the row
+  still sat ~8 s at the held 44.6% during the ffmpeg-HLS retry -
+  the fragment files the 6.1.35 ticker counts do not exist in a
+  real ffmpeg retry (ffmpeg fetches the segments itself; the
+  diagnostic read frags=0 with a flat disk), and ffmpeg prints no
+  frame= line until the mux. The only signal before the mux is
+  ffmpeg opening each HLS input (`[in#N @ ...] Opening '<url>'
+  for reading`), so each newly opened input now steps the row a
+  third of the way from the held pct to 99% (two inputs -> ~2/3,
+  the remux clock carries the last third). Same monotonic guards
+  as the remux clock. New unit test F3f (fails on the old code,
+  passes on the fix).
+
 ## [6.1.35] - 2026-12-11
 
 - N25b retry freeze (round 28): the ffmpeg-HLS retry downloads its

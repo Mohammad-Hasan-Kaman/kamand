@@ -3399,6 +3399,10 @@ class YtdlpService extends EventEmitter {
     let ffmpegLastTimeSec = -1;
     let ffmpegLastSentPct = -1;
     let ffmpegHoldPct = 0;
+    // Round 28, N25b: ffmpeg input-opening milestones (see the
+    // stderr handler) - the [in#N] indices ffmpeg has already
+    // opened in this retry, so each input steps the row once.
+    let ffmpegOpenedInputs = new Set();
     let attemptCount = 0;
     let lastTotalKb = 0;
     let anyProgressSent = false;
@@ -3671,6 +3675,7 @@ class YtdlpService extends EventEmitter {
         ffmpegLastTimeSec = -1;
         ffmpegLastSentPct = -1;
         ffmpegHoldPct = lastShownPct;
+        ffmpegOpenedInputs.clear();
         // Round 27, P0-2: re-arm the ticker's silence clock and
         // dedup state from the reset, not from the run start - the
         // row was just refreshed by this event, so the 5 s silence
@@ -4407,6 +4412,36 @@ class YtdlpService extends EventEmitter {
             if (tm) {
               const ts = (+tm[1]) * 3600 + (+tm[2]) * 60 + parseFloat(tm[3]);
               if (ts > ffmpegLastTimeSec) ffmpegLastTimeSec = ts;
+            }
+            // Round 28, N25b: ffmpeg opens each HLS input (video,
+            // audio) with an `[in#N @ ...] Opening '<url>' for
+            // reading` line before it fetches that stream's
+            // segments - and it fetches the segments silently (no
+            // frame= lines, no disk growth, no fragment files;
+            // live, pin 498: the row sat at 44.6% for ~8 s with
+            // frags=0 and a flat disk). Each newly opened input
+            // is a real milestone of the retry, so the row steps
+            // a third of the way from the held pct to 99% per
+            // input (two inputs -> ~2/3, the remux clock carries
+            // the last third to 99%). Same monotonic guards as
+            // the remux clock, so a late Opening can never pull
+            // the row back.
+            const im = seg.match(/\[in#(\d+)\s+@[^\]]*\]\s+Opening\s+'/);
+            if (im && !ffmpegOpenedInputs.has(im[1])) {
+              ffmpegOpenedInputs.add(im[1]);
+              if (lastTotalKb > 0) {
+                const step = Math.min(ffmpegOpenedInputs.size, 2);
+                const mpct = Math.min(99, ffmpegHoldPct + (step / 3) * (99 - ffmpegHoldPct));
+                if (mpct > ffmpegLastSentPct + 0.5 && mpct > lastShownPct) {
+                  ffmpegLastSentPct = mpct;
+                  const mdown = (mpct / 100) * lastTotalKb;
+                  lastRealProgress = Date.now();
+                  lastSentAt = Date.now();
+                  lastRowAdvanceAt = Date.now();
+                  noteShown(mpct, mdown);
+                  send({ type: 'progress', pct: mpct, downloaded: mdown, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+                }
+              }
             }
           }
           if (ffmpegDurationSec > 0 && ffmpegLastTimeSec >= 0 && lastTotalKb > 0) {

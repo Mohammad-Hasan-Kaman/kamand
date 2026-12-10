@@ -596,3 +596,82 @@ test('N25b F3e: a silent ffmpeg-HLS retry climbs the row on its fragment files',
     fs.rmSync(vendor, { recursive: true, force: true });
   }
 });
+// --- F3f (round 28): the ffmpeg-HLS retry fetches its segments
+// silently - no frame= lines, no disk growth, no fragment files
+// (live, pin 498 on 6.1.35: frags=0, disk flat, row 8 s at 44.6%).
+// The only signal before the mux is ffmpeg opening each HLS input
+// (`[in#N @ ...] Opening '<url>' for reading`). Each newly opened
+// input is a real milestone, so the row must step a third of the
+// way from the held pct to 99% per input (32% -> ~54% -> ~77%).
+test('N25b F3f: a silent ffmpeg-HLS retry steps the row on ffmpeg input openings', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3f-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3f-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    const dest = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    const argsFile = path.join(outDir, 'argv.log');
+    const counterFile = path.join(outDir, 'count');
+    const dir = path.join(vendor, 'yt-dlp');
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, 'yt-dlp.exe');
+    const script = '#!/usr/bin/env node\n'
+      + 'const fs = require("fs");\n'
+      + `const dest = ${JSON.stringify(dest)};\n`
+      + `const folder = ${JSON.stringify(folder)};\n`
+      + `const argsFile = ${JSON.stringify(argsFile)};\n`
+      + `const counterFile = ${JSON.stringify(counterFile)};\n`
+      + 'fs.appendFileSync(argsFile, process.argv.slice(2).join(" ") + "\\n---\\n");\n'
+      + 'let n = 0;\n'
+      + 'try { n = parseInt(fs.readFileSync(counterFile, "utf8"), 10) || 0; } catch (_) {}\n'
+      + 'fs.writeFileSync(counterFile, String(n + 1));\n'
+      + 'fs.mkdirSync(folder, { recursive: true });\n'
+      + 'const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n'
+      + 'if (n === 0) {\n'
+      + '  console.log("[download] Destination: " + dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4"));\n'
+      + '  for (let i = 0; i < 3; i++) console.log("[download]  32.0% of  157.70MiB at    2.50MiB/s ETA 00:10");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Retrying (1/5)...");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Giving up after 5 retries");\n'
+      + '  console.error("ERROR: The downloaded file is empty");\n'
+      + '  process.exit(1);\n'
+      + '} else {\n'
+      + '  console.log("[download] Destination: " + dest);\n'
+      + '  process.stderr.write("[in#0 @ 0000008000600840] Opening \'https://v1.pinimg.com/videos/iht/hls/fc/01/10/fc01103ac9bc25e6ebc1ef8935974d50_640w.cmfv\' for reading\\n"); sleep(2000);\n'
+      + '  process.stderr.write("[in#1 @ 0000008001547480] Opening \'https://v1.pinimg.com/videos/iht/hls/fc/01/10/fc01103ac9bc25e6ebc1ef8935974d50_audio.cmfa\' for reading\\n"); sleep(2000);\n'
+      + '  fs.writeFileSync(dest, Buffer.alloc(19342439, 0x41));\n'
+      + '  console.log("[Merger] Merging formats into \\"" + dest + "\\"");\n'
+      + '  process.exit(0);\n'
+      + '}\n';
+    fs.writeFileSync(fake, script, { mode: 0o755 });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc, 45000);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done, 'the ffmpeg retry completes the job');
+    const argv = fs.readFileSync(argsFile, 'utf8').split('\n---\n').filter(Boolean);
+    assert.equal(argv.length, 2, `expected two spawns, got ${argv.length}`);
+    assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
+    const prog = events.filter((e) => e.type === 'progress');
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 32 && e.downloaded > 0);
+    assert.ok(reset, `no ffmpeg-retry hold event: ${JSON.stringify(prog)}`);
+    // One step per opened input: 32% -> ~54% (video) -> ~77%
+    // (audio). Strictly increasing, never below the held 32%,
+    // never 0%.
+    const steps = prog.filter((e) => e.phase === 'ffmpeg' && e.pct > 32);
+    assert.ok(steps.length >= 2, `no input-opening step events: ${JSON.stringify(prog)}`);
+    for (let i = 1; i < steps.length; i++) {
+      assert.ok(steps[i].pct > steps[i - 1].pct,
+        `input-opening step pct must rise: ${JSON.stringify(steps)}`);
+    }
+    assert.ok(steps[steps.length - 1].pct >= 70,
+      `input-opening steps must clear 70%: ${JSON.stringify(steps)}`);
+    assert.ok(prog.filter((e) => e.phase === 'ffmpeg').every((e) => e.pct >= 32),
+      `row fell below the held 32% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    assert.ok(!prog.some((e) => e.phase === 'ffmpeg' && e.pct === 0),
+      `row fell to 0% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});
