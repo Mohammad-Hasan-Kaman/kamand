@@ -3522,8 +3522,13 @@ let detailFrom = 'home';
  * different line from the status text, which the owner called
  * ugly. The counter now ticks INSIDE the status line itself, in
  * the same element: "در حال بررسی اطلاعات · 0:00", one line,
- * counting up there. Nothing sits beside or behind the cancel
- * button any more. */
+ * counting up there. Round 28 (owner order 2026-12-10): the
+ * cancel button itself moves INTO the status line's row - it
+ * sat in its own row ABOVE the "fetching info" bar, which the
+ * owner called ugly. The button is now the row's end (left in
+ * RTL), the status line flexes beside it, and the running UI
+ * toggles the button's own hidden flag (the old
+ * #detail-cancel-row wrapper is gone). */
 let fetchSeq = 0;
 // Round 23, N27: the URL a fetch is currently running for, so a
 // second startFetch for the same URL does not burn a second 60 s
@@ -3533,7 +3538,7 @@ let fetchSeq = 0;
 let fetchInFlightUrl = '';
 let fetchTicker = null;
 function setFetchRunningUi(on) {
-  qs('#detail-cancel-row').hidden = !on;
+  qs('#detail-cancel').hidden = !on;
   if (fetchTicker) { clearInterval(fetchTicker); fetchTicker = null; }
   if (on) {
     const startedAt = Date.now();

@@ -16,9 +16,14 @@
 // The separate element is GONE. The counter now ticks INSIDE
 // the status line itself, in the same element: the in-flight
 // status line reads "در حال بررسی اطلاعات · 0:00" (fa), one
-// line, counting up there. Nothing sits beside or behind the
-// cancel button any more; other states (cancelled, failed)
+// line, counting up there. Other states (cancelled, failed)
 // paint the plain status text with no timer.
+// Round 28 (owner order 2026-12-10, supersedes the round-25
+// "nothing beside the cancel button" line): the cancel button
+// moves INTO the status line's row - its own row ABOVE the bar
+// was ugly. The button is now the row's end (left in RTL)
+// beside the flexing status line; the old #detail-cancel-row
+// wrapper is gone. Test (c) asserts the new layout.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -60,8 +65,14 @@ test('(b) no separate elapsed element exists anywhere near the cancel button', (
 });
 
 test('(c) the cancel button is still in the fetch bar and still cancels the fetch, with a plain no-timer state', () => {
-  assert.ok(html.includes('id="detail-cancel-row"'), 'the cancel row is still in the fetch bar');
+  assert.ok(!html.includes('id="detail-cancel-row"'), 'no separate cancel row above the bar any more');
+  assert.ok(html.includes('id="detail-fetch-row"'), 'the fetch row holds bar and button together');
   assert.ok(html.includes('id="detail-cancel"'), 'the cancel button is still in the fetch bar');
+  const row = html.slice(html.indexOf('id="detail-fetch-row"'), html.indexOf('id="detail-preview"'));
+  assert.ok(row.includes('id="detail-status"') && row.includes('id="detail-cancel"'),
+    'status line and cancel button share the one fetch row');
+  assert.ok(row.indexOf('id="detail-status"') < row.indexOf('id="detail-cancel"'),
+    'status first, button at the row end (left in RTL)');
   assert.ok(appSrc.includes("qs('#detail-cancel').addEventListener('click'"),
     'the cancel button is still wired');
   assert.ok(appSrc.includes('K.infoCancel()'), 'cancelling still stops the engine info call');

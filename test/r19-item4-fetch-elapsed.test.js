@@ -17,8 +17,13 @@
 // screenshot showed it beside the cancel button, on a different
 // line from the status text. The counter now ticks INSIDE the
 // status line itself, in the same element: "در حال بررسی اطلاعات
-// · 0:00", one line. Nothing sits beside or behind the cancel
-// button any more.
+// · 0:00", one line.
+// Round 28 (owner order 2026-12-10): the cancel button itself
+// moves INTO the status line's row - it sat in its own row
+// ABOVE the "fetching info" bar, which the owner called ugly.
+// The button is now the row's end (left in RTL) beside the
+// flexing status line; the old #detail-cancel-row wrapper is
+// gone. This file asserts that layout too.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -58,4 +63,29 @@ test('r19 item 4 (r25 status-line): no timer text is appended after the cancel b
 
 test('r19 item 4 (r25 status-line): the fetch bar text is exactly "در حال بررسی اطلاعات"', () => {
   assert.equal(i18n.getI18n('fa').fetchingInfo, 'در حال بررسی اطلاعات');
+});
+
+test('r19 item 4 (r28 cancel-inline): the cancel button sits in line with the fetching-info bar', () => {
+  assert.ok(!html.includes('id="detail-cancel-row"'),
+    'no separate cancel row above the status line any more');
+  const row = html.slice(html.indexOf('id="detail-fetch-row"'), html.indexOf('id="detail-preview"'));
+  assert.ok(row.includes('id="detail-status"'),
+    'the status line lives in the fetch row');
+  assert.ok(row.includes('id="detail-cancel"'),
+    'the cancel button lives in the same fetch row');
+  assert.ok(row.indexOf('id="detail-status"') < row.indexOf('id="detail-cancel"'),
+    'status first, button at the row end (left in RTL)');
+  assert.ok(appSrc.includes("qs('#detail-cancel').hidden = !on;"),
+    'the running UI toggles the button itself, not a wrapper row');
+  assert.ok(!appSrc.includes("qs('#detail-cancel-row')"),
+    'no code toggles the old cancel row any more');
+  const css = read('renderer/styles.css');
+  assert.ok(css.includes('.detail-fetch-row'),
+    'the fetch row has its own styling');
+  assert.ok(/\.detail-fetch-row\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center/.test(css),
+    'the fetch row is a centered flex row');
+  assert.ok(css.includes('.detail-fetch-row:not(:has(> :not([hidden])))'),
+    'the row hides itself while both children are hidden');
+  assert.ok(/\.detail-fetch-row\s+\.status-line\s*\{[^}]*flex:\s*1/.test(css),
+    'the status line flexes to fill the row beside the button');
 });

@@ -18,7 +18,7 @@
   * negative- or Unknown-ETA lines;
  * F2 holds aggregate downloaded bytes monotonic within a run unless a
  * restart was actually observed (re-printed Destination, or
- * "Unable to resume"); F3 resets the row at the ffmpeg retry and
+ * "Unable to resume"); F3 holds the row at the ffmpeg retry and
  * keeps it moving off a disk ticker through silent phases.
  */
 const { test } = require('node:test');
@@ -176,9 +176,9 @@ test('N25b F2: a falling HLS estimate with no restart never lowers pct or downlo
   }
 });
 
-// --- F3: the ffmpeg-HLS retry resets the row and the disk ticker moves it ---
+// --- F3: the ffmpeg-HLS retry holds the row and the disk ticker never moves it backwards ---
 
-test('N25b F3: a silent ffmpeg-HLS retry resets the row and reports disk growth', async () => {
+test('N25b F3: a silent ffmpeg-HLS retry holds the row instead of zeroing it', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3-'));
   const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3-vendor-'));
   try {
@@ -237,20 +237,28 @@ test('N25b F3: a silent ffmpeg-HLS retry resets the row and reports disk growth'
     assert.ok(!argv[0].includes('--hls-prefer-ffmpeg'), 'the first attempt is native');
     assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
     const prog = events.filter((e) => e.type === 'progress');
-    // The reset: a 0% rescaled ffmpeg-phase event at the retry start,
-    // clearing the dead attempt's 32% instead of wearing it.
-    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 0 && e.downloaded === 0);
-    assert.ok(reset, `no ffmpeg-retry reset event: ${JSON.stringify(prog)}`);
-    // The ticker: ffmpeg-phase events while the child prints nothing,
-    // with downloaded strictly growing off the disk truth.
+    // The hold (round 28): a rescaled ffmpeg-phase event at the retry
+    // start that KEEPS the dead attempt's 32% (and its downloaded
+    // bytes) instead of zeroing the row - the video bytes are already
+    // on disk and the retry reuses them, so 0% was a lie.
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 32 && e.downloaded > 0);
+    assert.ok(reset, `no ffmpeg-retry hold event: ${JSON.stringify(prog)}`);
+    // The row never falls to 0% (or below the held 32%) anywhere in
+    // the retry: no reset-to-zero, and the disk ticker never moves it
+    // backwards while its sum sits below the held numbers.
+    assert.ok(!prog.some((e) => e.phase === 'ffmpeg' && e.pct === 0),
+      `row fell to 0% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    assert.ok(prog.filter((e) => e.phase === 'ffmpeg').every((e) => e.pct >= 32),
+      `row fell below the held 32% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    // The ffmpeg-phase events still carry real downloaded bytes.
     const ticked = prog.filter((e) => e.phase === 'ffmpeg' && e.downloaded > 0);
-    assert.ok(ticked.length >= 1, `no disk-ticker event during the silent retry: ${JSON.stringify(prog)}`);
+    assert.ok(ticked.length >= 1, `no ffmpeg-phase event with downloaded bytes: ${JSON.stringify(prog)}`);
     for (let i = 1; i < ticked.length; i++) {
-      assert.ok(ticked[i].downloaded > ticked[i - 1].downloaded,
-        `ticker downloaded must grow: ${JSON.stringify(ticked)}`);
+      assert.ok(ticked[i].downloaded >= ticked[i - 1].downloaded,
+        `ffmpeg-phase downloaded must not fall: ${JSON.stringify(ticked)}`);
     }
     assert.ok(ticked[ticked.length - 1].downloaded > 1000,
-      `ticker must report real disk bytes: ${JSON.stringify(ticked)}`);
+      `ffmpeg-phase event must report real downloaded bytes: ${JSON.stringify(ticked)}`);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.rmSync(vendor, { recursive: true, force: true });
@@ -260,7 +268,7 @@ test('N25b F3: a silent ffmpeg-HLS retry resets the row and reports disk growth'
 // --- F3b (round 27, P0-2): the same silent ffmpeg retry, but the
 // Destination line never arrives - the ticker must still move off
 // the run-folder scan, and the diagnostic log must say so.
-test('N25b F3b: a silent ffmpeg-HLS retry with no Destination line still reports disk growth', async () => {
+test('N25b F3b: a silent ffmpeg-HLS retry with no Destination line still holds the row', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3b-'));
   const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3b-vendor-'));
   try {
@@ -324,20 +332,28 @@ test('N25b F3b: a silent ffmpeg-HLS retry with no Destination line still reports
     assert.ok(!argv[0].includes('--hls-prefer-ffmpeg'), 'the first attempt is native');
     assert.ok(argv[1].includes('--hls-prefer-ffmpeg'), 'the retry asks for the ffmpeg HLS downloader');
     const prog = events.filter((e) => e.type === 'progress');
-    // The reset: a 0% rescaled ffmpeg-phase event at the retry start,
-    // clearing the dead attempt's 32% instead of wearing it.
-    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 0 && e.downloaded === 0);
-    assert.ok(reset, `no ffmpeg-retry reset event: ${JSON.stringify(prog)}`);
-    // The ticker: ffmpeg-phase events while the child prints nothing,
-    // with downloaded strictly growing off the disk truth.
+    // The hold (round 28): a rescaled ffmpeg-phase event at the retry
+    // start that KEEPS the dead attempt's 32% (and its downloaded
+    // bytes) instead of zeroing the row - the video bytes are already
+    // on disk and the retry reuses them, so 0% was a lie.
+    const reset = prog.find((e) => e.rescaled && e.phase === 'ffmpeg' && e.pct === 32 && e.downloaded > 0);
+    assert.ok(reset, `no ffmpeg-retry hold event: ${JSON.stringify(prog)}`);
+    // The row never falls to 0% (or below the held 32%) anywhere in
+    // the retry: no reset-to-zero, and the disk ticker never moves it
+    // backwards while its sum sits below the held numbers.
+    assert.ok(!prog.some((e) => e.phase === 'ffmpeg' && e.pct === 0),
+      `row fell to 0% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    assert.ok(prog.filter((e) => e.phase === 'ffmpeg').every((e) => e.pct >= 32),
+      `row fell below the held 32% during the ffmpeg retry: ${JSON.stringify(prog)}`);
+    // The ffmpeg-phase events still carry real downloaded bytes.
     const ticked = prog.filter((e) => e.phase === 'ffmpeg' && e.downloaded > 0);
-    assert.ok(ticked.length >= 1, `no disk-ticker event during the silent retry: ${JSON.stringify(prog)}`);
+    assert.ok(ticked.length >= 1, `no ffmpeg-phase event with downloaded bytes: ${JSON.stringify(prog)}`);
     for (let i = 1; i < ticked.length; i++) {
-      assert.ok(ticked[i].downloaded > ticked[i - 1].downloaded,
-        `ticker downloaded must grow: ${JSON.stringify(ticked)}`);
+      assert.ok(ticked[i].downloaded >= ticked[i - 1].downloaded,
+        `ffmpeg-phase downloaded must not fall: ${JSON.stringify(ticked)}`);
     }
     assert.ok(ticked[ticked.length - 1].downloaded > 1000,
-      `ticker must report real disk bytes: ${JSON.stringify(ticked)}`);
+      `ffmpeg-phase event must report real downloaded bytes: ${JSON.stringify(ticked)}`);
     // The diagnostic: the watch set was empty on the Destination
     // side and fed by the folder scan.
     const diag = events.filter((e) => e.type === 'log' && /disk ticker: partDests=0/.test(e.message || ''));

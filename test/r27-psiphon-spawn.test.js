@@ -105,6 +105,43 @@ test('r27 Psiphon: old spawn shape fails every assertion (regression guard)', as
   assert.ok(!oldArgs.includes('--psiphon-bind'), 'old shape verified the wrong port');
 });
 
+// Round 28 (v6.1.32): the chain died at once on the owner's PC -
+// runPsiphonAttempt allocated the egress port with freePort(), then
+// _spawnPsiphonAttempt allocated the inner WARP port with freePort()
+// again, and nothing bound the egress port in between, so both calls
+// returned the same first-free port (1819 with no tunnel up, 1820
+// with the live tunnel on 1819). Aether exited at once: the psiphon
+// socks5 listener cannot use 127.0.0.1:<port> (os error 10048),
+// --bind colliding with --psiphon-bind. The attempt then burned its
+// 5 slow tries on the psiphon-only fallback, whose direct meek
+// endpoints all time out on this network - so TikTok kept 451ing
+// while the chain itself was never actually tried. The r27 test
+// above passed a hardcoded port (1822) and freePort() returned 1819
+// for the inner leg, so it never saw the collision: this test walks
+// the real allocation path (freePort() twice, back to back).
+test('r28 Psiphon: the inner WARP port never equals the egress port on the real allocation path', async () => {
+  const tm = makeManager();
+  const port = await tm.freePort(); // what runPsiphonAttempt does
+  await tm._spawnPsiphonAttempt({ id: 'psiphon', args: ['--psiphon'], label: 'Psiphon (chained)' }, port, 'chatgpt.com');
+  const a = lastSpawn.args;
+  const bindIdx = a.indexOf('--bind');
+  const psiphonBindIdx = a.indexOf('--psiphon-bind');
+  assert.ok(bindIdx >= 0 && psiphonBindIdx >= 0, 'both --bind and --psiphon-bind are passed');
+  assert.notEqual(a[bindIdx + 1], a[psiphonBindIdx + 1],
+    `--bind must not equal --psiphon-bind (both were ${a[psiphonBindIdx + 1]}): Aether exits at once with os error 10048`);
+  assert.notEqual(a[bindIdx + 1], `127.0.0.1:${port}`, '--bind is not the egress port');
+  assert.equal(a[psiphonBindIdx + 1], `127.0.0.1:${port}`, '--psiphon-bind is the egress port');
+  assert.ok(tm.psiphonWarpPort > 0 && tm.psiphonWarpPort !== port, 'inner WARP port is recorded separately');
+});
+
+test('r28 Psiphon: freePort() honours an exclusion list', async () => {
+  const tm = makeManager();
+  const first = await tm.freePort();
+  const second = await tm.freePort([first]);
+  assert.notEqual(second, first, 'an excluded port is never returned again');
+  assert.ok(second >= 1819 && second <= 1831, `second port stays in range, got ${second}`);
+});
+
 test('r27 Psiphon: killing the chain process also forgets the inner WARP port', async () => {
   const tm = makeManager();
   await tm._spawnPsiphonAttempt({ id: 'psiphon', args: ['--psiphon'], label: 'Psiphon (chained)' }, 1822, 'chatgpt.com');

@@ -4,6 +4,41 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.32] - 2026-12-10
+
+Round 28, zero-bug round: three live-measured fixes on 6.1.31, all
+verified on the owner's PC the same evening.
+
+### Fixed
+
+- Psiphon (P0): the chain died at once and TikTok kept 451ing.
+  `runPsiphonAttempt` allocated the egress port with `freePort()`,
+  then `_spawnPsiphonAttempt` allocated the inner WARP port with
+  `freePort()` again, and nothing bound the egress port in between,
+  so both calls returned the same first-free port (1819 with no
+  tunnel up, 1820 with the live tunnel on 1819). Aether exited at
+  once - the psiphon socks5 listener cannot use 127.0.0.1:`<port>`
+  (os error 10048), `--bind` colliding with `--psiphon-bind` - and
+  the attempt burned its 5 slow tries on the psiphon-only fallback,
+  whose direct meek endpoints all time out on this network. Proven
+  with a plain-Node repro of the app's own `TunnelManager`
+  (`ensurePsiphon` returned `''` in 85 s; the child's stderr shows
+  the 10048 exit at once). Fix: `freePort()` takes an exclusion
+  list and the inner WARP port is allocated with the egress port
+  excluded. The manual chain with distinct ports had already
+  proven the egress itself works (exit 68.183.195.4, CA).
+- Pinterest download freeze (N25b): the ffmpeg-HLS retry reset the
+  row to 0% although the video bytes were already on disk and the
+  retry reuses them - the live probe watched the row sit at 0% for
+  11.3 s while `.part` stayed flat at 19,365,288 B (disk grew only
+  786 KB in that span). The retry reset now holds the last shown
+  pct / downloaded bytes with phase `ffmpeg`, and the disk ticker
+  never moves the row backwards while its sum sits below the held
+  numbers.
+- Detail page (owner's order): the `لغو بررسی` button now sits in
+  line with the `در حال بررسی اطلاعات` bar instead of in its own
+  row above it.
+
 ## [6.1.31] - 2026-12-10
 
 Round 27, continued: the live Psiphon test of 6.1.30 failed - the

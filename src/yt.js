@@ -3378,6 +3378,18 @@ class YtdlpService extends EventEmitter {
     // disk ticker's denominator, and the retry reset's total);
     // anyProgressSent says a row already has numbers to reset;
     // attemptCount numbers the runs (0 = first).
+    // Round 28, N25b hold: lastShownPct / lastShownDownKb are the
+    // row's last shown numbers, across attempts. The ffmpeg-HLS
+    // retry reset holds these (phase 'ffmpeg') instead of zeroing
+    // the row: the video bytes are already on disk and the retry
+    // reuses them, so 0% was a lie the user watched for ~11 s
+    // while .part stayed flat (r28 probe: disk grew 786 KB in
+    // 11.3 s at 0%). noteShown records every progress send below
+    // (resume, ticker, pushProgress) so the reset always holds the
+    // freshest numbers.
+    let lastShownPct = 0;
+    let lastShownDownKb = 0;
+    const noteShown = (pct, downKb) => { lastShownPct = pct; lastShownDownKb = downKb; };
     let attemptCount = 0;
     let lastTotalKb = 0;
     let anyProgressSent = false;
@@ -3615,6 +3627,7 @@ class YtdlpService extends EventEmitter {
           const totalKb = (job.expectedTotal ? Number(job.expectedTotal) / 1024 : 0)
             || (job.sizeCap ? Number(job.sizeCap) / 1024 : 0);
           if (resumedKb > 0 && totalKb > resumedKb) {
+            noteShown(Math.min(99, (resumedKb / totalKb) * 100), resumedKb);
             send({ type: 'progress', pct: Math.min(99, (resumedKb / totalKb) * 100), downloaded: resumedKb, total: totalKb, speed: 0, eta: '' });
           }
         }
@@ -3629,13 +3642,16 @@ class YtdlpService extends EventEmitter {
       // Round 25, N25b: the ffmpeg-HLS retry downloads silently
       // (no progress lines) - without this the row wears the dead
       // attempt's last numbers (pin 498: 8% / 3.1 MB / 36.7 MB)
-      // for the whole retry. Reset the row to the new attempt's
-      // honest zero at once; the disk ticker below keeps it moving
-      // off real bytes. Native retries keep their resume display
+      // for the whole retry. Round 28: hold the last shown numbers
+      // instead of zeroing - the video bytes are already on disk
+      // and the retry reuses them, so 0% was a lie the user watched
+      // for ~11 s while .part stayed flat (r28 probe). The disk
+      // ticker below keeps it moving off real bytes once they pass
+      // the held numbers. Native retries keep their resume display
       // above (their .part state is real resume state; the ffmpeg
       // retry rewrites from scratch, so its orphans are not).
       if (ffmpegHls && isRetryAttempt && anyProgressSent && lastTotalKb > 0) {
-        send({ type: 'progress', pct: 0, downloaded: 0, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+        send({ type: 'progress', pct: lastShownPct, downloaded: lastShownDownKb, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
         // Round 27, P0-2: re-arm the ticker's silence clock and
         // dedup state from the reset, not from the run start - the
         // row was just refreshed by this event, so the 5 s silence
@@ -3800,6 +3816,11 @@ class YtdlpService extends EventEmitter {
         if (!tot) return;
         const down = Math.min(diskKb, tot);
         const pct = Math.min(99, (down / tot) * 100);
+        // Round 28: never move the row backwards - the ffmpeg retry
+        // holds the last shown numbers (see the reset above) and the
+        // disk sum starts below them while the retry reuses the
+        // .part bytes; a ticker fire here would drop the bar.
+        if (pct <= lastShownPct && down <= lastShownDownKb) return;
         const bucket = Math.floor(pct * 10);
         if (tickerSent && bucket === lastSentBucket && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
         lastSentBucket = bucket;
@@ -3808,6 +3829,7 @@ class YtdlpService extends EventEmitter {
         progressSent = true;
         tickerSent = true;
         anyProgressSent = true;
+        noteShown(pct, down);
         send({ type: 'progress', pct, downloaded: down, total: tot, speed: speedKb, eta: '', rescaled: true, ...(ffmpegHls ? { phase: 'ffmpeg' } : {}) });
       }, 3000);
 
@@ -4079,6 +4101,7 @@ class YtdlpService extends EventEmitter {
             frozenSent = true;
             progressSent = true;
             lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
+            noteShown(shownPct, down);
             send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true, ...(phase ? { phase } : {}) });
           }
         } else {
@@ -4095,6 +4118,7 @@ class YtdlpService extends EventEmitter {
         lastSentTot = tot;
         progressSent = true;
         lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
+        noteShown(shownPct, down);
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
       child.stdout.on('data', (chunk) => {

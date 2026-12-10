@@ -381,12 +381,27 @@ class TunnelManager extends EventEmitter {
     this.proc = null;
   }
 
-  async freePort() {
+  async freePort(exclude = []) {
+    // Round 28: the caller may already own a port that is still free
+    // on the wire (allocated but not yet bound) - exclude it, or the
+    // next allocation returns the same port. That is exactly what
+    // killed the Psiphon chain: runPsiphonAttempt allocated the
+    // egress port, then _spawnPsiphonAttempt allocated the inner
+    // WARP port from the same scan, got the same number, and Aether
+    // exited at once (os error 10048, --bind colliding with
+    // --psiphon-bind) while the attempt burned 5 slow tries on the
+    // psiphon-only fallback instead. The fallback still returns a
+    // port outside the exclusion when every port in range is busy.
+    const banned = new Set(Array.isArray(exclude) ? exclude : [exclude]);
     for (let port = PORT_BASE; port <= PORT_BASE + 12; port++) {
+      if (banned.has(port)) continue;
       // _portInUse is async: without the await the Promise object itself
       // was tested (always truthy), so no port ever qualified and every
       // attempt fell through to PORT_BASE even when it was taken.
       if (!(await this._portInUse(port))) return port;
+    }
+    for (let port = PORT_BASE; port <= PORT_BASE + 12; port++) {
+      if (!banned.has(port)) return port;
     }
     return PORT_BASE;
   }
@@ -783,7 +798,11 @@ class TunnelManager extends EventEmitter {
     let warpPort = 0;
     const args = [...attempt.args];
     if (isChain) {
-      warpPort = await this.freePort();
+      // Round 28: exclude the egress port - freePort() scans the same
+      // range and the egress port is still unbound at this point, so
+      // without the exclusion both allocations return the same port
+      // and Aether exits at once (os error 10048). See freePort().
+      warpPort = await this.freePort([port]);
       this.psiphonWarpPort = warpPort;
       args.push('--masque', '--h2');
       if (sni) args.push('--masque-sni', sni);
