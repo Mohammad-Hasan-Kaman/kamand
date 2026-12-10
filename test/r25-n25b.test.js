@@ -444,3 +444,73 @@ test('N25b F3c: a silent-looking ffmpeg-HLS retry moves the row on the ffmpeg re
     fs.rmSync(vendor, { recursive: true, force: true });
   }
 });
+// --- F3d (round 28): the disk ticker's gate is the ROW's stall,
+// not the send silence. yt-dlp re-prints the same HLS progress
+// line (same pct, new speed/total) for seconds while the video leg
+// grows, and each re-print refreshed lastSentAt so the ticker never
+// fired (pin 498 froze 18 s at 23% while .part grew 17.9 -> 19.36
+// MB). Here invocation 1 prints a stuck 10% line while the dest
+// file grows; the ticker must lift the row on real disk bytes.
+test('N25b F3d: a stuck HLS progress line must not starve the disk ticker', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3d-'));
+  const vendor = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-n25b-f3d-vendor-'));
+  try {
+    const folder = path.join(outDir, `${PIN_TITLE} [${PIN_ID}]`);
+    const dest = path.join(folder, `${PIN_TITLE} [${PIN_ID}] [1152p].mp4`);
+    const argsFile = path.join(outDir, 'argv.log');
+    const counterFile = path.join(outDir, 'count');
+    const dir = path.join(vendor, 'yt-dlp');
+    fs.mkdirSync(dir, { recursive: true });
+    const fake = path.join(dir, 'yt-dlp.exe');
+    const script = '#!/usr/bin/env node\n'
+      + 'const fs = require("fs");\n'
+      + `const dest = ${JSON.stringify(dest)};\n`
+      + `const folder = ${JSON.stringify(folder)};\n`
+      + `const argsFile = ${JSON.stringify(argsFile)};\n`
+      + `const counterFile = ${JSON.stringify(counterFile)};\n`
+      + 'fs.appendFileSync(argsFile, process.argv.slice(2).join(" ") + "\\n---\\n");\n'
+      + 'let n = 0;\n'
+      + 'try { n = parseInt(fs.readFileSync(counterFile, "utf8"), 10) || 0; } catch (_) {}\n'
+      + 'fs.writeFileSync(counterFile, String(n + 1));\n'
+      + 'fs.mkdirSync(folder, { recursive: true });\n'
+      + 'const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n'
+      + 'if (n === 0) {\n'
+      + '  console.log("[download] Destination: " + dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4"));\n'
+      + '  const part = dest.replace(/\\.mp4$/, ".fV_HLSV4-1254.mp4.part");\n'
+      + '  const sizes = [4000000, 9000000, 14000000, 19000000, 24000000, 29000000, 34000000];\n'
+      + '  for (const s of sizes) { fs.writeFileSync(part, Buffer.alloc(s, 0x41)); console.log("[download]  10.0% of    1.90MiB at    2.50MiB/s ETA 00:10"); sleep(2000); }\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Retrying (1/5)...");\n'
+      + '  console.log("[download] Got error: Conflicting range. (start=974 > end=973). Giving up after 5 retries");\n'
+      + '  console.error("ERROR: The downloaded file is empty");\n'
+      + '  process.exit(1);\n'
+      + '} else {\n'
+      + '  console.log("[download] Destination: " + dest);\n'
+      + '  const sizes = [4000000, 9000000, 14000000, 19342439];\n'
+      + '  for (const s of sizes) { fs.writeFileSync(dest, Buffer.alloc(s, 0x41)); sleep(1500); }\n'
+      + '  console.log("[Merger] Merging formats into \\"" + dest + "\\"");\n'
+      + '  process.exit(0);\n'
+      + '}\n';
+    fs.writeFileSync(fake, script, { mode: 0o755 });
+    const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    svc._probeMedia = async () => null;
+    const eventsP = collectEvents(svc, 45000);
+    svc.download(makePinJob(outDir));
+    const events = await eventsP;
+    const done = events.find((e) => e.type === 'done');
+    assert.ok(done, 'the ffmpeg retry completes the job');
+    const prog = events.filter((e) => e.type === 'progress');
+    const firstFfmpeg = prog.findIndex((e) => e.phase === 'ffmpeg');
+    assert.ok(firstFfmpeg >= 0, 'the retry ran');
+    // Before the retry, the ticker must have lifted the row off
+    // real disk bytes (19 MB on disk against a 1.90 MiB total) even
+    // though every printed line said 10%.
+    const before = prog.slice(0, firstFfmpeg);
+    const lift = before.find((e) => e.pct > 10 && e.rescaled);
+    assert.ok(lift, `no ticker lift before the retry: ${JSON.stringify(before)}`);
+    assert.ok(before.every((e) => e.pct >= 10),
+      `row fell below the stuck 10% line: ${JSON.stringify(before)}`);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(vendor, { recursive: true, force: true });
+  }
+});

@@ -3648,6 +3648,12 @@ class YtdlpService extends EventEmitter {
       let lastSentBucket = -1;
       let lastSentTot = 0;
       let lastSentAt = Date.now();
+      // Round 28, N25b: when the row last actually ADVANCED (pct or
+      // downloaded rose) - the disk ticker's gate. Re-printed HLS
+      // lines with new speed/total but the same pct refresh
+      // lastSentAt without moving the row, so a send-silence gate
+      // starves the ticker (pin 498 froze 18 s at 23%).
+      let lastRowAdvanceAt = Date.now();
       // Round 25, N25b: the ffmpeg-HLS retry downloads silently
       // (no progress lines) - without this the row wears the dead
       // attempt's last numbers (pin 498: 8% / 3.1 MB / 36.7 MB)
@@ -3824,7 +3830,14 @@ class YtdlpService extends EventEmitter {
         if (!grew) return;
         // Disk growth is real progress even when yt-dlp is silent.
         lastRealProgress = now;
-        if (now - lastSentAt < 5000) return;
+        // Round 28, N25b: the gate is the ROW's stall, not the
+        // send silence - yt-dlp re-prints the same HLS progress
+        // line (new speed/total, same pct) for seconds while the
+        // video leg grows, and each re-print refreshed lastSentAt
+        // so the ticker never fired (pin 498 froze 18 s at 23%
+        // while .part grew 17.9 -> 19.36 MB). lastRowAdvanceAt
+        // moves only when a send actually lifts the row.
+        if (now - lastRowAdvanceAt < 5000) return;
         const tot = lastTotalKb;
         if (!tot) return;
         const down = Math.min(diskKb, tot);
@@ -3839,6 +3852,7 @@ class YtdlpService extends EventEmitter {
         lastSentBucket = bucket;
         lastSentTot = tot;
         lastSentAt = now;
+        lastRowAdvanceAt = now;
         progressSent = true;
         tickerSent = true;
         anyProgressSent = true;
@@ -4131,6 +4145,9 @@ class YtdlpService extends EventEmitter {
         lastSentTot = tot;
         progressSent = true;
         lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
+        // Round 28, N25b: only a send that actually moves the row
+        // re-arms the ticker's clock (see lastRowAdvanceAt).
+        if (shownPct > lastShownPct || down > lastShownDownKb) lastRowAdvanceAt = now;
         noteShown(shownPct, down);
         send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
@@ -4345,6 +4362,7 @@ class YtdlpService extends EventEmitter {
               const down = (pct / 100) * lastTotalKb;
               lastRealProgress = Date.now();
               lastSentAt = Date.now();
+              lastRowAdvanceAt = Date.now();
               noteShown(pct, down);
               send({ type: 'progress', pct, downloaded: down, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
             }

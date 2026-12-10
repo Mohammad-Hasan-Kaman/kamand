@@ -4,6 +4,28 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.34] - 2026-12-11
+
+Round 28, continued: the 6.1.33 probe still froze the Pinterest row
+for ~18 s at 23% - the remux clock only covered the retry path, and
+this run had no retry. The freeze has two phases, both fixed here.
+
+### Fixed
+
+- Pinterest download freeze (N25b): the row froze while the video
+  leg grew because yt-dlp re-prints the same HLS progress line
+  (new speed/total, same pct) for seconds, and each re-print
+  refreshed the send clock so the disk ticker - the only honest
+  signal, bytes on disk - never fired. Proven live: the row sat at
+  23% / 300 KB for 18 s while .part grew 17.9 -> 19.36 MB, and a
+  direct capture of the vendor yt-dlp shows the per-leg HLS lines
+  with growing estimated totals behind it. The ticker's gate is
+  now the ROW's stall (no pct/downloaded advance for 5 s), not
+  the send silence, so disk bytes lift the row while the printed
+  lines lie. The remaining pure stall (no bytes, no lines) still
+  shows the near-full bar, as every downloader does while
+  finishing.
+
 ## [6.1.33] - 2026-12-11
 
 Round 28, continued: two more live-measured fixes on 6.1.32,
