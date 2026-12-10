@@ -728,8 +728,14 @@ class TunnelManager extends EventEmitter {
     this.psiphonProc = proc;
     this.psiphonPort = port;
     let sawPort = false;
+    let portOpenAt = 0;
     let rejected = false;
-    const watchIdentity = (d) => { if (String(d).includes('no longer accepts the saved identity')) rejected = true; };
+    let psiphonReady = false;
+    const watchIdentity = (d) => {
+      const line = String(d);
+      if (line.includes('no longer accepts the saved identity')) rejected = true;
+      if (line.includes('psiphon is ready')) psiphonReady = true;
+    };
     proc.stdout.on('data', watchIdentity);
     proc.stderr.on('data', watchIdentity);
     const deadline = Date.now() + timeoutMs;
@@ -747,18 +753,28 @@ class TunnelManager extends EventEmitter {
       }
       if (!sawPort) {
         sawPort = await this._portOpen(port);
-        if (sawPort) {
-          const proxy = `socks5h://127.0.0.1:${port}`;
-          if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
-            return { ok: true, proc, attempt };
-          }
-          sawPort = false;
-          slowTries++;
-          if (slowTries >= MAX_SLOW_TRIES) {
-            this.emit('log', `${attempt.label}: route slow, trying next option...`);
-            break;
-          }
-        }
+        if (sawPort && !portOpenAt) portOpenAt = Date.now();
+        else continue;
+      }
+      // Round 28: the psiphon-bind listener binds before Psiphon
+      // is ready, so a verify the moment the port opens burns its
+      // whole 15 s on a chain that cannot answer yet - the watch
+      // run saw the chain take 52 s to become ready and the attempt
+      // nearly died on slow tries first (5 x 15 s = 75 s). Wait for
+      // aether's own "psiphon is ready" line (chain only) before
+      // the first verify, with a 30 s grace so a missing line never
+      // blocks the verify outright. Slow tries are only spent on a
+      // chain that claims to be ready.
+      if (attempt.id === 'psiphon' && !psiphonReady && Date.now() - portOpenAt < 30000) continue;
+      const proxy = `socks5h://127.0.0.1:${port}`;
+      if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
+        return { ok: true, proc, attempt };
+      }
+      sawPort = false;
+      slowTries++;
+      if (slowTries >= MAX_SLOW_TRIES) {
+        this.emit('log', `${attempt.label}: route slow, trying next option...`);
+        break;
       }
     }
     this._killPsiphonProc();

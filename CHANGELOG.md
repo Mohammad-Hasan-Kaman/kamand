@@ -4,6 +4,31 @@ All notable changes to Kemand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.33] - 2026-12-11
+
+Round 28, continued: two more live-measured fixes on 6.1.32,
+probed on the owner's PC the same night.
+
+### Fixed
+
+- Pinterest download freeze (N25b): the 6.1.32 hold stopped the
+  row dropping to 0%, but it still sat frozen at the held pct for
+  ~22 s while ffmpeg remuxed. The retry is not silent at the child
+  level after all: ffmpeg prints `frame=... time=HH:MM:SS.xx ...`
+  progress to stderr (and its input `Duration:` lines first),
+  which yt-dlp forwards - proven with a direct probe of the vendor
+  yt-dlp on the pin (remux at 22-27x, `time=` 14.07s then 20.69s
+  against `Duration: 00:00:20.53`). The retry's row now walks from
+  the held pct to 99% on the remux clock instead of freezing.
+- Psiphon (P1): the chain's `--psiphon-bind` listener binds before
+  Psiphon is ready, so a verify the moment the port opens burns its
+  whole 15 s on a chain that cannot answer yet - the watch run saw
+  the chain take 52 s to become ready and the attempt nearly died
+  on slow tries first (5 x 15 s = 75 s). The attempt now waits for
+  aether's own "psiphon is ready" line before the first verify,
+  with a 30 s grace so a missing line never blocks it outright;
+  slow tries are only spent on a chain that claims to be ready.
+
 ## [6.1.32] - 2026-12-10
 
 Round 28, zero-bug round: three live-measured fixes on 6.1.31, all

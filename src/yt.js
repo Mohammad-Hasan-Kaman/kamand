@@ -3390,6 +3390,15 @@ class YtdlpService extends EventEmitter {
     let lastShownPct = 0;
     let lastShownDownKb = 0;
     const noteShown = (pct, downKb) => { lastShownPct = pct; lastShownDownKb = downKb; };
+    // Round 28, N25b: ffmpeg remux clock (see the stderr handler):
+    // ffmpegDurationSec is the longest input Duration seen, and
+    // ffmpegLastTimeSec the latest time= frame clock. The retry's
+    // row walks from ffmpegHoldPct (the held pct at the retry
+    // start) to 99% as time advances over the duration.
+    let ffmpegDurationSec = 0;
+    let ffmpegLastTimeSec = -1;
+    let ffmpegLastSentPct = -1;
+    let ffmpegHoldPct = 0;
     let attemptCount = 0;
     let lastTotalKb = 0;
     let anyProgressSent = false;
@@ -3652,6 +3661,10 @@ class YtdlpService extends EventEmitter {
       // retry rewrites from scratch, so its orphans are not).
       if (ffmpegHls && isRetryAttempt && anyProgressSent && lastTotalKb > 0) {
         send({ type: 'progress', pct: lastShownPct, downloaded: lastShownDownKb, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+        ffmpegDurationSec = 0;
+        ffmpegLastTimeSec = -1;
+        ffmpegLastSentPct = -1;
+        ffmpegHoldPct = lastShownPct;
         // Round 27, P0-2: re-arm the ticker's silence clock and
         // dedup state from the reset, not from the run start - the
         // row was just refreshed by this event, so the 5 s silence
@@ -4299,6 +4312,42 @@ class YtdlpService extends EventEmitter {
             // (see sawRangeConflict): the final line alone may be
             // its mask ("The downloaded file is empty").
             if (/Conflicting range/i.test(line)) sawRangeConflict = true;
+          }
+        }
+        // Round 28, N25b: the ffmpeg-HLS retry is NOT silent at the
+        // child level - ffmpeg prints `frame=... time=HH:MM:SS.xx ...`
+        // progress to stderr (and its input `Duration:` lines first),
+        // which yt-dlp forwards to its own stderr. The retry's row
+        // used to freeze at the held pct for ~22 s while ffmpeg
+        // remuxed (r28 probe: 23% for 22.6 s). Parse the remux
+        // clock into row movement: pct walks from the held pct to
+        // 99% as time advances over the duration. Only in the retry
+        // (ffmpegHls) - the merge phase of a normal attempt already
+        // sits at 99% and must not be re-driven.
+        if (ffmpegHls && isRetryAttempt) {
+          for (const seg of t.split(/[\r\n]+/)) {
+            const dm = seg.match(/Duration: (\d+):(\d+):([\d.]+)/);
+            if (dm) {
+              const d = (+dm[1]) * 3600 + (+dm[2]) * 60 + parseFloat(dm[3]);
+              if (d > 0 && d > ffmpegDurationSec) ffmpegDurationSec = d;
+            }
+            const tm = seg.match(/time=(\d+):(\d+):([\d.]+)/);
+            if (tm) {
+              const ts = (+tm[1]) * 3600 + (+tm[2]) * 60 + parseFloat(tm[3]);
+              if (ts > ffmpegLastTimeSec) ffmpegLastTimeSec = ts;
+            }
+          }
+          if (ffmpegDurationSec > 0 && ffmpegLastTimeSec >= 0 && lastTotalKb > 0) {
+            const frac = Math.min(1, ffmpegLastTimeSec / ffmpegDurationSec);
+            const pct = Math.min(99, ffmpegHoldPct + frac * (99 - ffmpegHoldPct));
+            if (pct > ffmpegLastSentPct + 0.5 && pct > lastShownPct) {
+              ffmpegLastSentPct = pct;
+              const down = (pct / 100) * lastTotalKb;
+              lastRealProgress = Date.now();
+              lastSentAt = Date.now();
+              noteShown(pct, down);
+              send({ type: 'progress', pct, downloaded: down, total: lastTotalKb, speed: 0, eta: '', rescaled: true, phase: 'ffmpeg' });
+            }
           }
         }
         if (t.trim()) send({ type: 'log', message: t.trim().slice(0, 300) });

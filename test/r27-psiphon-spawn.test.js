@@ -48,8 +48,9 @@ function fakeProc() {
   return p;
 }
 cp.spawn = (bin, args, opts) => {
-  lastSpawn = { bin, args: [...args], opts };
-  return fakeProc();
+  const proc = fakeProc();
+  lastSpawn = { bin, args: [...args], opts, proc };
+  return proc;
 };
 const TunnelManager = require('../src/tunnel');
 cp.spawn = origSpawn;
@@ -140,6 +141,30 @@ test('r28 Psiphon: freePort() honours an exclusion list', async () => {
   const second = await tm.freePort([first]);
   assert.notEqual(second, first, 'an excluded port is never returned again');
   assert.ok(second >= 1819 && second <= 1831, `second port stays in range, got ${second}`);
+});
+
+// Round 28 (v6.1.32): the psiphon-bind listener binds before Psiphon
+// is ready, so a verify the moment the port opens burns its whole
+// 15 s on a chain that cannot answer yet - the watch run saw the
+// chain take 52 s to become ready and the attempt nearly died on
+// slow tries first (5 x 15 s = 75 s). runPsiphonAttempt now waits
+// for aether's own "psiphon is ready" line before the first verify
+// (30 s grace so a missing line never blocks it outright).
+test('r28 Psiphon: no verify burns before aether says the chain is ready', async () => {
+  const tm = makeManager();
+  let verifyCalls = 0;
+  tm._portOpen = async () => true; // the listener binds at once
+  tm.verifyProxy = async () => { verifyCalls++; return false; };
+  const p = tm.runPsiphonAttempt({ id: 'psiphon', args: ['--psiphon'], label: 'Psiphon (chained)' }, 9000, 'chatgpt.com');
+  // Aether's ready line arrives 3 s in.
+  setTimeout(() => {
+    lastSpawn.proc.stderr.emit('data', Buffer.from('[2026-12-10T18:00:00.000Z INFO  aether::psiphon] [+] psiphon is ready; 127.0.0.1:1819 leaves through psiphon, carried by the tunnel'));
+  }, 3000);
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.equal(verifyCalls, 0, 'no verify may run before the ready line');
+  const res = await p;
+  assert.equal(res.ok, false, 'the stubbed chain never verifies');
+  assert.ok(verifyCalls >= 1, 'verifies run once the chain claims ready');
 });
 
 test('r27 Psiphon: killing the chain process also forgets the inner WARP port', async () => {
