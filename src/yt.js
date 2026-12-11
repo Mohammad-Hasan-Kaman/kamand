@@ -1287,9 +1287,13 @@ class YtdlpService extends EventEmitter {
   // without it there is no fallback to aim at.
   async directUrl(url, proxy, opts, formatId, height) {
     const h = Number(height) || 0;
+    // Round 26 (6.1.41): same tail as the download selector -
+    // a picked format that does not resolve must fall back to
+    // the height-capped best, never to bare best.
+    const capSel = h > 0 ? `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]` : 'bestvideo+bestaudio/best';
     const primary = !formatId || formatId === 'best' ? 'bestvideo+bestaudio/best'
       : formatId === 'audio' ? 'bestaudio/best'
-      : `${formatId}+bestaudio[ext=m4a]/${formatId}+bestaudio/best`;
+      : `${formatId}+bestaudio[ext=m4a]/${formatId}+bestaudio/${capSel}`;
     const byHeight = h > 0 ? `bestvideo[height<=${h}][protocol=https]+bestaudio/best` : null;
     const isManifest = (u) => /manifest\.googlevideo\.com|\.m3u8(\?|$)/i.test(String(u || ''));
     // Built by hand, not via _commonArgs: that helper's
@@ -1809,6 +1813,38 @@ class YtdlpService extends EventEmitter {
         const o = JSON.parse(stdout);
         return this._playlistShape(o);
       }, proxy, isYouTubeHost(url), url, deadline);
+    } finally {
+      this._infoCtls.delete(ctl);
+    }
+  }
+
+  // 6.1.41: the titles a flat playlist dump cannot give. A
+  // SoundCloud set's flat entries carry no title at all, so
+  // the rows fall back to the raw api-v2 URL as the title. A
+  // second, non-flat dump of the same set returns every title
+  // (verified on the NASA set: 31/31 titled, ~60-75 s for 31
+  // tracks) - it runs in the background after the list renders,
+  // so the list itself never waits for it. Returns [{ id,
+  // title }] only; any failure yields [] and the rows keep
+  // their URL fallback.
+  async playlistTitles(url, proxy, opts) {
+    const deadline = Date.now() + 180000;
+    const ctl = new AbortController();
+    this._infoCtls.add(ctl);
+    try {
+      if (aparat.isAparatChannelUrl(url)) {
+        const resolved = await this._aparatChannelInfo(url, ctl.signal, deadline).catch(() => null);
+        if (!resolved) return [];
+        return (resolved.entries || []).filter((e) => e.title).map((e) => ({ id: e.id, title: e.title }));
+      }
+      return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const args = this._commonArgs(routeProxy, ['--dump-single-json', url], opts);
+        const stdout = await this._exec(args, remainingMs == null ? 180000 : Math.min(180000, remainingMs), ctl.signal);
+        const o = JSON.parse(stdout);
+        return this._playlistShape(o).entries.filter((e) => e.title).map((e) => ({ id: e.id, title: e.title }));
+      }, proxy, isYouTubeHost(url), url, deadline);
+    } catch (_) {
+      return [];
     } finally {
       this._infoCtls.delete(ctl);
     }
@@ -2916,7 +2952,18 @@ class YtdlpService extends EventEmitter {
         '--extract-audio', '--audio-format', 'm4a',
         '--audio-quality', '0', '-x');
     } else if (job.formatId && job.formatId !== 'best') {
-      args.push('-f', `${job.formatId}+bestaudio[ext=m4a]/${job.formatId}+bestaudio/best`);
+      // Round 26 (6.1.41): the trailing '/best' silently
+      // downloaded the best quality whenever the picked
+      // format id did not resolve at download time
+      // (Dailymotion 288p 'hls-380' landed as 720p, 30.9 MB).
+      // The fallback for an explicit pick is the height-
+      // capped best, never bare best - a failed pick
+      // degrades to the same height, never to best.
+      const capH = parseInt(job.requestedHeight, 10) || parseInt(job.maxHeight, 10) || 0;
+      const capSel = capH > 0
+        ? `bestvideo[height<=${capH}]+bestaudio/best[height<=${capH}]`
+        : 'bestvideo+bestaudio/best';
+      args.push('-f', `${job.formatId}+bestaudio[ext=m4a]/${job.formatId}+bestaudio/${capSel}`);
     } else if (job.maxHeight) {
       const h = parseInt(job.maxHeight, 10);
       args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
@@ -3404,6 +3451,14 @@ class YtdlpService extends EventEmitter {
     // opened in this retry, so each input steps the row once.
     let ffmpegOpenedInputs = new Set();
     let attemptCount = 0;
+    // 6.1.41: whether any run of this job already moved media
+    // bytes (VK 144p: the first attempt downloaded the file, a
+    // retry fired, and the second attempt found the file and
+    // reported 'skipped' - the row read "already downloaded"
+    // for a file this job itself had just fetched). Spans every
+    // run of this job, like sawWall - never reset inside run().
+    // The done event's skipped flag is gated on it below.
+    let jobMovedMedia = false;
     let lastTotalKb = 0;
     let anyProgressSent = false;
     // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
@@ -4305,7 +4360,7 @@ class YtdlpService extends EventEmitter {
             // max total kept the inflated peak on screen.
             p.downKb = Math.min(aria.downKb, p.finalKb || aria.totalKb);
             // Round 13, item 2: a re-fetched thumbnail is not media.
-            if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
+            if (!isThumbDest(partDests[curPart])) { mediaDownloaded = true; jobMovedMedia = true; }
             pushProgress(aria.speedKb, aria.eta);
             continue;
           }
@@ -4362,7 +4417,7 @@ class YtdlpService extends EventEmitter {
             // peak - e.g. 50% of a 47 MiB phantom total for a 6 MiB file.
             p.downKb = (p.finalKb || totalKb) * (parseFloat(m[1]) / 100);
             // Round 13, item 2: a re-fetched thumbnail is not media.
-            if (!isThumbDest(partDests[curPart])) mediaDownloaded = true;
+            if (!isThumbDest(partDests[curPart])) { mediaDownloaded = true; jobMovedMedia = true; }
             pushProgress((parseFloat(m[4]) || 0) * units[m[5] || 'KiB'], m[6] && !String(m[6]).startsWith('-') ? `${m[6]}:${m[7]}` : '');
           } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
             lastRealProgress = Date.now();
@@ -4833,7 +4888,13 @@ class YtdlpService extends EventEmitter {
         // estimate ends below it (Golden Berry best: row
         // 201.9/210.1 MB, file 215.9 MB; the Pinterest video row
         // ended on its 21 KB thumbnail-part total).
-        const skippedRun = mediaAlready && !mediaDownloaded;
+        // 6.1.41: a run that skipped on a file yt-dlp found is
+        // "already downloaded" only when this job never moved
+        // media bytes itself - an earlier attempt may have
+        // downloaded the file and a retry then found it (VK
+        // 144p: bytes landed during this job, row still read
+        // "already downloaded"). Such a run is done, not skipped.
+        const skippedRun = mediaAlready && !mediaDownloaded && !jobMovedMedia;
         let doneSize = recoveredSize || verdict.size || 0;
         // Round 27: a run that skipped on a file yt-dlp found
         // reports the file matching the ASKED quality - which
@@ -4881,7 +4942,7 @@ class YtdlpService extends EventEmitter {
             } catch (_) { /* ignore */ }
           }
         }
-        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: skippedRun, size: doneSize };
+        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: skippedRun, size: doneSize, file: verdict.file ? path.basename(verdict.file) : '' };
         // Round 23, N11: the variant tag lives on the .part but
         // the merge/finalise drops it (BBB 2160p landed as an
         // untagged 1.40 GB file) - apply it to the landed file
@@ -4891,7 +4952,7 @@ class YtdlpService extends EventEmitter {
         // output already carries the template tag).
         if (!skippedRun && !recoveredSize && verdict.file) {
           const tagged = this._applyVariantTag(verdict.file, qualityVariant);
-          if (tagged && tagged !== verdict.file) doneEv.dir = path.dirname(tagged);
+          if (tagged && tagged !== verdict.file) { doneEv.dir = path.dirname(tagged); doneEv.file = path.basename(tagged); }
           // Round 24, N11 backstop: the pre-run probe can still
           // miss (ffprobe failed on the lower file, or no file
           // was there to probe) and leave qualityVariant 0, so
@@ -4919,7 +4980,7 @@ class YtdlpService extends EventEmitter {
                   && (Number(otherProbe.height) !== wantH
                     || signaturesDiffer(probeSignature(otherProbe), wantSig))) {
                   const tagged2 = this._applyVariantTag(verdict.file, wantH);
-                  if (tagged2 && tagged2 !== verdict.file) doneEv.dir = path.dirname(tagged2);
+                  if (tagged2 && tagged2 !== verdict.file) { doneEv.dir = path.dirname(tagged2); doneEv.file = path.basename(tagged2); }
                 }
               } catch (_) { /* backstop only: never fail a done run */ }
             }
@@ -5303,10 +5364,29 @@ class YtdlpService extends EventEmitter {
       || aparat.aparatHash(job.url)
       || this._youTubeIdFromUrl(job.url);
     if (!vid) return null;
-    const existing = this._findExistingMedia(outDir, vid, job, want);
+    let existing = this._findExistingMedia(outDir, vid, job, want);
     if (!existing) return null;
     let probe = await this._probeMedia(existing).catch(() => null);
     if (!probe) return null;
+    // Round 26 (6.1.41): an audio-only file must never answer
+    // for a VIDEO job - an .m4a from an audio-only download of
+    // the same video made the video job skip as 'already
+    // downloaded' with the audio's size and no video file on
+    // disk (probe-6141 step B). Fail open: only a probe that
+    // positively shows real streams with no video stream
+    // counts as audio-only - an unparsed probe (streams 0)
+    // or one that says nothing about streams keeps the old
+    // answer. Fall through to the next candidate (the audio
+    // file excluded); if no file on disk has a video stream,
+    // there is no existing video.
+    const noVideo = (p) => p && p.hasVideo === false && (p.streams || 0) > 0;
+    if (noVideo(probe)) {
+      const second = this._findExistingMedia(outDir, vid, job, want, existing);
+      if (!second) return null;
+      const probe2 = await this._probeMedia(second).catch(() => null);
+      if (!probe2 || noVideo(probe2)) return null;
+      existing = second; probe = probe2;
+    }
     // Round 20, item 8 (phase-3 correction): a tag that lies
     // about its content must not answer for its tag - the 732 MB
     // [360p] orphan is really 2160p content, so a 360p request

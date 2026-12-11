@@ -235,7 +235,7 @@ test('N13: an explicit 720p copies the 720p stream', async () => {
   const svc = new YtdlpService('/nonexistent-vendor-dir', { jsRuntime: '' });
   stubExec(svc, (args) => {
     const f = args[args.indexOf('-f') + 1];
-    assert.equal(f, '136+bestaudio[ext=m4a]/136+bestaudio/best', 'the itag resolves like the download does');
+    assert.equal(f, '136+bestaudio[ext=m4a]/136+bestaudio/bestvideo[height<=720]+bestaudio/best[height<=720]', 'the itag resolves like the download does');
     return 'https://example.com/v720?itag=136\nhttps://example.com/a140?itag=140\n';
   });
   const link = await svc.directUrl(YT_URL, '', null, '136', 720);

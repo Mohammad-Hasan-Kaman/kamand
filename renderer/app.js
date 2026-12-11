@@ -1085,6 +1085,12 @@ K.onYtEvent((e) => {
     // own row status instead of borrowing "done": the row says
     // "already downloaded", the toast already did since round 13.
     j.status = e.skipped ? 'skipped' : 'done'; j.pct = 100; j.eta = ''; j.speedKb = 0;
+    // 6.1.41: a job whose title is still a raw URL (a SoundCloud
+    // set row enqueued before the background title fill landed)
+    // takes the landed file's name as its row title - the file
+    // was always named right, only the row was not. paintJob
+    // refreshes the visible title from j.title below.
+    if (e.file && /^https?:\/\//.test(j.title || '')) j.title = fileStem(String(e.file));
     // Round 23, N21: a finished row locks nothing - its .part
     // paths are cleared, so the cleanup can reclaim them.
     j.partPaths = undefined;
@@ -1241,6 +1247,12 @@ function renderQueueItem(j) {
 function paintJob(j) {
   const el = jobEl(j);
   if (!el) { renderQueueItem(j); return; }
+  // 6.1.41: the title can change after the row is built (the
+  // done backstop adopts the landed file's name for a job whose
+  // title was still a raw URL) - keep the visible title on the
+  // job's current title.
+  const titleEl = qs('.row-title', el);
+  if (titleEl && titleEl.textContent !== j.title) { titleEl.textContent = j.title; titleEl.title = j.title; }
   const st = qs('[data-f="status"]', el);
   let stText = statusText(j);
   if (j.status === 'queued') {
@@ -2059,7 +2071,7 @@ function mountPlaylist(mount, info, sourceUrl) {
     const eKind = FL.soundCloudKind(sourceUrl, 'track');
     const eKindLabel = eKind === 'playlist' ? T.scPlaylist || '' : (eKind === 'track' ? T.scTrack || '' : '');
     row.innerHTML = `
-      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(eTitle)}" data-thumb="${esc(e.thumb || '')}" data-duration="${e.duration || 0}" data-vid="${esc(e.videoId || '')}">
+      <input type="checkbox" checked data-url="${esc(e.url)}" data-title="${esc(eTitle)}" data-thumb="${esc(e.thumb || '')}" data-duration="${e.duration || 0}" data-vid="${esc(e.videoId || '')}" data-id="${esc(e.id == null ? '' : String(e.id))}">
       ${e.thumb ? `<img class="row-thumb thumb-img thumb-pending" src="${esc(e.thumb)}" alt="" loading="lazy">` : ''}
       <span class="row-main">
         <span class="row-title bidi">${esc(eTitle)}</span>
@@ -2067,6 +2079,29 @@ function mountPlaylist(mount, info, sourceUrl) {
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
+  }
+  // 6.1.41: a SoundCloud set's flat entries carry no titles, so
+  // the rows above fell back to the raw api-v2 URL as the title.
+  // The real names arrive from a background non-flat dump (no
+  // added wait for the list): each filled name patches its row
+  // and the checkbox's data-title, so a later "download
+  // selected" enqueues the real name too. A job enqueued before
+  // the fill lands is renamed on completion instead (see the
+  // done branch's file-name backstop).
+  if (plScKind === 'playlist' && (info.entries || []).some((e) => !e.title) && K.playlistTitles) {
+    K.playlistTitles(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl)).then((titles) => {
+      if (!list.isConnected || !Array.isArray(titles)) return;
+      const byId = new Map([...list.querySelectorAll('input[type="checkbox"]')].map((b) => [b.dataset.id, b]));
+      for (const t of titles) {
+        if (!t || !t.title) continue;
+        const box = byId.get(String(t.id));
+        if (!box) continue;
+        box.dataset.title = t.title;
+        const row = box.closest('.row-item');
+        const titleEl = row && row.querySelector('.row-title');
+        if (titleEl) titleEl.textContent = t.title;
+      }
+    }).catch(() => { /* the rows keep their URL fallback */ });
   }
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));

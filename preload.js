@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('kaman', {
   search: (q, proxy, opts) => ipcRenderer.invoke('yt:search', q, proxy, opts),
   info: (url, proxy, opts) => ipcRenderer.invoke('yt:info', url, proxy, opts),
   playlist: (url, proxy, opts) => ipcRenderer.invoke('yt:playlist', url, proxy, opts),
+  // 6.1.41: background title fill for SoundCloud sets.
+  playlistTitles: (url, proxy, opts) => ipcRenderer.invoke('yt:playlist-titles', url, proxy, opts),
   getStreamUrl: (url, proxy, opts, formatId, height) => ipcRenderer.invoke('yt:getUrl', url, proxy, opts, formatId, height),
   extractors: () => ipcRenderer.invoke('yt:extractors'),
   scanPage: (url, proxy) => ipcRenderer.invoke('page:scan', url, proxy),

@@ -1643,6 +1643,25 @@ ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   if (proxy) return yt.playlist(url, withProxy(proxy), opts);
   return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true });
 });
+// 6.1.41: background title fill for SoundCloud sets (see
+// yt.playlistTitles) - same route handling as yt:playlist but
+// no tunnel-up wait: the flat fetch already proved the route,
+// and this call must never hold the page.
+ipcMain.handle('yt:playlist-titles', async (_e, url, proxy, opts) => {
+  assertNotBlocked(url);
+  await settleRoute(proxy);
+  opts = await resolveSessionOpts(opts || null);
+  if (opts && opts.fromScan) {
+    if (!opts.cookiesFile) {
+      const f = await scanCookiesFile(url).catch(() => null);
+      if (f) opts.cookiesFile = f;
+    }
+    delete opts.fromScan;
+  }
+  if (proxy === 'direct-first') return withRouteFallback((p) => yt.playlistTitles(url, p, opts), { stopOnBotWall: true }, directFirstAttempts());
+  if (proxy) return yt.playlistTitles(url, withProxy(proxy), opts);
+  return withRouteFallback((p) => yt.playlistTitles(url, p, opts), { stopOnBotWall: true });
+});
 ipcMain.handle('yt:download', async (_e, job, proxy) => {
   assertNotBlocked(job && job.url);
   // Route is decided HERE, at spawn time, from the tunnel's live state -

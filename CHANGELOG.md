@@ -4,6 +4,28 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.41] - 2026-12-11
+
+- A download that finished in an earlier attempt is no longer
+  labelled "already downloaded": the skip flag is per-attempt,
+  so a retry that finds the file its own job just wrote reports
+  the row as done. A file that really was complete before the
+  job started still skips.
+- SoundCloud playlist rows show real track names: when the flat
+  list has no title (the api-v2 URLs carry none), the list fills
+  them in the background from a full fetch, and a job enqueued
+  before the fill lands takes the name of the file it landed.
+- An audio-only download no longer blocks the video download of
+  the same video: a file with no video stream never answers as
+  the video job's existing media, so the video downloads instead
+  of skipping as "already downloaded" with the audio's size.
+- A picked quality is really downloaded: when the picked format
+  id does not resolve at download time, the selector used to fall
+  back to bare best (a 288p pick landed as 720p, 30.9 MB). The
+  fallback is now the height-capped best, so a failed pick
+  degrades to the same height, never to best. Same fix in the
+  copy-direct-link selector.
+
 ## [6.1.40] - 2026-12-11
 
 - The "VPN separation" settings section is gone: it duplicated the
