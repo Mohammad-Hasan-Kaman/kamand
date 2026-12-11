@@ -485,12 +485,30 @@ class TunnelManager extends EventEmitter {
    * own stop()+ensure() and could rebuild twice over each other.
    * Overlapping callers share the in-flight rebuild.
    */
+  /** WARP-only teardown (round 29, 6.1.42): a rebuild restarts the
+   * WARP tunnel, and the old rebuild killed the Psiphon chain with
+   * it - every WARP flap (15 s watchdog verify, 45 s monitor
+   * changed-IP verify) took down any Psiphon download in flight
+   * (verified live 2026-12-11: the Streamable job kept failing
+   * while its chain died mid-run, though the engine path with a
+   * fresh chain downloads it fine). The chain is an independent
+   * egress with its own liveness-managed lifecycle, so a WARP
+   * rebuild leaves it alone; stop() (quit / mode change / the
+   * monitor's no-tunnel-needed branch) still takes it down. */
+  _stopWarpOnly() {
+    this._killProc();
+    this._forced = false;
+    this.isActive = false;
+    this.usingTunnel = false;
+    this.emitStatus();
+  }
+
   async rebuild() {
     if (this._rebuilding) return this._rebuildPromise || Promise.resolve();
     this._rebuilding = true;
     this._rebuildPromise = (async () => {
       try {
-        this.stop();
+        this._stopWarpOnly();
         await this.ensure();
       } finally {
         this._rebuilding = false;
@@ -637,7 +655,13 @@ class TunnelManager extends EventEmitter {
    * share one spawn, and a live chain is reused, never respawned.
    * A chain whose process died is cleared and respawned on the
    * next need - the ladder's own attempt still fails honestly if
-   * the egress dies mid-call. Never spawns when the Psiphon core
+   * the egress dies mid-call. Round 29 (6.1.42): a chain whose
+   * process is alive but whose data path died is respawned too -
+   * the listener alone proves nothing (verified live 2026-12-11:
+   * the core stayed up while every CONNECT through it was refused
+   * at once, and the ladder burned attempts on the dead port) -
+   * so the cached chain is verified end to end before it is
+   * handed out again. Never spawns when the Psiphon core
    * is not shipped (vendor/aether/pt), and never touches any
    * process this manager did not spawn: the user's own VPN and
    * any other app's tunnel (PattN included) are left alone.
@@ -648,7 +672,7 @@ class TunnelManager extends EventEmitter {
    * the user's own connection first (the system-proxy leg) and
    * only then this chain; with it off that leg is a no-op.
    */
-  ensurePsiphon() {
+  async ensurePsiphon() {
     if (this.psiphonProc && this.psiphonProc.exitCode !== null) {
       this.psiphonProc = null;
       this.psiphonPort = 0;
@@ -657,7 +681,17 @@ class TunnelManager extends EventEmitter {
       this.psiphonExitCountry = null;
       this.psiphonLabel = null;
     }
-    if (this._psiphonReady && this.psiphonPort) return Promise.resolve(this.psiphonProxyUrl());
+    if (this._psiphonReady && this.psiphonPort) {
+      // Round 29 (6.1.42): the cached chain is verified end to
+      // end before it is handed out again (see the header note).
+      // verifyProxy tries three real targets; a healthy chain
+      // answers in ~1-2 s and a dead one fails fast, so the
+      // check costs about one quick request per ladder use.
+      const cached = this.psiphonProxyUrl();
+      if (cached && await this.verifyProxy(cached, 8000)) return cached;
+      this.emit('log', 'Alternate egress died while its process stayed up - respawning the chain');
+      this._killPsiphonProc();
+    }
     if (this._psiphonPromise) return this._psiphonPromise;
     this._psiphonPromise = this._ensurePsiphonRun()
       .catch(() => '')

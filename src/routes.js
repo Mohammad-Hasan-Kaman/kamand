@@ -71,6 +71,28 @@ function isIranianHost(url) {
   return /(^|\.)ir$/.test(host) || /(^|\.)aparat\.com$/.test(host);
 }
 
+/**
+ * Round 29 (6.1.42): hosts that refuse the app's normal egress (the
+ * WARP tunnel exit, an Iranian IP) with a bare HTTP 403 - probed
+ * live 2026-12-11 (r6140-antibot): Mixcloud 19.90 MB, Streamable
+ * 3.80 MB and Audius 5.15 MB all downloaded through the Psiphon
+ * chain (Romania exit 109.163.228.74) while the WARP-IR exit
+ * 104.28.246.163 answered 403 under every impersonation
+ * (chrome/firefox/safari) - an IP block, not a TLS fingerprint,
+ * so no impersonation is offered for them. The engine consults
+ * this (isEgressRejection in src/yt.js) so a bare 403 on one of
+ * these hosts earns the alternate egress instead of failing at
+ * once. Subdomains included.
+ */
+const PSIPHON_HOSTS = ['mixcloud.com', 'streamable.com', 'audius.co'];
+function needsPsiphon(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
+  catch (_) { return false; }
+  if (!host) return false;
+  return PSIPHON_HOSTS.some((h) => host === h || host.endsWith('.' + h));
+}
+
 /** The routable id of a URL: 'aparat' for Aparat, else the detected
  *  platform id, else 'web'. */
 function routeIdForUrl(url, detect) {
@@ -229,6 +251,6 @@ function systemProxyForResolveProxy(raw) {
   return `socks5h://${host}`; // SOCKS / SOCKS5
 }
 
-const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy, systemProxyForResolveProxy, shouldHoldBootPump, BOOT_PUMP_TUNNEL_WAIT_MS };
+const routesApi = { ROUTE_POLICIES, ROUTE_DEFAULTS, isAparatHost, isIranianHost, needsPsiphon, PSIPHON_HOSTS, routeIdForUrl, policyOf, routeArg, policyForUrl, effectivePolicy, systemProxyForResolveProxy, shouldHoldBootPump, BOOT_PUMP_TUNNEL_WAIT_MS };
 if (typeof module !== 'undefined' && module.exports) module.exports = routesApi;
 if (typeof window !== 'undefined') window.KamanRoutes = routesApi;

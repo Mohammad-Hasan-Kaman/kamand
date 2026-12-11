@@ -17,6 +17,7 @@ const reddit = require('./reddit');
 const x = require('./x');
 const { isBlocked } = require('./providers');
 const files = require('./files');
+const routes = require('./routes');
 const { isIntermediateMedia } = files;
 
 /* ------------------------------------------- YouTube bot-wall rotation
@@ -221,7 +222,70 @@ function isEgressRejection(msg, url) {
   let host = '';
   try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
   if (/(^|\.)reddit\.com$/.test(host) || host === 'v.redd.it' || host === 'old.reddit.com') return true;
+  // Round 29 (6.1.42): Mixcloud, Streamable and Audius 403 the
+  // WARP-IR egress as a class (probed live 2026-12-11: 403 under
+  // every impersonation; the Psiphon chain's Romania exit
+  // downloaded all three) - a bare 403 on one of them is an
+  // egress refusal, so the ladder earns the alternate egress.
+  if (routes.needsPsiphon(url)) return true;
   return false;
+}
+
+/**
+ * Round 29 (6.1.42): per-site yt-dlp --impersonate. Bandcamp
+ * answers the tunnel egress with a client challenge unless the
+ * request impersonates Firefox (probed live 2026-12-11: tunnel
+ * + --impersonate firefox downloaded a real FLAC, 62,844,110
+ * bytes; chrome/safari impersonation still hit the challenge -
+ * the extractor's chrome-152 client is the one challenged).
+ * The tunnel itself needs no change. Only hosts listed here
+ * get the flag; everything else keeps yt-dlp's default client.
+ */
+const IMPERSONATE_BY_HOST = { 'bandcamp.com': 'firefox' };
+function hostOf(url) {
+  try { return new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); }
+  catch (_) { return ''; }
+}
+function hostMatches(url, base) {
+  const h = hostOf(url);
+  return !!h && (h === base || h.endsWith('.' + base));
+}
+function impersonationForUrl(url) {
+  for (const [h, browser] of Object.entries(IMPERSONATE_BY_HOST)) {
+    if (hostMatches(url, h)) return browser;
+  }
+  return '';
+}
+
+/** Round 29 (6.1.42): a direct image file URL (see _videoShape). */
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif)(\?|#|$)/i;
+function isDirectImageUrl(url) {
+  let u = String(url || '');
+  try { u = new URL(u).pathname; } catch (_) { /* keep the raw string */ }
+  return IMAGE_EXT_RE.test(u);
+}
+
+/** Round 29 (6.1.42): Audius serves a single mp3 format (see _downloadArgs). */
+function isAudiusUrl(url) { return hostMatches(url, 'audius.co'); }
+
+/**
+ * Round 29 (6.1.42): Bandcamp's per-format JSON fetches time out
+ * at 15 s each from Iranian egresses (measured live 2026-12-11:
+ * all 8 timed out on the tunnel and on direct, while the page
+ * itself loads in ~2 s and the media URL downloads at full
+ * speed) - 8 x 15 s = ~120 s of dead time, over the 60 s info
+ * budget and the 90 s stall watchdog, so the app could never
+ * fetch Bandcamp at all. The requests never answer from these
+ * egresses, so failing them fast (5 s) loses nothing and lets
+ * the extraction finish inside the budgets with the format that
+ * does resolve (mp3-128).
+ */
+const SOCKET_TIMEOUT_BY_HOST = { 'bandcamp.com': 5 };
+function socketTimeoutForUrl(url, fallback) {
+  for (const [h, t] of Object.entries(SOCKET_TIMEOUT_BY_HOST)) {
+    if (hostMatches(url, h)) return t;
+  }
+  return fallback;
 }
 
 /**
@@ -1303,6 +1367,7 @@ class YtdlpService extends EventEmitter {
         '--no-warnings', '--no-playlist',
         '--socket-timeout', '15', '--retries', '2',
         ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+        ...(impersonationForUrl(url) ? ['--impersonate', impersonationForUrl(url)] : []),
         '-g', '-f', sel,
         ...(routeProxy ? ['--proxy', routeProxy] : []),
         ...(opts && opts.cookiesFile ? ['--cookies', String(opts.cookiesFile)] : []),
@@ -1344,7 +1409,10 @@ class YtdlpService extends EventEmitter {
     return this._withTunnelFallback(run, proxy, isYouTubeHost(url), url);
   }
 
-  _commonArgs(proxy, extra, opts) {
+  _commonArgs(proxy, extra, opts, url) {
+    // Round 29 (6.1.42): per-site impersonation (see
+    // impersonationForUrl) - only when the caller knows the URL.
+    const imp = url ? impersonationForUrl(url) : '';
     return [
       '--no-warnings',
       '--no-playlist',
@@ -1352,7 +1420,7 @@ class YtdlpService extends EventEmitter {
       // Fail fast on a dead route: without these, yt-dlp retries stretch
       // one extraction toward the full _exec timeout (60-120 s) before
       // the route fallback in main ever gets its turn.
-      '--socket-timeout', '15',
+      '--socket-timeout', String(socketTimeoutForUrl(url, 15)),
       '--retries', '2',
       '--extractor-retries', '1',
       // JS runtime (v6.1.3): without one, YouTube extraction is
@@ -1360,6 +1428,7 @@ class YtdlpService extends EventEmitter {
       // Only passed when a usable runtime was detected (Node 22+);
       // Deno needs no arg - it is yt-dlp's default.
       ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+      ...(imp ? ['--impersonate', imp] : []),
       ...(extra || []),
       ...(proxy ? ['--proxy', proxy] : []),
       // Optional, explicit user opt-in only: use the signed-in session from
@@ -1561,7 +1630,7 @@ class YtdlpService extends EventEmitter {
         const value = await this._runWithRotation(rotationClients(url, opts), async (client, attemptTimeout, signal) => {
           const extra = ['--dump-single-json', url];
           if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-          const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), attemptTimeout || 90000, signal);
+          const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts, url), attemptTimeout || 90000, signal);
           const o = JSON.parse(stdout);
           const r = o._type === 'playlist' && o.entries
             ? { shape: this._playlistShape(o), raw: null }
@@ -1614,7 +1683,7 @@ class YtdlpService extends EventEmitter {
           const extractWith = async (client, timeoutMs) => {
             const extra = ['--dump-single-json', url];
             if (client) extra.push('--extractor-args', `youtube:player_client=${client}`);
-            const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts), timeoutMs || 90000);
+            const stdout = await this._exec(this._commonArgs(routeProxy, extra, opts, url), timeoutMs || 90000);
             return JSON.parse(stdout);
           };
           // The race already ran the default client plus every
@@ -1808,7 +1877,7 @@ class YtdlpService extends EventEmitter {
     }
     try {
       return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
-        const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts);
+        const args = this._commonArgs(routeProxy, ['--dump-single-json', '--flat-playlist', url], opts, url);
         const stdout = await this._exec(args, remainingMs == null ? 120000 : Math.min(120000, remainingMs), ctl.signal);
         const o = JSON.parse(stdout);
         return this._playlistShape(o);
@@ -1838,7 +1907,7 @@ class YtdlpService extends EventEmitter {
         return (resolved.entries || []).filter((e) => e.title).map((e) => ({ id: e.id, title: e.title }));
       }
       return await this._withTunnelFallback(async (routeProxy, remainingMs) => {
-        const args = this._commonArgs(routeProxy, ['--dump-single-json', url], opts);
+        const args = this._commonArgs(routeProxy, ['--dump-single-json', url], opts, url);
         const stdout = await this._exec(args, remainingMs == null ? 180000 : Math.min(180000, remainingMs), ctl.signal);
         const o = JSON.parse(stdout);
         return this._playlistShape(o).entries.filter((e) => e.title).map((e) => ({ id: e.id, title: e.title }));
@@ -1961,6 +2030,41 @@ class YtdlpService extends EventEmitter {
             formatId: img.format_id, ext: img.ext || 'jpg',
             width: img.width || 0, height: img.height || 0,
             size: img.filesize || img.filesize_approx || 0,
+          },
+        };
+      }
+      // Round 29 (6.1.42): a direct file URL has no formats array
+      // at all - yt-dlp returns the single file on the top level
+      // (format_id '0', ext 'png', _type 'video'). The scan above
+      // only reads o.formats, so such a URL shaped as video and
+      // its job retried for ever: the download landed fine but
+      // ffprobe could not read a PNG back as media, and the
+      // re-queue deleted the complete file each cycle (verified
+      // live 2026-12-11, valid-xhtml10.png, attempt 16). A
+      // single-format result whose top-level ext is an image is
+      // an image.
+      const topExt = String(o.ext || o.video_ext || '').toLowerCase();
+      if (/^(jpe?g|png|webp|gif|avif)$/.test(topExt) && (o.url || o.webpage_url)) {
+        return {
+          type: 'image',
+          id: o.id,
+          url: o.webpage_url || o.original_url || '',
+          title: o.title || '',
+          uploader: o.uploader || o.channel || '',
+          views: o.view_count || 0,
+          likes: o.like_count || 0,
+          duration: 0,
+          thumb: o.thumbnail || o.url || '',
+          uploadDate: o.upload_date || '',
+          description: (o.description || '').slice(0, 1200),
+          subtitles: [],
+          autoSubtitles: [],
+          qualities: [],
+          audio: null,
+          image: {
+            formatId: o.format_id || 'x-0', ext: topExt || 'jpg',
+            width: o.width || 0, height: o.height || 0,
+            size: o.filesize || o.filesize_approx || 0,
           },
         };
       }
@@ -2822,6 +2926,8 @@ class YtdlpService extends EventEmitter {
   _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant, omitChunkSize) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
+    // Round 29 (6.1.42): per-site impersonation (see impersonationForUrl).
+    const imp = impersonationForUrl(job.url);
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
     const thumbMode = normMode(job.thumbMode, !job.thumbMode && job.embedThumb === false);
     const args = [
@@ -2834,7 +2940,7 @@ class YtdlpService extends EventEmitter {
       // re-download at a different quality lands as its own
       // tagged file instead of overwriting the one on disk.
       ...(forceOverwrite ? ['--force-overwrites'] : []),
-      '--socket-timeout', '20',
+      '--socket-timeout', String(socketTimeoutForUrl(job.url, 20)),
       // Cut resilience (v6.0.0): more in-engine chances before
       // the queue's own auto-retry has to step in - every retry
       // resumes the same .part / fragment set via --continue,
@@ -2846,6 +2952,7 @@ class YtdlpService extends EventEmitter {
       // extraction is deprecated and signature-deciphered formats
       // go missing.
       ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+      ...(imp ? ['--impersonate', imp] : []),
       // Bigger read chunks for plain HTTP downloads (v6.0.0):
       // the 1 MB default request size leaves fast links idle
       // between requests; 10 MB keeps them fed. Fragmented
@@ -2948,7 +3055,11 @@ class YtdlpService extends EventEmitter {
     } else if (job.kind === 'image') {
       args.push('-f', job.formatId && job.formatId !== 'best' ? String(job.formatId) : 'best');
     } else if (isAudio) {
-      args.push('-f', 'bestaudio[ext=m4a]/bestaudio/best',
+      // Round 29 (6.1.42): Audius serves a single mp3 format (id
+      // 0); the bestaudio selector resolves to nothing there
+      // ("Requested format is not available" - probed live
+      // 2026-12-11), so the default format IS the audio format.
+      args.push('-f', isAudiusUrl(job.url) ? 'best' : 'bestaudio[ext=m4a]/bestaudio/best',
         '--extract-audio', '--audio-format', 'm4a',
         '--audio-quality', '0', '-x');
     } else if (job.formatId && job.formatId !== 'best') {
@@ -3124,6 +3235,14 @@ class YtdlpService extends EventEmitter {
       const resolved = streamschartsClipUrl(job.url);
       if (resolved) job.url = resolved;
     }
+    // Round 29 (6.1.42): a direct image URL misclassified as
+    // video (see _videoShape: the single-format case) must run
+    // as an image job - a PNG verified as video fails ffprobe
+    // and the queue re-downloads and deletes it for ever
+    // (valid-xhtml10, attempt 16). This also rescues jobs
+    // restored from the old queue, whose kind is already
+    // 'video' on disk.
+    if (job && job.kind === 'video' && isDirectImageUrl(job.url)) job.kind = 'image';
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
@@ -3504,6 +3623,7 @@ class YtdlpService extends EventEmitter {
         '--no-warnings', '--skip-download', '--no-playlist',
         '--socket-timeout', '20', '--trim-filenames', '200', // same trim as the main run - the subtitle name must match the video name
         ...(this._jsRuntime ? ['--js-runtimes', this._jsRuntime] : []),
+        ...(impersonationForUrl(job.url) ? ['--impersonate', impersonationForUrl(job.url)] : []),
         // Round 22, N7: the same title/id pin as the media run,
         // so the subtitles land in the media's own folder even
         // for a long title - the pass used to be unpinned, and
@@ -4668,11 +4788,15 @@ class YtdlpService extends EventEmitter {
           // once per job; a step that cannot offer a new route
           // falls through to the next instead of failing the job.
           // A failure that is not retryable never reaches here
-          // (wall is false for it), and a cancel during any
-          // bring-up stays silent (F1/F2). Runs after a route
-          // move use the native downloader only - aria2c has no
-          // SOCKS support, and the system proxy may be SOCKS.
-          if (wall) {
+          // (wall is false for it) - except a bare 403 on a
+          // needsPsiphon host (round 29, 6.1.42): it is not
+          // retryable either, but the egress refusal earns the
+          // route ladder (and its Psiphon arm) all the same.
+          // A cancel during any bring-up stays silent (F1/F2).
+          // Runs after a route move use the native downloader
+          // only - aria2c has no SOCKS support, and the system
+          // proxy may be SOCKS.
+          if (wall || egressRej) {
             const failJob = async () => {
               if (await tryHlsRecovery()) return;
               this._ctls.delete(id);
@@ -6829,4 +6953,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

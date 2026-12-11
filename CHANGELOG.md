@@ -4,6 +4,33 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.42] - 2026-12-11
+
+- Bandcamp downloads again: the tunnel egress is answered with a
+  client challenge unless the request impersonates Firefox, so
+  bandcamp.com now always runs yt-dlp with --impersonate firefox
+  (a real FLAC, 59.9 MB, verified live). No route change.
+- Mixcloud, Streamable and Audius download again: a bare HTTP 403
+  on one of them is now read as an egress refusal, so the job
+  earns the Psiphon chain (Romania exit) instead of failing at
+  once. The WARP-IR exit is 403-blocked by these hosts as a class,
+  whatever the impersonation. Audius audio jobs use the default
+  format instead of bestaudio, which it does not serve.
+- A direct image link no longer retries for ever: a single-format
+  result (no formats array) whose file is an image is now shaped
+  as an image, and a job already queued as video is normalized to
+  image at download time. The complete file on disk now finishes
+  the job instead of being deleted and re-downloaded each cycle
+  (valid-xhtml10.png, attempt 16).
+- The alternate egress is verified before it is handed out: a
+  Psiphon chain whose process stayed up while its data path died
+  used to be reused for ever, burning attempts on a dead port.
+  A dead chain is now respawned fresh on the next need.
+- Bandcamp's per-format fetches time out from Iranian egresses,
+  so they fail fast (5 s socket timeout) instead of burning
+  ~120 s of dead time past the info budget - the extraction now
+  finishes with the format that does resolve.
+
 ## [6.1.41] - 2026-12-11
 
 - A download that finished in an earlier attempt is no longer
