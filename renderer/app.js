@@ -824,7 +824,7 @@ async function pump() {
           // row as before, with its history entry.
           if (/tunnel-unavailable/.test(String(e && e.message || e))) {
             j.status = 'queued'; j.retryCount = (j.retryCount || 0) + 1;
-            j.retryAt = Date.now() + 15000; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+            j.retryAt = Date.now() + 15000; j.error = terminalErrorText(j, String(e && e.message || e)); j.eta = ''; j.speedKb = 0; j.speedEma = 0;
             // Round 25, P4: this re-queue kept the previous
             // attempt's counters ("54%" through the backoff, no
             // starting state on the next attempt). Reset like resumeJob.
@@ -1138,7 +1138,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.routePolicy === 'direct-first' && (Q.isRetryableFailure(e.message, j) || Q.isGeoBlocked(e.message))) {
       j.routeFlipped = true;
       j.forceTunnel = true;
-      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+      j.status = 'queued'; j.pct = 0; j.error = terminalErrorText(j, String(e.message || '')); j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -1148,7 +1148,7 @@ K.onYtEvent((e) => {
     if (!j.routeFlipped && j.usedProxy && j.routePolicy !== 'tunnel' && /451|Unavailable For Legal|not available in your (country|region)|geo/i.test(String(e.message || ''))) {
       j.routeFlipped = true;
       j.forceDirect = true;
-      j.status = 'queued'; j.pct = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+      j.status = 'queued'; j.pct = 0; j.error = terminalErrorText(j, String(e.message || '')); j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       paintJob(j); persistQueue(); pump(); updateOverall();
       return;
     }
@@ -1161,10 +1161,18 @@ K.onYtEvent((e) => {
     // and runs. A job the user cancelled never reaches here as
     // 'downloading', and retryPlanFor refuses cancelled jobs
     // outright.
+    // Round 31 (6.1.44): the last error stays on the row while
+    // it waits out its backoff - the row already wears the
+    // retry badge, but without the reason the user cannot tell
+    // WHY it keeps retrying (Streamable Adebayor cycled 70
+    // times with an empty row). A fresh attempt hides it again
+    // (see paintJob), and a user reset clears it. (The note
+    // lives here, not inside the branch: the P4 test reads the
+    // reset within 300 chars of the retryCount line.)
     const plan = Q.retryPlanFor(j, Q.isRetryableFailure(e.message, j));
     if (plan.retry && (j.status === 'downloading' || j.status === 'merging')) {
       j.retryCount = plan.attempt;
-      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = ''; j.eta = ''; j.speedKb = 0; j.speedEma = 0;
+      j.status = 'queued'; j.pct = 0; j.downloadedKb = 0; j.error = terminalErrorText(j, String(e.message || '')); j.eta = ''; j.speedKb = 0; j.speedEma = 0;
       j.retryAt = Date.now() + plan.delayMs;
       paintJob(j); persistQueue(); updateOverall();
       setTimeout(() => { if (jobs.get(j.id) === j && j.status === 'queued') pump(); }, plan.delayMs + 250);
@@ -1274,7 +1282,12 @@ function paintJob(j) {
   if (routeLabel) stText += ` · ${routeLabel}`;
   st.textContent = stText;
   st.className = 'status ' + j.status;
-  qs('[data-f="err"]', el).textContent = j.status === 'failed' && j.error ? j.error : '';
+  // Round 31 (6.1.44): a row waiting out its retry backoff shows
+  // the last error too - failed rows as before, plus queued rows
+  // with a retry count. A fresh attempt (downloading/merging)
+  // hides it again; a done row never shows it.
+  qs('[data-f="err"]', el).textContent = (j.error && (j.status === 'failed'
+    || (j.status === 'queued' && (j.retryCount || 0) > 0))) ? j.error : '';
   const act = qs('[data-f="actions"]', el);
   act.innerHTML = '';
   const mk = (ico, fn, title) => {

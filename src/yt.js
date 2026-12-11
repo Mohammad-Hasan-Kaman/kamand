@@ -2924,10 +2924,28 @@ class YtdlpService extends EventEmitter {
    * A bare stream URL pins too (r7c, #2/#27; r10, #1): yt-dlp
    * names a stream extraction "playlist", so without the pin
    * the outtmpl's title folder would be "playlist [playlist]".
+   * Round 31 (6.1.44): the pin covers EVERY host now, not just
+   * YouTube / direct / stream - the old host gate left any
+   * other site unpinned, so a 240-char title rode the -o
+   * template raw and the output path blew past Windows'
+   * 260-char MAX_PATH (Streamable Adebayor: 484-char file
+   * path, yt-dlp [Errno 22] on every attempt, 70 retries,
+   * 0 bytes). The vid chain gains the URL slug as its last
+   * resort, so a host with no dedicated extractor still pins.
    */
+  _urlSlugId(url) {
+    let seg = '';
+    try {
+      const parts = new URL(String(url || '')).pathname.split('/').filter(Boolean);
+      seg = decodeURIComponent(parts[parts.length - 1] || '');
+    } catch (_) { return ''; }
+    seg = seg.replace(/\.[a-z0-9]{2,5}$/i, '');
+    const clean = files.sanitizeFileName(seg).replace(/[^A-Za-z0-9_-]/g, '');
+    return clean ? clean.slice(0, 32) : '';
+  }
+
   _pinnedTitle(job, outDir, qualityVariant, dlUrl) {
     const isStreamUrl = /\.(m3u8|mpd)(\?|#|$)/i.test(job.url || '');
-    if (!(dlUrl || isStreamUrl || isYouTubeHost(job.url))) return null;
     let vid = (job.sourceId && String(job.sourceId)) || '';
     if (!vid) {
       vid = aparat.aparatHash(job.url)
@@ -2936,6 +2954,10 @@ class YtdlpService extends EventEmitter {
         || '';
     }
     if (!vid && (dlUrl || isStreamUrl)) vid = isStreamUrl ? 'stream' : 'aparat';
+    // Round 31 (6.1.44): the slug is the LAST resort, after the
+    // stream/dlUrl fallback above - a bare stream URL must keep
+    // pinning as 'stream' (r10-item1), not as its URL slug.
+    if (!vid) vid = this._urlSlugId(job.url) || '';
     const hasTitle = typeof job.title === 'string' && job.title.trim().length > 0;
     const pinTitle = hasTitle ? String(job.title) : ((dlUrl || isStreamUrl) ? 'video' : '');
     if (!vid || !pinTitle) return null;

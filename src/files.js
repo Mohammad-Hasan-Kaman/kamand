@@ -215,10 +215,18 @@ function isIntermediateMedia(name) {
  * today. One formula, two callers - a drift here re-splits every
  * video's folders. outDirLength is the template base's length,
  * vidLength the video id's length.
+ *
+ * r6144 floor: the title never drops below 30 chars. A long-id host
+ * (Mixcloud slugs reach 75 chars) would otherwise crush the title
+ * to 10 chars and the folder turns anonymous; with the floor the
+ * worst realistic total (outDir 32, vid 75) is 255 chars, still
+ * under the classic 260 and under the 315 that yt-dlp wrote fine
+ * for Mixcloud on 6.1.43. The floor only binds when the id is
+ * huge; short-id hosts are unchanged.
  */
 function pinnedTitleMax(outDirLength, vidLength) {
   const tailLen = 3 + Number(vidLength || 0) + 8;
-  return Math.max(10, Math.floor((196 - Number(outDirLength || 0) - 2) / 2) - tailLen);
+  return Math.max(30, Math.floor((196 - Number(outDirLength || 0) - 2) / 2) - tailLen);
 }
 
 /** The pinned title itself: whitespace collapsed, capped, trailing dots/spaces stripped. */

@@ -4,6 +4,31 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.44] - 2026-12-11
+
+- A long video title no longer retries for ever: the title/id pin
+  that caps the output path used to cover YouTube / direct /
+  stream jobs only, so any other site rode the yt-dlp template
+  raw - a 240-char Streamable title built a 484-char file path,
+  past Windows' 260-char MAX_PATH, and yt-dlp died with
+  [Errno 22] on every attempt (the Adebayor job cycled to retry
+  70 with 0 bytes). The pin now covers every host (the URL slug
+  is the last-resort video id), so base + folder + file stays
+  under ~240 chars with the [id] intact. The same Adebayor job
+  downloads on the next attempt.
+- The pinned title never drops below 30 readable chars: a long-id
+  host (Mixcloud slugs reach 75 chars) would otherwise crush the
+  title to 10 chars and the folder turns anonymous; with the floor
+  the worst realistic total is 255 chars, still under MAX_PATH.
+- A local path failure is terminal now: "unable to open for
+  writing" / [Errno 22] ends the job at once with its message
+  instead of re-queueing it for ever - no retry, route or
+  account can ever change the path.
+- A row waiting out its retry backoff shows the last error now,
+  not an empty row: the retry badge was there, but the reason
+  was cleared on every re-queue, so a cycling job never said
+  why it kept retrying.
+
 ## [6.1.43] - 2026-12-11
 
 - In-app core updater (Settings, "به‌روزرسانی هسته‌ها"): yt-dlp,

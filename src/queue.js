@@ -164,8 +164,17 @@ function retryPlan(job, maxRetries) {
  * for a fresh link. Other platforms keep 403 retryable: their
  * 403s are often a transient wall or rate limit, and the
  * platform-specific mappers (Play, TikTok 451) own them.
+ * Round 31 (6.1.44): a local path failure joins it - yt-dlp's
+ * "unable to open for writing: [Errno 22] Invalid argument"
+ * means the output path is too long for Windows (MAX_PATH
+ * 260) or holds an illegal character; no retry, route or
+ * account ever changes the path, so re-queueing it burns one
+ * extraction per cycle for ever (Streamable Adebayor: 70
+ * attempts, 0 bytes). The folder cap in _pinnedTitle is the
+ * real fix; this arm is the backstop for any path that still
+ * overflows (a deep user folder, a long id).
  */
-const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url|only works when logged-in|confirm your age|age[- ]restricted|not made this video available in your country|not available in your (country|region)|geo[- ]restricted|members-only|join this channel to get access|repeated verification failure/i;
+const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url|only works when logged-in|confirm your age|age[- ]restricted|not made this video available in your country|not available in your (country|region)|geo[- ]restricted|members-only|join this channel to get access|repeated verification failure|unable to open for writing|\[Errno 22\]/i;
 function isRetryableFailure(message, jobOrPlatform) {
   if (HARD_FAILURE.test(String(message || ''))) return false;
   const platform = typeof jobOrPlatform === 'string' ? jobOrPlatform
