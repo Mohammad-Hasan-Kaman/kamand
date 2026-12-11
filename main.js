@@ -46,12 +46,14 @@ const ig = require('./src/ig');
 const weblogin = require('./src/weblogin');
 const logout = require('./src/logout');
 const github = require('./src/github');
+const { CoreUpdater } = require('./src/updater');
 const pagescan = require('./src/pagescan');
 const state = require('./src/state');
 
 let win = null;
 let tunnel = null;
 let yt = null;
+let updater = null;
 let isDevRun = false;
 let watchdogTimer = null;
 let retryTimer = null;
@@ -200,6 +202,24 @@ if (!gotLock) {
       },
     });
     tunnel = new SmartRoutingManager(vendorDir);
+
+    // Core updater (6.1.43): the bundled engines (yt-dlp, Aether,
+    // FFmpeg, aria2) update in-app, manually, from Settings. The
+    // updater owns no UI: progress goes to the renderer as
+    // 'updater:progress', and a failed update shows the disruption
+    // dialog (the owner's order) and is remembered in settings.
+    updater = new CoreUpdater({
+      vendorDir,
+      userDataDir: app.getPath('userData'),
+      getTunnelProxy: () => (tunnel && tunnel.usingTunnel ? tunnel.proxyUrl() : ''),
+      getSystemProxy: (url) => liveSystemProxy(url),
+      stopTunnel: () => { if (tunnel) tunnel.stop(); },
+      ensureTunnel: () => tunnel.ensure(),
+      tunnelUp: () => !!(tunnel && tunnel.usingTunnel),
+      showDisruptionDialog: (engineName, restored) => showUpdaterDisruptionDialog(engineName, restored),
+      store: { get: (k) => state.get(k, null), set: (k, v) => state.set(k, v) },
+      onProgress: (ev) => { if (win && !win.isDestroyed()) win.webContents.send('updater:progress', ev); },
+    });
 
     tunnel.on('status', (s) => {
       if (win && !win.isDestroyed()) win.webContents.send('tunnel:status', s);
@@ -3029,6 +3049,39 @@ ipcMain.handle('app:versions', async () => {
     aria2: yt ? yt.hasAria2() : false,
     aether: fs.existsSync(aetherExe),
   };
+});
+
+// Core updater (6.1.43): in-app engine updates, manual only. The
+// disruption dialog is the owner's order: if an update disrupts the
+// program, the user is told plainly to download and install the
+// latest version of the program (the updater already restored the
+// backup when it could; `restored` says whether that worked).
+function showUpdaterDisruptionDialog(engineName, restored) {
+  const T = getI18n(state.get('language', 'fa'));
+  const detail = restored ? (T.updRestoreOk || '') : (T.updRestoreFailed || '');
+  const message = (T.updFailedDialog || '').replace('{engine}', engineName).replace('{detail}', detail);
+  const opts = { type: 'warning', title: T.updFailedTitle || '', message, buttons: ['OK'] };
+  try {
+    if (win && !win.isDestroyed()) return dialog.showMessageBox(win, opts).catch(() => {});
+    return dialog.showMessageBox(opts).catch(() => {});
+  } catch (_) { return Promise.resolve(); }
+}
+ipcMain.handle('updater:status', async () => {
+  if (!updater) return { engines: [], lastCheck: null, lastFailure: null };
+  const engines = await updater.currentVersions().catch(() => []);
+  return { engines, ...updater.getStatus() };
+});
+ipcMain.handle('updater:check', async () => {
+  if (!updater) throw new Error('updater-not-ready');
+  return updater.checkLatest();
+});
+ipcMain.handle('updater:update', async (_e, id, opts) => {
+  if (!updater) throw new Error('updater-not-ready');
+  return updater.update(id, opts || {});
+});
+ipcMain.handle('updater:dismiss-failure', () => {
+  if (updater) updater.dismissFailure();
+  return null;
 });
 
 // Media library: real files inside the downloads folder, down to the

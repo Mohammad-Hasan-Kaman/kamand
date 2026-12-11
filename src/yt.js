@@ -1137,6 +1137,10 @@ class YtdlpService extends EventEmitter {
     // break never sets it, so healthy platforms never spawn
     // the Psiphon chain.
     let sawEgressRejection = false;
+    // Round 30 (6.1.43): declared up here - the Psiphon-first
+    // leg below sets it before the first attempt, so the later
+    // Psiphon leg knows the chain was already tried.
+    let psiphonTried = false;
     // Round 14, item 3: an overall deadline for the whole ladder
     // (see INFO_TIMEOUT_MS). Each attempt receives the time left
     // as its budget, so a slow route is cut short instead of
@@ -1211,6 +1215,36 @@ class YtdlpService extends EventEmitter {
       const left = remainingMs();
       if (left !== undefined && left <= 0) throw spentError();
     };
+    // Round 30 (6.1.43): Psiphon-first for a needsPsiphon host.
+    // Mixcloud, Streamable and Audius 403 the normal egress as
+    // a class (probed live 2026-12-11: the WARP-IR exit 403s
+    // them under every impersonation, while the Psiphon chain
+    // downloads all three) - starting the ladder on the
+    // caller's route burns the attempt on a refusal the ladder
+    // already knows is coming, and the Psiphon leg below only
+    // runs after the budget is spent on the WARP attempt, the
+    // system proxy and the direct leg (the 6.1.43 probe watched
+    // a fetch that started while the chain was dead hang 120 s
+    // before the respawn landed). Resolve the alternate egress
+    // first and attempt it first; the later legs stay as
+    // fallback, and the later Psiphon leg is skipped
+    // (psiphonTried) so the chain is never spawned twice for
+    // one call. When the hook hands back the caller's own
+    // route the verify already happened, so the first attempt
+    // below runs it once - no double attempt.
+    if (routes.needsPsiphon(url) && this._getPsiphonProxy) {
+      const pp0 = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
+      checkLeft();
+      psiphonTried = true; // resolved once, whatever it returned -
+      // the later legs must not re-resolve the chain in this call.
+      if (pp0) {
+        tried.add(pp0);
+        if (pp0 !== proxy) {
+          const pr = await attempt(pp0);
+          if (pr.ok) return pr.value;
+        }
+      }
+    }
     let r = await attempt(proxy);
     if (r.ok) return r.value;
     // The tunnel: the app's own connection. Skipped when the
@@ -1263,7 +1297,9 @@ class YtdlpService extends EventEmitter {
     // The alternate egress (round 25, Psiphon fallback): only
     // when a platform refused the normal egress - never for a
     // bot wall or a transport break, and never as the first
-    // route. The hook spawns the Psiphon chain on demand; a
+    // route (round 30: a needsPsiphon host already tried it
+    // first, so psiphonTried skips this leg - one resolution
+    // per call, not two). The hook spawns the Psiphon chain on demand; a
     // spawn that outruns the remaining budget yields '' (the
     // chain keeps warming up in the background for the next
     // call) and the ladder moves on. Like the fresh draw, the
@@ -1271,8 +1307,7 @@ class YtdlpService extends EventEmitter {
     // new process behind the same port is a new egress, not
     // the same route. At most once per call - there is no loop
     // back to it.
-    let psiphonTried = false;
-    if (sawEgressRejection && this._getPsiphonProxy) {
+    if (!psiphonTried && sawEgressRejection && this._getPsiphonProxy) {
       const pp = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
       checkLeft();
       if (pp) {
@@ -3784,6 +3819,32 @@ class YtdlpService extends EventEmitter {
       const isRetryAttempt = attemptCount > 0;
       attemptCount += 1;
       activeClient = client || null;
+      // Round 30 (6.1.43): Psiphon-first start for a
+      // needsPsiphon job (same cause as the info ladder
+      // above). The job starts on the caller's route - the
+      // WARP proxy, which 403s these hosts as a class - so
+      // every attempt burns its first run on a refusal before
+      // the ladder earns the alternate egress; the live queue
+      // watched the Adebayor job cycle to retry 34 that way
+      // while the engine downloaded the same video in 14 s on
+      // a fresh chain. Resolve the alternate egress first
+      // (verified live by ensurePsiphon, respawned when dead)
+      // and start on it. Only the first run: a retry re-enters
+      // run() with the ladder's route already chosen, and the
+      // ladder below keeps its shape, so a failure on the
+      // first chain still earns its re-resolve leg.
+      if (!isRetryAttempt && routes.needsPsiphon(job.url) && this._getPsiphonProxy) {
+        try {
+          const pp = await this._getPsiphonProxy();
+          if (pp && pp !== routeProxy) {
+            routeProxy = pp;
+            routeIsTunnel = true;
+            tunnelTried = true;
+            useAria = false; // aria2c has no SOCKS support
+            send({ type: 'route', routeIsTunnel: true });
+          }
+        } catch (_) { /* hook failure: keep the caller's route */ }
+      }
       // Round 22, N8: a previous run may have wiped the .part
       // (resume-lost) - hand the snapshot back before this run
       // spawns, then re-snapshot the (restored) state. The

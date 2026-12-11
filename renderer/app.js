@@ -4482,6 +4482,122 @@ function mountThumbSettingRow() {
     await K.settingSet('downloadThumb', cfg.downloadThumb);
   });
 }
+/* Core updater (6.1.43): a Settings card listing the bundled engines
+ * (yt-dlp, Aether, FFmpeg, aria2) with their installed / latest
+ * versions and a per-engine update button. Manual only: the check
+ * runs when the user presses the check button, and an update runs
+ * only when the user presses that engine's button. A running
+ * download blocks an update (the swap cannot replace a binary a
+ * download is using). A failed update stays visible as a banner
+ * until dismissed. The card is injected like the thumbnail row
+ * (index.html untouched); language switches repaint it through
+ * updaterPaint, like thumbSettingPaint. */
+let updaterPaint = null;
+let updaterBusy = false;
+let updaterRows = null; // last updater:status payload (+ latest check rows)
+function mountUpdaterCard() {
+  const grid = qs('.settings-grid');
+  if (!grid || qs('#upd-card')) return;
+  const card = document.createElement('div');
+  card.className = 'card set-card';
+  card.id = 'upd-card';
+  card.innerHTML = `
+    <h3 class="set-title" data-i18n="updTitle"></h3>
+    <p class="note" data-i18n="updNote"></p>
+    <div id="upd-fail" class="upd-fail" hidden style="border:1px solid #c0392b;border-radius:8px;padding:8px 10px;margin:8px 0;display:flex;gap:8px;align-items:center;justify-content:space-between;">
+      <span id="upd-fail-text"></span>
+      <button class="btn btn-small" id="upd-fail-dismiss" data-i18n="updDismiss"></button>
+    </div>
+    <div id="upd-rows"></div>
+    <div class="set-row">
+      <div class="set-text"><span id="upd-status" class="note"></span></div>
+      <div class="set-control"><button class="btn btn-small" id="upd-check" data-i18n="updCheck"></button></div>
+    </div>`;
+  grid.appendChild(card);
+  qs('#upd-fail-dismiss', card).addEventListener('click', async () => {
+    await K.updaterDismissFailure().catch(() => {});
+    refreshUpdaterCard();
+  });
+  qs('#upd-check', card).addEventListener('click', async () => {
+    if (updaterBusy) return;
+    const st = qs('#upd-status', card);
+    if (st) st.textContent = T.updChecking || '';
+    try {
+      const rows = await K.updaterCheck();
+      updaterRows = updaterRows || {};
+      updaterRows.latest = rows;
+    } catch (_) { toast(T.updCheckFailed || ''); }
+    refreshUpdaterCard();
+  });
+  K.onUpdaterProgress((ev) => {
+    const row = qs(`#upd-row-${ev.engine} .upd-row-status`);
+    if (row) row.textContent = updPhaseText(ev.phase, ev.detail);
+  });
+  updaterPaint = () => { refreshUpdaterCard(); };
+  refreshUpdaterCard();
+}
+function updPhaseText(phase, detail) {
+  const map = { downloading: 'updPhaseDownloading', verifying: 'updPhaseVerifying', 'backing-up': 'updPhaseBackingUp', swapping: 'updPhaseSwapping', health: 'updPhaseHealth', done: 'updDone', failed: 'updFailed', checking: 'updChecking' };
+  const k = map[phase];
+  return (k && T[k] ? T[k] : phase) + (detail ? ' ' + detail : '');
+}
+async function refreshUpdaterCard() {
+  const card = qs('#upd-card');
+  if (!card) return;
+  let st = null;
+  try { st = await K.updaterStatus(); } catch (_) { st = null; }
+  if (st) updaterRows = st;
+  const rowsEl = qs('#upd-rows', card);
+  const failEl = qs('#upd-fail', card);
+  const failText = qs('#upd-fail-text', card);
+  const statusEl = qs('#upd-status', card);
+  const fail = updaterRows && updaterRows.lastFailure;
+  if (failEl) {
+    failEl.hidden = !fail;
+    if (fail && failText) failText.textContent = (T.updFailedBanner || '').replace('{engine}', fail.engineName || fail.engineId || '');
+  }
+  if (!rowsEl) return;
+  const engines = (updaterRows && updaterRows.engines) || [];
+  const latest = (updaterRows && updaterRows.lastCheck && updaterRows.lastCheck.engines) || (updaterRows && updaterRows.latest) || [];
+  const latestById = {};
+  for (const r of latest) latestById[r.id] = r;
+  rowsEl.innerHTML = engines.map((e) => {
+    const l = latestById[e.id] || {};
+    const cur = e.version || (e.present ? (T.updNoCheck || '') : (T.missing || '—'));
+    const lat = l.latestTag || (l.error ? '—' : (T.updNoCheck || ''));
+    const avail = !!l.updateAvailable;
+    return `<div class="set-row upd-row" id="upd-row-${e.id}">
+      <div class="set-text"><span>${e.name}</span><p class="note">${T.updCurrent || ''}: ${cur} · ${T.updLatest || ''}: ${lat}${avail ? ' · ' + (T.updNewAvailable || '') : ''}</p><p class="note upd-row-status"></p></div>
+      <div class="set-control"><button class="btn btn-small" data-upd-id="${e.id}" ${(!avail || updaterBusy) ? 'disabled' : ''}>${T.updUpdate || ''}</button></div>
+    </div>`;
+  }).join('') || `<p class="note">${T.updNoCheck || ''}</p>`;
+  if (statusEl) {
+    const anyNew = latest.some((r) => r.updateAvailable);
+    statusEl.textContent = latest.length ? (anyNew ? '' : (T.updUpToDate || '')) : (T.updNoCheck || '');
+  }
+  rowsEl.querySelectorAll('[data-upd-id]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      if (updaterBusy) return;
+      for (const j of [...jobs.values()]) {
+        if (['downloading', 'merging'].includes(j.status)) { toast(T.updBusy || ''); return; }
+      }
+      updaterBusy = true;
+      refreshUpdaterCard();
+      const rowStatus = qs(`#upd-row-${b.dataset.updId} .upd-row-status`);
+      if (rowStatus) rowStatus.textContent = T.updUpdating || '';
+      try {
+        const r = await K.updaterUpdate(b.dataset.updId);
+        if (r && r.changed) toast((T.updDone || '') + ' ' + b.dataset.updId);
+        else toast(T.updUpToDate || '');
+      } catch (e) {
+        toast(T.updCheckFailed || '');
+      } finally {
+        updaterBusy = false;
+        refreshUpdaterCard();
+      }
+    });
+  });
+}
 async function loadSettingsIntoForm() {
   qs('#s-dir-path').textContent = downloadsDir;
   qs('#dir-path').textContent = downloadsDir;
@@ -4606,7 +4722,7 @@ qs('#lang-select').addEventListener('change', async (e) => {
   const r = await K.langSet(e.target.value);
   if (r && r.strings) { LANG = r.language; RTL = !!r.rtl; T = r.strings; applyStrings(); applyTheme(); renderConnCards(); }
 });
-K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); if (thumbSettingPaint) thumbSettingPaint(); });
+K.onLang(({ language, strings, rtl }) => { LANG = language; RTL = !!rtl; T = strings; applyStrings(); renderConnCards(); if (thumbSettingPaint) thumbSettingPaint(); if (updaterPaint) updaterPaint(); });
 
 
 /* ---------------------------------------------------------- versions -- */
@@ -4653,6 +4769,7 @@ async function loadVersions() {
   const savedThumb = await K.settingGet('downloadThumb').catch(() => null);
   if (savedThumb === true || savedThumb === false) cfg.downloadThumb = savedThumb;
   mountThumbSettingRow();
+  mountUpdaterCard();
   const savedScanHosts = await K.settingGet('scanLoginHosts').catch(() => null);
   if (savedScanHosts && typeof savedScanHosts === 'object') scanLoginHosts = savedScanHosts;
   scanLoginCreds = await refreshScanCredHosts();

@@ -4,6 +4,34 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.43] - 2026-12-11
+
+- In-app core updater (Settings, "به‌روزرسانی هسته‌ها"): yt-dlp,
+  the Aether core, FFmpeg and aria2 can now be updated from inside
+  the app, manually only - nothing is checked or downloaded until
+  the user presses the button. A new release is verified before it
+  touches vendor/ (SHA-256 against the release's own checksum file
+  for yt-dlp and Aether; extracted-contents plus a run check for
+  FFmpeg and aria2, which publish no checksum file), the current
+  files are backed up first, and the new binaries are health-tested
+  (version plus a real smoke run). If an update disrupts the
+  program, the backup is restored and a clear message tells the
+  user to download and install the latest version of the program.
+- Streamable, Mixcloud and Audius now start on the Psiphon chain
+  instead of the WARP egress: the WARP exit is 403-blocked by
+  these hosts as a class, so every attempt used to burn its first
+  run on a refusal before the ladder earned the alternate egress
+  (the Adebayor job cycled to retry 34 that way while the engine
+  downloaded the same video in 14 s on a fresh chain). The info
+  fetch and the download now resolve the alternate egress first
+  (verified live, respawned when dead) and start on it; the other
+  routes stay as fallback.
+- Rumble is still blocked: 11 datacenter exits tried (7 in the
+  anti-bot probe, 4 fresh in this round), all HTTP 403 - an
+  IP-based block no route in the app can bypass. A paid
+  residential proxy or a logged-in session are the only remaining
+  paths, neither attempted without the owner's explicit order.
+
 ## [6.1.42] - 2026-12-11
 
 - Bandcamp downloads again: the tunnel egress is answered with a

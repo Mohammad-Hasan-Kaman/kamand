@@ -92,4 +92,11 @@ contextBridge.exposeInMainWorld('kaman', {
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),
   tunnelModeGet: () => ipcRenderer.invoke('tunnelMode:get'),
   tunnelModeSet: (m) => ipcRenderer.invoke('tunnelMode:set', m),
+
+  // Core updater (6.1.43): manual in-app engine updates.
+  updaterStatus: () => ipcRenderer.invoke('updater:status'),
+  updaterCheck: () => ipcRenderer.invoke('updater:check'),
+  updaterUpdate: (id, opts) => ipcRenderer.invoke('updater:update', id, opts || {}),
+  updaterDismissFailure: () => ipcRenderer.invoke('updater:dismiss-failure'),
+  onUpdaterProgress: (cb) => ipcRenderer.on('updater:progress', (_e, ev) => cb(ev)),
 });
