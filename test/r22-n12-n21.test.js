@@ -60,9 +60,9 @@
  *      /c/ and /channel/ forms work too). The 404 is YouTube's
  *      correct answer for a nonexistent handle, surfaced
  *      clearly. Search is video-only by design (ytsearch).
- *  N20. Psiphon has no visible control. No code fix: Kemend's
+ *  N20. Psiphon has no visible control. No code fix: Kamand's
  *      tunnel recipes are MASQUE-only (masque-h2/masque-h3/
- *      gool); Psiphon is not in Kemend's code or tunnel at all,
+ *      gool); Psiphon is not in Kamand's code or tunnel at all,
  *      so a toggle would be a fake control.
  *  N21. Stale .part files pile up (the Mario folder held four,
  *      ~693 MB); the app never cleaned them. A manual cleanup

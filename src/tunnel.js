@@ -133,7 +133,7 @@ class TunnelManager extends EventEmitter {
     this._detectSystemVpn = opts.detectSystemVpn || detectSystemVpn;
     this.systemVpn = { on: false, adapters: [], checkedAt: 0, source: 'not-checked' };
     this.separated = false;
-    this.separationReason = 'no-system-vpn';
+    this.separationReason = 'off';
     this._sysVpnPromise = null;
     this.binPath = null;
     this.proc = null;
@@ -297,12 +297,13 @@ class TunnelManager extends EventEmitter {
    * refreshSystemVpn() re-checks the system VPN (30 s cache in
    * src/systemVpn.js) and recomputes whether the app's
    * connection is separated from it. It never throws: a failed
-   * probe keeps the last known snapshot, so the tunnel decision
-   * falls back to the country rule instead of failing.
+   * probe keeps the last known snapshot, and the decision then
+   * follows the stored mode - 'separate' still separates, 'off'
+   * falls back to the country rule.
    * Concurrent callers share the in-flight check.
    */
   separationMode() {
-    return normalizeMode(state.get('vpnSeparation', 'auto'));
+    return normalizeMode(state.get('vpnSeparation', 'separate'));
   }
 
   isSeparated() {
@@ -806,7 +807,7 @@ class TunnelManager extends EventEmitter {
    * ever prompts for anything else it reads EOF and takes its
    * default instead of hanging the attempt forever - the same
    * reason the translator's Psiphon (inherited/closed stdin)
-   * always worked while Kemend's (open pipe) did not.
+   * always worked while Kamand's (open pipe) did not.
    */
   async _spawnPsiphonAttempt(attempt, port, sni) {
     fs.mkdirSync(this.dataDir(), { recursive: true });

@@ -10,6 +10,26 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 const crypto = require('crypto');
 
+/* UserData pin (v5.0) - FIRST, before any other require: the
+ * product is "Kamand" now, and package.json's productName says
+ * so - but Electron derives the default userData folder from
+ * that very productName, so an unpinned rename would silently
+ * move the folder and strand every existing setting, history
+ * entry and saved login session in the old one. Pin the folder
+ * to the name it has always had. It MUST stay here: src/tunnel.js
+ * reads state at load time (BLOCKED_COUNTRIES), which caches
+ * settings.json under the then-current userData folder - while
+ * the pin ran after the requires (until v6.1.39), every rename
+ * stranded settings + history in a fresh folder (see
+ * src/legacyMigrate.js for the one-time recovery).
+ * A --user-data-dir switch (dev runs, QA profiles) still wins:
+ * it is an explicit per-launch choice, not the default. */
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  try {
+    app.setPath('userData', path.join(app.getPath('appData'), 'KamanTube'));
+  } catch (_) { /* an unpinnable path keeps the Electron default */ }
+}
+
 const { SmartRoutingManager } = require('./src/routing');
 const routes = require('./src/routes');
 const { normalizeMode: normalizeVpnSeparation } = require('./src/vpnSeparation');
@@ -38,19 +58,8 @@ let watchdogTimer = null;
 let retryTimer = null;
 let monitorTimer = null;
 
-/* Display rebrand (v5.0): the product is "Kemand" now, and
- * package.json's productName says so - but Electron derives the
- * default userData folder from that very productName, so an
- * unpinned rename would silently move the folder and strand
- * every existing setting, history entry and saved login session
- * in the old one. Pin the folder to the name it has always had.
- * A --user-data-dir switch (dev runs, QA profiles) still wins:
- * it is an explicit per-launch choice, not the default. */
-if (!app.commandLine.hasSwitch('user-data-dir')) {
-  try {
-    app.setPath('userData', path.join(app.getPath('appData'), 'KamanTube'));
-  } catch (_) { /* an unpinnable path keeps the Electron default */ }
-}
+/* (The userData pin lives at the top of this file, before the
+ * requires - see the note there.) */
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -377,7 +386,7 @@ function createWindow(isDev) {
     minWidth: 860,
     minHeight: 640,
     show: false,
-    title: 'Kemand',
+    title: 'Kamand',
     icon: nativeImage.createFromPath(path.join(__dirname, 'renderer', 'assets', 'app-icon.png')),
     backgroundColor: '#0b0e17',
     autoHideMenuBar: true,
@@ -545,6 +554,21 @@ const historyStore = createHistoryStore({
 ipcMain.handle('history:get', () => historyStore.get());
 ipcMain.handle('history:set', (_e, items) => historyStore.set(items));
 
+// History + settings recovery (v6.1.39): the v5.0 userData pin ran
+// after the requires, and src/tunnel.js reads state at load time -
+// so settings + history lived in the Electron-default folder and
+// every rename stranded them (see src/legacyMigrate.js). The pin
+// now runs first; merge the orphaned files in once. Skipped for
+// explicit --user-data-dir launches (a QA profile must not inherit
+// the owner's data). Best-effort: a failure here must never stop
+// the app from starting.
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  try {
+    const { runLegacyMigration } = require('./src/legacyMigrate');
+    runLegacyMigration({ appDataDir: app.getPath('appData'), liveDir: path.dirname(state.file()), state, historyStore });
+  } catch (_) { /* recovery is best-effort */ }
+}
+
 // App data location (v4.5): Settings displays it read-only, with
 // an open-folder button; the location itself never changes.
 ipcMain.handle('app:dataDir', () => path.dirname(state.file()));
@@ -598,11 +622,12 @@ ipcMain.handle('tunnel:get', async () => ({
   psiphonExitIp: tunnel.psiphonExitIp,
 }));
 // VPN separation (round 25): the vpnSeparation setting
-// (three modes) - see src/vpnSeparation.js.
-// Like tunnelMode it goes through its own channel: changing
-// it re-evaluates the route, which a generic settings write
-// would not do. An unknown value normalizes to 'auto'.
-ipcMain.handle('vpnSeparation:get', () => normalizeVpnSeparation(state.get('vpnSeparation', 'auto')));
+// (two modes since v6.1.39 - 'separate' and 'off') - see
+// src/vpnSeparation.js. Like tunnelMode it goes through its
+// own channel: changing it re-evaluates the route, which a
+// generic settings write would not do. An unknown value -
+// including the retired 'auto' - normalizes to 'separate'.
+ipcMain.handle('vpnSeparation:get', () => normalizeVpnSeparation(state.get('vpnSeparation', 'separate')));
 ipcMain.handle('vpnSeparation:set', (_e, mode) => {
   const clean = normalizeVpnSeparation(mode);
   state.set('vpnSeparation', clean);
@@ -2824,7 +2849,7 @@ ipcMain.handle('page:scan-login', async (_e, payload) => {
     scanLoginWin.focus();
     return { loggedIn: false, formHost: null };
   }
-  let host = 'Kemand';
+  let host = 'Kamand';
   try { host = new URL(openUrl).host || host; } catch (_) { /* keep default */ }
   const scanSes = await scanSession(lastScanMode || undefined);
   scanLoginWin = new BrowserWindow({
@@ -2901,10 +2926,23 @@ ipcMain.handle('icons:manifest', async () => {
 });
 
 // Paths
+/* Default downloads folder (v6.1.37): E:\kamand downloads - a
+ * fixed internal drive with the most free space, outside
+ * OneDrive. app.getPath('videos') resolves into OneDrive on
+ * this machine, which the owner rejected. When the folder
+ * cannot be created (no E: drive), fall back to the OS
+ * videos folder exactly as before. */
+const DEFAULT_DOWNLOADS_DIR = 'E:\\kamand downloads';
+function defaultDownloadsDir() {
+  try {
+    fs.mkdirSync(DEFAULT_DOWNLOADS_DIR, { recursive: true });
+    return DEFAULT_DOWNLOADS_DIR;
+  } catch (_) { return app.getPath('videos'); }
+}
 ipcMain.handle('paths:downloads', async () => {
   const saved = state.get('downloadDir');
   if (saved && fs.existsSync(saved)) return saved;
-  return app.getPath('videos');
+  return defaultDownloadsDir();
 });
 ipcMain.handle('paths:pick', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
@@ -2930,7 +2968,7 @@ ipcMain.handle('paths:pickFile', async () => {
  * path with no '..' hop out of it. */
 function downloadsRoot() {
   const saved = state.get('downloadDir');
-  return path.resolve(saved && fs.existsSync(saved) ? saved : app.getPath('videos'));
+  return path.resolve(saved && fs.existsSync(saved) ? saved : defaultDownloadsDir());
 }
 function insideDownloads(p) {
   if (!p || typeof p !== 'string') return false;

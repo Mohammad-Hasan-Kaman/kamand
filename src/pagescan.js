@@ -1034,7 +1034,7 @@ function buildAutoFillScript(user, pass, submit) {
     // submit (after a challenge clears) sends THIS form - on a
     // combined login/register page the document's first
     // password form may be the register one (v5.0.4, review).
-    + 'if (form) { try { form.setAttribute(\'data-kemand-filled\', \'1\'); } catch (e) {} }';
+    + 'if (form) { try { form.setAttribute(\'data-kamand-filled\', \'1\'); } catch (e) {} }';
   if (submit) src += 'if (form) { ' + SCAN_SIGNIN_SUBMIT_SRC + ' }';
   src += 'return true; })()';
   return src;
@@ -1052,7 +1052,7 @@ function buildAutoSubmitScript() {
   return '(function () {'
     // The form the fill step tagged wins; the first password
     // form is only the fallback (v5.0.4, team review).
-    + 'var form = document.querySelector(\'form[data-kemand-filled="1"]\');'
+    + 'var form = document.querySelector(\'form[data-kamand-filled="1"]\');'
     + 'if (!form) {'
     + ' var pass = document.querySelector(\'input[type="password"]\');'
     + ' if (!pass) return false;'

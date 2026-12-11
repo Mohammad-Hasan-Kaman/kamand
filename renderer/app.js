@@ -68,9 +68,9 @@ const cfg = {
   // Connection mode (v6.0.0): 'auto' until boot reads the
   // stored one - see the boot loader and routes.effectivePolicy.
   connMode: 'auto',
-  // VPN separation (round 25): 'auto' until boot reads the
+  // VPN separation (round 25): 'separate' until boot reads the
   // stored mode - see src/vpnSeparation.js.
-  vpnSeparation: 'auto',
+  vpnSeparation: 'separate',
   // Quality is per CONTENT since v4.10 (owner's order): each
   // download's own preview asks, starting from best, and nothing
   // is remembered per platform. (v4.7-v4.9 kept a per-platform
@@ -2533,6 +2533,7 @@ function paintPfHead(p) {
 
 function openPlatform(p) {
   curPlatform = p;
+  exitPfResultsMode();
   go('platform');
   renderPfAccount(p);
   qs('#pf-search-section').hidden = p.id !== 'youtube';
@@ -4075,6 +4076,30 @@ function mountScanResults(mount, r, pageUrl) {
  * out of view. Called when the search starts (skeletons) and
  * again once the results (or the error) land.
  */
+/* Search results view (v6.1.37): while results are shown the
+ * platform page hides everything above them - header, link box,
+ * connection/folder rows, login row and the search box itself -
+ * so the results are a page of their own, with a back button to
+ * return. The owner searched YouTube and still saw the page top
+ * above the results: with few results the page is shorter than
+ * the viewport, so no amount of scrolling can push the header
+ * out of view - hiding it is the only fix that always holds.
+ * v6.1.39: the search box itself stays (the owner refines the
+ * query on the results page) - only the rows above it stay
+ * hidden. Back hides the whole search section, so the page
+ * really returns to the platform page; re-entering the platform
+ * (openPlatform) shows the section again. */
+function setPfResultsMode(on) {
+  const pg = qs('.page[data-page-panel="platform"]');
+  if (pg) pg.classList.toggle('pf-results', !!on);
+}
+function exitPfResultsMode() {
+  setPfResultsMode(false);
+  const grid = qs('#search-results');
+  if (grid) grid.innerHTML = '';
+  const status = qs('#search-status');
+  if (status) { status.hidden = true; status.textContent = ''; }
+}
 function focusSearch() {
   const s = qs('#pf-search-section');
   if (s && s.scrollIntoView) s.scrollIntoView({ block: 'start' });
@@ -4113,6 +4138,7 @@ async function runSearch() {
     grid.appendChild(sk);
   }
   focusSearch();
+  setPfResultsMode(true);
   const doSearch = () => K.search(q, routeArgFor('https://www.youtube.com/'), accountOpts('https://www.youtube.com/'));
   const paint = (items) => {
     grid.innerHTML = '';
@@ -4120,6 +4146,7 @@ async function runSearch() {
     // line speaks only while searching, with a count, or on error.
     status.textContent = items.length ? `${items.length} ${T.results}` : '';
     status.hidden = !items.length;
+    if (!items.length) setPfResultsMode(false);
     for (const it of items) grid.appendChild(searchCard(it));
   };
   try {
@@ -4144,6 +4171,7 @@ async function runSearch() {
     // text forever - the failure read as still-loading.
     grid.innerHTML = '';
     status.textContent = T.searchFailed;
+    setPfResultsMode(false);
   }
   focusSearch();
 }
@@ -4189,6 +4217,21 @@ qs('#detail-cancel').addEventListener('click', () => {
   K.infoCancel().catch(() => { /* nothing to cancel */ });
 });
 qs('#search-btn').addEventListener('click', runSearch);
+qs('#search-back').addEventListener('click', () => {
+  exitPfResultsMode();
+  // v6.1.39: back leaves the search view entirely - the search
+  // section hides and the platform page (header, link box,
+  // connection/folder rows) is what the owner sees again.
+  // Clearing the grid alone left the section visible with an
+  // empty results grid, so the page never read as returned.
+  // Re-entering the platform (openPlatform) shows the section
+  // again for YouTube.
+  const s = qs('#pf-search-section');
+  if (s) s.hidden = true;
+  qs('#pages').scrollTop = 0;
+  const pf = qs('#pf-url');
+  if (pf) pf.focus();
+});
 qs('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
 /* (The in-page listing loader that lived here was removed in
@@ -4571,7 +4614,7 @@ async function loadVersions() {
   // connection), 'tunnel' (the app's own separate connection).
   cfg.connMode = (await K.tunnelModeGet().catch(() => 'auto')) || 'auto';
   const connSel = qs('#s-connmode'); if (connSel) connSel.value = cfg.connMode;
-  cfg.vpnSeparation = (await K.vpnSeparationGet().catch(() => 'auto')) || 'auto';
+  cfg.vpnSeparation = (await K.vpnSeparationGet().catch(() => 'separate')) || 'separate';
   const vpnSepSel = qs('#s-vpnsep'); if (vpnSepSel) vpnSepSel.value = cfg.vpnSeparation;
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;

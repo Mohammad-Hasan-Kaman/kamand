@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; img-src https: data: file:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'" />
-  <title>Kemand</title>
+  <title>Kamand</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -14,7 +14,7 @@
       <div class="brand">
         <img class="brand-img" src="assets/app-icon.png" alt="">
         <div class="brand-text">
-          <div class="brand-name" data-i18n="appName">Kemand</div>
+          <div class="brand-name" data-i18n="appName">Kamand</div>
           <div class="brand-sub" data-i18n="tagline"></div>
         </div>
       </div>
@@ -200,6 +200,9 @@
             </div>
           </div>
           <div id="pf-search-section" hidden>
+            <div class="detail-head" id="search-back-row">
+              <button class="btn" id="search-back"><span data-i18n="back"></span></button>
+            </div>
             <h3 class="section-h" data-i18n="searchTitle"></h3>
             <div class="search-row">
               <input type="text" id="search-input" class="url-input" spellcheck="false" />
@@ -335,7 +338,6 @@
                 <div class="set-text"><label for="s-vpnsep" data-i18n="vpnSepLabel"></label><p class="note" data-i18n="vpnSepHint"></p></div>
                 <div class="set-control">
                   <select id="s-vpnsep">
-                    <option value="auto" data-i18n="vpnSepAuto"></option>
                     <option value="separate" data-i18n="vpnSepSeparate"></option>
                     <option value="off" data-i18n="vpnSepOff"></option>
                   </select>
@@ -388,7 +390,7 @@
         <section class="page" data-page-panel="about">
           <div class="about-box">
             <img class="brand-img big" src="assets/app-icon.png" alt="">
-            <h2 class="about-name" data-i18n="appName">Kemand</h2>
+            <h2 class="about-name" data-i18n="appName">Kamand</h2>
             <div class="about-slogan" data-i18n="slogan"></div>
             <div class="about-ver mono" id="a-version"></div>
             <p class="about-text" data-i18n="aboutText"></p>

@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-REM Kemend - Windows build script
+REM Kamand - Windows build script
 REM 1) fetch runtime binaries (only when the vendor check fails)  2) install deps  3) build the installer
 REM Installer only - there is no portable target, by design.
 cd /d "%~dp0"

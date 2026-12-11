@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Kemend - vendor completeness guard (v5.0.4, team review).
+ * Kamand - vendor completeness guard (v5.0.4, team review).
  *
  * electron-builder copies extraResources wholesale and never
  * checks the payload: a build from a fresh clone (vendor/ is

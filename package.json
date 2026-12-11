@@ -1,8 +1,8 @@
 {
   "name": "kamantube",
-  "productName": "Kemand",
-  "version": "6.1.36",
-  "description": "Kemand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
+  "productName": "Kamand",
+  "version": "6.1.39",
+  "description": "Kamand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",
   "homepage": "https://github.com/Mohammad-Hasan-Kaman/youtube-downloader",
@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "org.kamantube.app",
-    "productName": "Kemand",
+    "productName": "Kamand",
     "directories": {
       "output": "dist_out"
     },

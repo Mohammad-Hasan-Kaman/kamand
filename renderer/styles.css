@@ -271,6 +271,23 @@ textarea {
 }
 .search-row { display: flex; gap: 9px; align-items: center; margin-bottom: 12px; }
 .search-row .url-input { flex: 1; }
+/* Search results view (v6.1.37): while results are shown the
+ * platform page is only the results - its header, link box,
+ * connection/folder rows and login row are hidden, so no amount
+ * of (non-)scrolling can leave page top above the results. The
+ * back row shows only in this mode. v6.1.39: the search box and
+ * its result-count line stay visible in this mode - the owner
+ * refines the query on the results page itself, and a new search
+ * from there paints fresh results in place. */
+#search-back-row { display: none; }
+.page[data-page-panel="platform"].pf-results > .detail-head,
+.page[data-page-panel="platform"].pf-results #pf-head,
+.page[data-page-panel="platform"].pf-results > .paste-box,
+.page[data-page-panel="platform"].pf-results #pf-conn-row,
+.page[data-page-panel="platform"].pf-results #pf-dir-row,
+.page[data-page-panel="platform"].pf-results #pf-login-row,
+.page[data-page-panel="platform"].pf-results #pf-search-section > .section-h { display: none; }
+.page[data-page-panel="platform"].pf-results #search-back-row { display: block; }
 .status-line {
   margin-top: 12px; padding: 9px 13px; border: 1px solid var(--border);
   border-radius: var(--radius-sm); background: var(--bg-raise); color: var(--text-dim); font-size: 13px;

@@ -1,4 +1,4 @@
-Kemand — License
+Kamand — License
 
 MIT License
 
@@ -26,10 +26,10 @@ SOFTWARE.
 
 Bundled third-party software
 
-The MIT license above covers Kemand's own code only. The installer also
+The MIT license above covers Kamand's own code only. The installer also
 ships the following separate programs, each under its own license. They
 are distributed unmodified as official release binaries and run as
-external processes; Kemand never links or modifies their code.
+external processes; Kamand never links or modifies their code.
 
   - Aether core (CluvexStudio/Aether) — GNU Affero General Public
     License v3.0 (AGPL-3.0). Corresponding source:

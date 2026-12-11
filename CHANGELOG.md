@@ -1,8 +1,64 @@
 # Changelog
 
-All notable changes to Kemand are documented here. The format follows
+All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
+
+## [6.1.39] - 2026-12-11
+
+- Search back button now really returns to the platform page: it
+  hid only the results grid before, leaving the search section
+  visible with an empty grid, so the page never read as returned.
+  Back now hides the whole search section; re-entering the platform
+  shows it again.
+- The search box stays visible on the results page: the 6.1.37
+  results view hid the search box too, so the query could only be
+  changed by leaving and re-entering. The box (and its result-count
+  line) now stay in results mode - editing the query there and
+  searching paints fresh results in place. The header, link box,
+  connection/folder rows and login row stay hidden in results mode.
+- VPN separation is two modes now, not three: «تشخیص خودکار» is
+  gone - the combo offers only «جداسازی از اتصال سیستم» and
+  «خاموش». The new default is separate, and a stored «auto»
+  migrates to separate (that is what auto already did with the
+  owner's system VPN on). The help text and the settings reset
+  follow the new default.
+- Download history is back: after the 6.1.37 folder change only the
+  new folder's downloads showed - the real history (200 entries in
+  E:\OneDrive\Videos) was stranded in the old app-data folder.
+  The app now merges orphaned history files into the live store
+  once (old downloads stay listed with their original paths; no
+  files are moved), and the user-data pin that caused the
+  stranding now runs before any settings read, so a future rename
+  cannot strand settings or history again.
+
+## [6.1.38] - 2026-12-11
+
+- Internal rename, no behaviour change: `data-kemand-filled` is now
+  `data-kamand-filled`, `KEMAND_X_API_BASE` is now `KAMAND_X_API_BASE`,
+  and old changelog entries use the Kamand spelling. Install folder,
+  repo, app ID and data folder are unchanged.
+
+## [6.1.37] - 2026-12-11
+
+- Display name is now Kamand (was Kemand): window title,
+  installer file (Kamand-Setup-<version>.exe), About page and
+  all user-visible strings in 7 languages. Install folder,
+  repo, app ID and data folder are unchanged.
+- Owner's initial test, two defects. Download folder: the default
+  was E:\OneDrive\Videos (the OS videos folder is redirected into
+  OneDrive on this machine) - the default is now E:\kamand downloads,
+  a fixed internal drive with the most free space, outside OneDrive;
+  the folder is created when missing, and a saved custom folder
+  still wins. No previously downloaded files were moved.
+- YouTube search results are now a page of their own: while results
+  are shown, the platform page hides everything above them - header,
+  link box, connection/folder rows, login row and the search box
+  itself - with a back button to return (the query stays in the box).
+  With few results the page is shorter than the viewport, so no
+  amount of scrolling could push the header out of view; hiding it
+  is the only fix that always holds. A failed or empty search leaves
+  the box visible so it can be retried.
 
 ## [6.1.36] - 2026-12-11
 
@@ -2409,7 +2465,7 @@ over from earlier versions unchanged.
 
 ### Changed
 
-- **The app is called Kemand now**, with a new icon. The name shows
+- **The app is called Kamand now**, with a new icon. The name shows
   everywhere the product presents itself: window, installer, About.
 - **Site downloads ride the in-app browser session first.** A file a
   page scan found is fetched through the same signed-in browser

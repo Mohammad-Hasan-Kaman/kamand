@@ -89,7 +89,7 @@ function curlArgsFor(apiUrl, proxy) {
   const args = ['-sS', '-i', '--max-time', '30'];
   if (proxy) args.push('--proxy', String(proxy));
   args.push('-H', 'Accept: application/vnd.github+json',
-    '-H', 'User-Agent: Kemand');
+    '-H', 'User-Agent: Kamand');
   args.push(String(apiUrl));
   return args;
 }

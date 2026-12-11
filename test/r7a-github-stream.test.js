@@ -52,7 +52,7 @@ test('github curlArgsFor: proxy, headers and the API url', () => {
   assert.ok(args.includes('--proxy'));
   assert.ok(args.includes('socks5h://127.0.0.1:1819'));
   assert.ok(args.includes('Accept: application/vnd.github+json'));
-  assert.ok(args.includes('User-Agent: Kemand'));
+  assert.ok(args.includes('User-Agent: Kamand'));
   assert.equal(args[args.length - 1], 'https://api.github.com/repos/o/r/releases/latest');
   const direct = github.curlArgsFor('https://api.github.com/repos/o/r/releases/latest', '');
   assert.ok(!direct.includes('--proxy'));

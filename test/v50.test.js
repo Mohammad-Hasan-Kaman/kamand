@@ -234,11 +234,11 @@ test('v50 home: the connection line lives on Home too (P2)', () => {
 
 /* ---------------------------------------------------- rename ---- */
 
-test('v50 rename: Kemand is the display name; the data folder keeps its name', () => {
+test('v50 rename: Kamand is the display name; the data folder keeps its name', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.match(pkg.version, /^6\.1\.\d+$/, 'the 6.1.x line (v6.0.0 was a major bump at the owner\'s order; v6.1.0 is its fix-and-feature successor; patch bumps do not re-pin this test)');
-  assert.equal(pkg.productName, 'Kemand', 'the display name changed');
-  assert.equal(pkg.build.productName, 'Kemand');
+  assert.equal(pkg.productName, 'Kamand', 'the display name changed');
+  assert.equal(pkg.build.productName, 'Kamand');
   assert.equal(pkg.name, 'kamantube', 'the package name did NOT change');
   assert.equal(pkg.author, 'MohammadHasan Kaman', 'no leading space');
   assert.ok(!('dist:portable' in pkg.scripts), 'installer-only releases: the portable script is gone');
@@ -258,8 +258,8 @@ test('v50 rename: Kemand is the display name; the data folder keeps its name', (
     'at runtime the pin resolves to the legacy folder under appData');
 
   assert.equal(i18n.getI18n('fa').appName, 'کمند');
-  assert.equal(i18n.getI18n('en').appName, 'Kemand');
-  assert.match(indexHtml, /<title>Kemand<\/title>/);
+  assert.equal(i18n.getI18n('en').appName, 'Kamand');
+  assert.match(indexHtml, /<title>Kamand<\/title>/);
   assert.match(indexHtml, /data-i18n="appName"/, 'the brand and About names follow the language');
   assert.ok(!/KamanTube/.test(indexHtml), 'no old brand text remains in the renderer shell');
 });

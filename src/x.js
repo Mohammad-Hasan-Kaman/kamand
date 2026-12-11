@@ -45,7 +45,7 @@
  * Pure functions only (URL shaping, FxTwitter JSON shaping, page
  * parsing); the fetch lives in src/yt.js (system curl, which
  * speaks the app tunnel like ig.js / the Pinterest resolver).
- * KEMAND_X_API_BASE overrides the FxTwitter host - a test seam
+ * KAMAND_X_API_BASE overrides the FxTwitter host - a test seam
  * for the headless-app run (the VM's address is Cloudflare-
  * challenged by api.fxtwitter.com, so the UI test serves the
  * captured real responses locally); production never sets it.
@@ -81,8 +81,8 @@ function isXStatusUrl(url) {
 function fxApiUrl(url) {
   const p = xStatusParts(url);
   if (!p) return '';
-  const base = (typeof process !== 'undefined' && process.env && process.env.KEMAND_X_API_BASE)
-    ? String(process.env.KEMAND_X_API_BASE).replace(/\/+$/, '')
+  const base = (typeof process !== 'undefined' && process.env && process.env.KAMAND_X_API_BASE)
+    ? String(process.env.KAMAND_X_API_BASE).replace(/\/+$/, '')
     : 'https://api.fxtwitter.com';
   return `${base}/${encodeURIComponent(p.user)}/status/${encodeURIComponent(p.id)}`;
 }

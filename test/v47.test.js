@@ -89,10 +89,10 @@ test('v47 lifecycle: killAll really kills and empties the job map', () => {
 test('v47 splash: shown at launch, main window hidden until ready', () => {
   assert.ok(fs.existsSync(path.join(ROOT, 'renderer', 'splash.html')), 'splash page exists');
   const splash = read('renderer/splash.html');
-  assert.match(splash, /Kemand/, 'splash carries the brand (v5.0 display rename)');
+  assert.match(splash, /Kamand/, 'splash carries the brand (v5.0 display rename)');
   assert.match(mainJs, /function showSplash\(\)/, 'main creates the splash');
   assert.match(mainJs, /appLoading/, 'the loading word is localized');
-  assert.match(mainJs, /show: false,\s*\n\s*title: 'Kemand'/, 'main window starts hidden');
+  assert.match(mainJs, /show: false,\s*\n\s*title: 'Kamand'/, 'main window starts hidden');
   assert.match(mainJs, /win\.once\('ready-to-show', \(\) => \{ mainReady = true;/, 'hand-over is gated on ready-to-show');
   assert.match(mainJs, /!mainReady \|\| !rendererReady/, 'hand-over also waits for the renderer boot (v6.1.3: first paint is an empty shell)');
   assert.match(mainJs, /const MIN_SPLASH_MS = 1200;/, 'the splash has a minimum on-screen time (v4.8: it raced its own first paint in v4.7)');
@@ -123,6 +123,28 @@ test('v47 library: one nav item, files and history inside one panel', () => {
 /* -------------------------------------------------------------- item 7 -- */
 
 const TunnelManager = require('../src/tunnel');
+const state = require('../src/state');
+
+/**
+ * Run fn with the VPN-separation mode forced, restoring the real
+ * store after. The monitor tests below pin the country rule, so
+ * they run with separation 'off': with the v6.1.39 default
+ * ('separate') the tunnel would stay up for separation, not for
+ * the country change under test - and a stored 'auto' on the
+ * machine would do the same after migrating to 'separate'.
+ */
+async function withVpnMode(mode, fn) {
+  const d = state.data();
+  const had = Object.prototype.hasOwnProperty.call(d, 'vpnSeparation');
+  const prev = d.vpnSeparation;
+  state.set('vpnSeparation', mode);
+  try {
+    await fn();
+  } finally {
+    if (had) d.vpnSeparation = prev; else delete d.vpnSeparation;
+    fs.writeFileSync(state.file(), JSON.stringify(state.data(), null, 2), 'utf8');
+  }
+}
 
 function refreshManager(detectResult, seed) {
   const t = new TunnelManager('/nonexistent-vendor');
@@ -140,31 +162,37 @@ function refreshManager(detectResult, seed) {
 }
 
 test('v47 monitor: VPN up (IR -> DE) takes our tunnel down and goes direct', async () => {
-  const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
-    { lastIp: '203.0.113.7', lastCountry: 'IR', isActive: true, usingTunnel: true, port: 1819 });
-  const states = [];
-  t.on('status', (s) => states.push(s.state));
-  await t.refresh();
-  assert.equal(t.usingTunnel, false);
-  assert.equal(t.lastCountry, 'DE');
-  assert.equal(states[states.length - 1], 'direct');
+  await withVpnMode('off', async () => {
+    const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
+      { lastIp: '203.0.113.7', lastCountry: 'IR', isActive: true, usingTunnel: true, port: 1819 });
+    const states = [];
+    t.on('status', (s) => states.push(s.state));
+    await t.refresh();
+    assert.equal(t.usingTunnel, false);
+    assert.equal(t.lastCountry, 'DE');
+    assert.equal(states[states.length - 1], 'direct');
+  });
 });
 
 test('v47 monitor: VPN drop (DE -> IR) brings the tunnel up without a restart', async () => {
-  const t = refreshManager({ ip: '203.0.113.7', country: 'IR' },
-    { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
-  await t.refresh();
-  assert.equal(t.usingTunnel, true, 'refresh re-evaluates into ensure()');
+  await withVpnMode('off', async () => {
+    const t = refreshManager({ ip: '203.0.113.7', country: 'IR' },
+      { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
+    await t.refresh();
+    assert.equal(t.usingTunnel, true, 'refresh re-evaluates into ensure()');
+  });
 });
 
 test('v47 monitor: an unchanged connection stays quiet', async () => {
-  const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
-    { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
-  let emitted = 0;
-  t.on('status', () => { emitted++; });
-  await t.refresh();
-  assert.equal(emitted, 0, 'no status churn when nothing changed');
-  assert.equal(t.usingTunnel, false);
+  await withVpnMode('off', async () => {
+    const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
+      { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
+    let emitted = 0;
+    t.on('status', () => { emitted++; });
+    await t.refresh();
+    assert.equal(emitted, 0, 'no status churn when nothing changed');
+    assert.equal(t.usingTunnel, false);
+  });
 });
 
 test('v47 monitor: main runs refresh on an interval', () => {

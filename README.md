@@ -1,16 +1,16 @@
 ### 🌐 Telegram: [@mohaka_programmer](https://t.me/mohaka_programmer)
 [![Telegram](https://img.shields.io/badge/Telegram-%40mohaka__programmer-2CA5E0?logo=telegram&logoColor=white)](https://t.me/mohaka_programmer)
 
-# Kemand — Universal Media Downloader
+# Kamand — Universal Media Downloader
 
 **Your Media. Your Control. Anywhere.**
 
-Kemand is a desktop downloader for Windows that puts YouTube, Pinterest,
+Kamand is a desktop downloader for Windows that puts YouTube, Pinterest,
 Instagram, TikTok and X behind one interface and one download queue. Paste a
 link and the platform is detected automatically; any other site supported by
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a generic fallback.
 
-On restricted networks (Iranian IPs), Kemand can route traffic through the
+On restricted networks (Iranian IPs), Kamand can route traffic through the
 [Aether](https://github.com/CluvexStudio/Aether) WARP core automatically —
 direct connections stay direct, and the choice is made per site, not just
 per country.
@@ -18,7 +18,7 @@ per country.
 ```text
 Platforms   YouTube · Pinterest · Instagram · TikTok · X · any yt-dlp site
 Interface   9 sections · 7 languages · dark / light / system themes
-Releases    Windows installer only (Kemand-Setup-<version>.exe)
+Releases    Windows installer only (Kamand-Setup-<version>.exe)
 License     MIT (third-party components keep their own licenses)
 ```
 
@@ -133,7 +133,7 @@ License     MIT (third-party components keep their own licenses)
 
 ## Smart routing (Aether)
 
-Kemand orchestrates the official Aether core binary — unmodified, as a
+Kamand orchestrates the official Aether core binary — unmodified, as a
 separate process — following the same pattern as
 [PattN](https://github.com/patterniha/PattN) (see Credits). You never
 configure anything:
@@ -167,7 +167,7 @@ configure anything:
 ## Account access (optional)
 
 Some sites — Instagram most often, YouTube under bot checks — refuse
-anonymous extraction. Kemand's answer is an in-app sign-in on the
+anonymous extraction. Kamand's answer is an in-app sign-in on the
 platform's own page, and it is the only account mechanism there is:
 there is no account setting anywhere in the app.
 
@@ -206,7 +206,7 @@ platform page's Log in button instead of failing silently.
 
 ## Site blocking
 
-Kemand ships with a built-in blocklist of adult sites (128 domains,
+Kamand ships with a built-in blocklist of adult sites (128 domains,
 subdomains included) that is **always on**; downloads, previews and
 playlist loads from those hosts are refused. There is no setting for it:
 the filter cannot be switched off or edited from inside the app.
@@ -223,7 +223,7 @@ bypass it.
 
 ## Install
 
-Download `Kemand-Setup-<version>.exe` from the
+Download `Kamand-Setup-<version>.exe` from the
 [Releases](https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases)
 page and run it. Releases are **installer-only** — there is no portable or
 raw executable — and each release publishes a SHA-256 checksum next to the
@@ -319,7 +319,7 @@ vendor/            runtime binaries, fetched — not in git
 
 ## Privacy
 
-Kemand collects nothing and has no server of its own: no accounts, no
+Kamand collects nothing and has no server of its own: no accounts, no
 analytics, no telemetry. Your public IP is fetched only to show it to you
 and to decide whether the tunnel is needed. Settings, queue and history
 are stored locally in the app's data folder. A sign-in session, when you
@@ -330,7 +330,7 @@ in the app's data folder — see above.
 
 | Component | License | How it is used |
 |---|---|---|
-| [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; Kemand never links or modifies its code. |
+| [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; Kamand never links or modifies its code. |
 | [PattN](https://github.com/patterniha/PattN) (patterniha) | GPL-3.0 | Architecture reference only: PattN — a fork of [v2rayN](https://github.com/2dust/v2rayN) — integrates the Aether core into a desktop client the same way. No PattN code is copied or bundled. |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | Search, extraction and downloading. Bundled binary. |
 | [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams and audio extraction. Bundled binary. |
@@ -348,5 +348,5 @@ vulnerability.
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Mohammad Hasan Kaman.
-The MIT license covers Kemand's own code only; bundled components remain
+The MIT license covers Kamand's own code only; bundled components remain
 under their own licenses as listed above.
