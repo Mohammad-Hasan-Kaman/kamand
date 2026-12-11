@@ -1,60 +1,32 @@
 'use strict';
 /**
- * Round 25, VPN separation: the two-mode setting (v6.1.39).
+ * v6.1.40: the "VPN separation" setting is gone - the owner found
+ * the two settings sections confusing. Separation is derived from
+ * the connection mode (tunnelMode) instead:
  *
- * Modes (exact owner labels): 'separate' = 'جداسازی از اتصال سیستم'
- * (always separate), 'off' = 'خاموش' (never separate; the app uses
- * the system connection as before). The third mode 'auto'
- * ('تشخیص خودکار', separate only when a system VPN is on) was
- * retired in v6.1.39: a stored 'auto' migrates to 'separate' -
- * that is what auto already did with the owner's system VPN on -
- * and anything unknown falls back to 'separate', the new default.
+ *   'tunnel'  always separated - the app's own connection only.
+ *   'direct'  never separated - the user's own connection; no
+ *             tunnel is involved, so separation is meaningless.
+ *   'auto'    separated exactly while the app's own tunnel is
+ *             actually up; direct while it is down.
  *
- * The tunnel tests fake the network (detectIp) and the VPN
- * (detectSystemVpn) and pin the decision matrix: in 'separate'
- * the app's own tunnel must come up even for a non-blocked
- * egress country - and in 'off' it must not, unless the old
- * country rule (a blocked egress) calls for it.
+ * A stored `vpnSeparation` value is ignored from here on, and the
+ * tunnel no longer probes the system VPN to decide. The tunnel
+ * tests fake the network (detectIp) and pin the decision matrix.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 
 const state = require('../src/state');
 const TunnelManager = require('../src/tunnel');
-const { normalizeMode, isSeparated, MODES } = require('../src/vpnSeparation');
 
 const DE = { ip: '203.0.113.7', country: 'DE' }; // non-blocked egress
 const IR = { ip: '5.6.7.8', country: 'IR' };
-const VPN_ON = { on: true, adapters: [{ name: 'Tailscale Tunnel', kind: 'tailscale', up: true }], checkedAt: 1, source: 'net-adapter' };
-const VPN_OFF = { on: false, adapters: [], checkedAt: 1, source: 'net-adapter' };
 
-test('modes: the two stored values, nothing else', () => {
-  assert.deepEqual(MODES, ['separate', 'off']);
-  assert.equal(normalizeMode('separate'), 'separate');
-  assert.equal(normalizeMode('off'), 'off');
-  // The retired 'auto' migrates to 'separate'.
-  assert.equal(normalizeMode('auto'), 'separate');
-  for (const bad of [undefined, null, '', 'on', 'ON', 'bogus', 1, {}]) {
-    assert.equal(normalizeMode(bad), 'separate', `bogus value ${JSON.stringify(bad)} must fall back to separate`);
-  }
-});
-
-test('isSeparated: separate always, off never', () => {
-  assert.deepEqual(isSeparated('separate', VPN_ON), { separated: true, reason: 'always' });
-  assert.deepEqual(isSeparated('separate', VPN_OFF), { separated: true, reason: 'always' });
-  assert.deepEqual(isSeparated('separate', null), { separated: true, reason: 'always' });
-  assert.deepEqual(isSeparated('off', VPN_ON), { separated: false, reason: 'off' });
-  assert.deepEqual(isSeparated('off', VPN_OFF), { separated: false, reason: 'off' });
-  // A stored 'auto' (or anything bogus) behaves as 'separate'.
-  assert.deepEqual(isSeparated('auto', VPN_OFF), { separated: true, reason: 'always' });
-  assert.deepEqual(isSeparated('bogus', VPN_ON), { separated: true, reason: 'always' });
-});
-
-/** A manager whose network and VPN edges are stubbed. */
-function stubbedManager(detectIp, sysVpn) {
-  const t = new TunnelManager('/nonexistent-vendor', {
-    detectSystemVpn: async () => sysVpn,
-  });
+/** A manager whose network edge is stubbed. */
+function stubbedManager(detectIp) {
+  const t = new TunnelManager('/nonexistent-vendor');
   t.detectIp = async () => detectIp;
   t.findBinary = () => '/bin/true';
   t.adoptExisting = async () => {
@@ -66,143 +38,152 @@ function stubbedManager(detectIp, sysVpn) {
   return t;
 }
 
-const fs = require('node:fs');
-
 function persistState() {
   fs.writeFileSync(state.file(), JSON.stringify(state.data(), null, 2), 'utf8');
 }
 
-/** Run fn with the stored modes set, restoring the real store after. */
-async function withMode(mode, fn) {
+/** Run fn with the connection mode set (and an optional stale stored separation value), restoring the real store after. */
+async function withMode(tunnelMode, fn, staleSeparation) {
   const d = state.data();
-  const hadMode = Object.prototype.hasOwnProperty.call(d, 'vpnSeparation');
-  const prevMode = d.vpnSeparation;
   const hadTunnel = Object.prototype.hasOwnProperty.call(d, 'tunnelMode');
   const prevTunnel = d.tunnelMode;
-  state.set('vpnSeparation', mode);
-  state.set('tunnelMode', 'auto');
+  const hadSep = Object.prototype.hasOwnProperty.call(d, 'vpnSeparation');
+  const prevSep = d.vpnSeparation;
+  state.set('tunnelMode', tunnelMode);
+  if (staleSeparation !== undefined) state.set('vpnSeparation', staleSeparation);
   try {
     await fn();
   } finally {
-    if (hadMode) d.vpnSeparation = prevMode; else delete d.vpnSeparation;
     if (hadTunnel) d.tunnelMode = prevTunnel; else delete d.tunnelMode;
+    if (hadSep) d.vpnSeparation = prevSep; else delete d.vpnSeparation;
     persistState();
   }
 }
 
-test('ensure, separate + VPN on + non-blocked egress: own tunnel comes up, separated', async () => {
-  await withMode('separate', async () => {
-    const t = stubbedManager(DE, VPN_ON);
+test('separation follows the connection mode, not a setting', async () => {
+  await withMode('tunnel', async () => {
+    const t = stubbedManager(DE);
+    t.refreshSeparation();
+    assert.equal(t.isSeparated(), true);
+    assert.equal(t.separationReason, 'tunnel-mode');
+  });
+  await withMode('direct', async () => {
+    const t = stubbedManager(IR);
+    t.usingTunnel = true; // even a live tunnel does not separate in direct mode
+    t.refreshSeparation();
+    assert.equal(t.isSeparated(), false);
+    assert.equal(t.separationReason, 'direct');
+  });
+  await withMode('auto', async () => {
+    const down = stubbedManager(DE);
+    down.refreshSeparation();
+    assert.equal(down.isSeparated(), false, 'auto + tunnel down: not separated');
+    const up = stubbedManager(DE);
+    up.usingTunnel = true;
+    up.refreshSeparation();
+    assert.equal(up.isSeparated(), true, 'auto + tunnel up: separated');
+    assert.equal(up.separationReason, 'tunnel-in-use');
+  });
+});
+
+test('a stored vpnSeparation value is ignored', async () => {
+  await withMode('tunnel', async () => {
+    const t = stubbedManager(DE);
+    t.refreshSeparation();
+    assert.equal(t.isSeparated(), true, 'stale off must not unseparate tunnel mode');
+  }, 'off');
+  await withMode('direct', async () => {
+    const t = stubbedManager(IR);
+    t.refreshSeparation();
+    assert.equal(t.isSeparated(), false, 'stale separate must not separate direct mode');
+  }, 'separate');
+});
+
+test('ensure, tunnel mode + non-blocked egress: own tunnel comes up, separated', async () => {
+  await withMode('tunnel', async () => {
+    const t = stubbedManager(DE);
     let last = null;
     t.on('status', (s) => { last = s; });
     await t.ensure();
-    assert.equal(t.usingTunnel, true, 'separated: the VPN egress country must not stand the own tunnel down');
+    assert.equal(t.usingTunnel, true);
     assert.equal(t.isSeparated(), true);
-    assert.equal(t.separationReason, 'always');
+    assert.equal(t.separationReason, 'tunnel-mode');
     assert.equal(last.separated, true);
-    assert.equal(last.systemVpn.on, true);
-    assert.deepEqual(last.systemVpn.adapters, ['Tailscale Tunnel']);
-    assert.equal(last.vpnSeparation, 'separate');
+    assert.equal('vpnSeparation' in last, false, 'the retired setting is gone from status');
+    assert.equal('systemVpn' in last, false, 'the system VPN snapshot is gone from status');
   });
 });
 
-test('ensure, separate + VPN off + non-blocked egress: own tunnel comes up', async () => {
-  await withMode('separate', async () => {
-    const t = stubbedManager(DE, VPN_OFF);
+test('ensure, direct mode + blocked egress: no tunnel, not separated', async () => {
+  await withMode('direct', async () => {
+    const t = stubbedManager(IR);
     await t.ensure();
-    assert.equal(t.usingTunnel, true);
-    assert.equal(t.isSeparated(), true);
-    assert.equal(t.separationReason, 'always');
+    assert.equal(t.usingTunnel, false, 'direct mode never starts the tunnel');
+    assert.equal(t.isSeparated(), false);
+    assert.equal(t.separationReason, 'direct');
   });
 });
 
-test('ensure, stored auto migrates to separate: VPN off + non-blocked egress still separates', async () => {
+test('ensure, auto + blocked egress: tunnel comes up on the country rule, separated while in use', async () => {
   await withMode('auto', async () => {
-    const t = stubbedManager(DE, VPN_OFF);
-    await t.ensure();
-    assert.equal(t.separationMode(), 'separate');
-    assert.equal(t.usingTunnel, true, 'a stored auto must behave as separate');
-    assert.equal(t.isSeparated(), true);
-    assert.equal(t.separationReason, 'always');
-  });
-});
-
-test('ensure, separate + VPN off + IR: tunnel comes up', async () => {
-  await withMode('separate', async () => {
-    const t = stubbedManager(IR, VPN_OFF);
+    const t = stubbedManager(IR);
     await t.ensure();
     assert.equal(t.usingTunnel, true);
+    assert.equal(t.isSeparated(), true);
+    assert.equal(t.separationReason, 'tunnel-in-use');
   });
 });
 
-test('ensure, off + VPN on + non-blocked egress: direct - the app uses the system connection', async () => {
-  await withMode('off', async () => {
-    const t = stubbedManager(DE, VPN_ON);
+test('ensure, auto + non-blocked egress: stays direct, not separated', async () => {
+  await withMode('auto', async () => {
+    const t = stubbedManager(DE);
     await t.ensure();
-    assert.equal(t.usingTunnel, false, 'off must restore the old behaviour');
+    assert.equal(t.usingTunnel, false);
     assert.equal(t.isSeparated(), false);
-    assert.equal(t.separationReason, 'off');
   });
 });
 
-test('ensure, off + VPN off + IR: tunnel comes up on the old country rule', async () => {
-  await withMode('off', async () => {
-    const t = stubbedManager(IR, VPN_OFF);
-    await t.ensure();
-    assert.equal(t.usingTunnel, true, 'off still respects the blocked-country rule');
-    assert.equal(t.isSeparated(), false);
-    assert.equal(t.separationReason, 'off');
-  });
-});
-
-test('ensure, bogus stored value normalizes to separate', async () => {
-  await withMode('bogus', async () => {
-    const t = stubbedManager(DE, VPN_ON);
-    await t.ensure();
-    assert.equal(t.usingTunnel, true, 'bogus behaves as separate, and the VPN is on');
-    assert.equal(t.separationMode(), 'separate');
-  });
-});
-
-test('ensure, separate + VPN probe throws: still separates', async () => {
-  await withMode('separate', async () => {
-    const t = new TunnelManager('/nonexistent-vendor', {
-      detectSystemVpn: async () => { throw new Error('probe failed'); },
-    });
-    t.detectIp = async () => DE;
-    t.findBinary = () => '/bin/true';
-    t.adoptExisting = async () => { t.usingTunnel = true; t.port = 1819; return true; };
+test('refresh, auto + live tunnel + country turns non-blocked: tunnel stays up', async () => {
+  await withMode('auto', async () => {
+    const t = stubbedManager(DE);
+    t.usingTunnel = true;
+    t.port = 1819;
+    t.lastIp = IR.ip;
+    t.lastCountry = IR.country;
+    t.isActive = true;
+    // The change path verifies the proxy and re-reads the exit IP:
+    // stub both edges so the test stays a decision test.
+    t.verifyProxy = async () => true;
     t._fetchExitIp = async () => {};
-    await t.ensure();
-    assert.equal(t.usingTunnel, true, 'separate does not depend on the VPN snapshot');
+    await t.refresh();
+    assert.equal(t.usingTunnel, true, 'separated while in use: refresh must not stand the own tunnel down');
     assert.equal(t.isSeparated(), true);
   });
 });
 
-test('refresh, separate + VPN on: a live own tunnel is kept up when the country turns non-blocked', async () => {
-  await withMode('separate', async () => {
-    const t = stubbedManager(DE, VPN_ON);
-    t.usingTunnel = true;
-    t.port = 1819;
+test('refresh, auto + tunnel down + non-blocked egress: stays down', async () => {
+  await withMode('auto', async () => {
+    const t = stubbedManager(DE);
+    t.usingTunnel = false;
     t.lastIp = DE.ip;
     t.lastCountry = DE.country;
     t.isActive = true;
     await t.refresh();
-    assert.equal(t.usingTunnel, true, 'separated: refresh must not stand the own tunnel down');
-    assert.equal(t.isSeparated(), true);
+    assert.equal(t.usingTunnel, false);
+    assert.equal(t.isSeparated(), false);
   });
 });
 
-test('refresh, off + VPN on: the tunnel stands down on a non-blocked egress', async () => {
-  await withMode('off', async () => {
-    const t = stubbedManager(DE, VPN_ON);
+test('refresh, direct mode stands a live tunnel down', async () => {
+  await withMode('direct', async () => {
+    const t = stubbedManager(IR);
     t.usingTunnel = true;
     t.port = 1819;
-    t.lastIp = DE.ip;
-    t.lastCountry = DE.country;
+    t.lastIp = IR.ip;
+    t.lastCountry = IR.country;
     t.isActive = true;
     await t.refresh();
-    assert.equal(t.usingTunnel, false, 'off: the old rule stands the tunnel down again');
+    assert.equal(t.usingTunnel, false, 'direct mode means the user own connection');
     assert.equal(t.isSeparated(), false);
   });
 });

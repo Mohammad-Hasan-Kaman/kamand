@@ -32,7 +32,6 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
 
 const { SmartRoutingManager } = require('./src/routing');
 const routes = require('./src/routes');
-const { normalizeMode: normalizeVpnSeparation } = require('./src/vpnSeparation');
 const { YtdlpService, isBotWall } = require('./src/yt');
 const aparat = require('./src/aparat');
 const { getI18n, isRtl, langs: I18N_LANGS } = require('./src/i18n');
@@ -606,11 +605,9 @@ ipcMain.handle('tunnel:get', async () => ({
   active: tunnel.isActive,
   usingTunnel: tunnel.usingTunnel,
   protocol: tunnel.protocolLabel,
-  // Round 25, VPN separation: every observation records the
-  // system VPN as it was seen and whether the app's
-  // connection is separated from it.
-  systemVpn: tunnel.systemVpn,
-  vpnSeparation: tunnel.separationMode(),
+  // v6.1.40: whether the app's own connection stands apart
+  // from the system connection right now - derived from the
+  // connection mode, see tunnel.refreshSeparation().
   separated: tunnel.separated,
   separationReason: tunnel.separationReason,
   // Round 27, P0-1: the alternate egress, wired the same way as
@@ -621,26 +618,7 @@ ipcMain.handle('tunnel:get', async () => ({
   psiphonPort: tunnel.psiphonPort,
   psiphonExitIp: tunnel.psiphonExitIp,
 }));
-// VPN separation (round 25): the vpnSeparation setting
-// (two modes since v6.1.39 - 'separate' and 'off') - see
-// src/vpnSeparation.js. Like tunnelMode it goes through its
-// own channel: changing it re-evaluates the route, which a
-// generic settings write would not do. An unknown value -
-// including the retired 'auto' - normalizes to 'separate'.
-ipcMain.handle('vpnSeparation:get', () => normalizeVpnSeparation(state.get('vpnSeparation', 'separate')));
-ipcMain.handle('vpnSeparation:set', (_e, mode) => {
-  const clean = normalizeVpnSeparation(mode);
-  state.set('vpnSeparation', clean);
-  if (tunnel) {
-    // Re-evaluate the route on the new setting: separating
-    // brings the app's own tunnel up (refresh() calls
-    // ensure() when it is needed but down); switching off
-    // lets the monitor stand it down again when the system
-    // connection suffices.
-    tunnel.refreshSystemVpn().catch(() => {}).then(() => tunnel.refresh().catch(() => {}));
-  }
-  return true;
-});
+
 
 ipcMain.handle('tunnel:recheck', async () => { await tunnel.ensure(); return null; });
 

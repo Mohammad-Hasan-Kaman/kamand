@@ -68,9 +68,7 @@ const cfg = {
   // Connection mode (v6.0.0): 'auto' until boot reads the
   // stored one - see the boot loader and routes.effectivePolicy.
   connMode: 'auto',
-  // VPN separation (round 25): 'separate' until boot reads the
-  // stored mode - see src/vpnSeparation.js.
-  vpnSeparation: 'separate',
+
   // Quality is per CONTENT since v4.10 (owner's order): each
   // download's own preview asks, starting from best, and nothing
   // is remembered per platform. (v4.7-v4.9 kept a per-platform
@@ -4493,18 +4491,7 @@ qs('#s-connmode').addEventListener('change', async (e) => {
     if (['downloading', 'merging'].includes(j.status)) restartJobForRoute(j);
   }
 });
-// VPN separation (round 25): its own channel like the
-// connection mode - changing it re-evaluates the route in
-// the main process. Running jobs restart on the new route,
-// for the same reason as a connection-mode change (round
-// 22, N17): a yt-dlp child keeps the old route's proxy.
-qs('#s-vpnsep').addEventListener('change', async (e) => {
-  cfg.vpnSeparation = e.target.value;
-  await K.vpnSeparationSet(cfg.vpnSeparation).catch(() => {});
-  for (const j of [...jobs.values()]) {
-    if (['downloading', 'merging'].includes(j.status)) restartJobForRoute(j);
-  }
-});
+
 // Round 22, N17: restart a running job on the new route after a
 // connection-mode change. The row re-queues (its counters reset,
 // like resumeJob) and the engine child on the dead route is
@@ -4614,8 +4601,7 @@ async function loadVersions() {
   // connection), 'tunnel' (the app's own separate connection).
   cfg.connMode = (await K.tunnelModeGet().catch(() => 'auto')) || 'auto';
   const connSel = qs('#s-connmode'); if (connSel) connSel.value = cfg.connMode;
-  cfg.vpnSeparation = (await K.vpnSeparationGet().catch(() => 'separate')) || 'separate';
-  const vpnSepSel = qs('#s-vpnsep'); if (vpnSepSel) vpnSepSel.value = cfg.vpnSeparation;
+
   const savedAccounts = await K.settingGet('platformAccounts').catch(() => null);
   if (savedAccounts && typeof savedAccounts === 'object') cfg.platformAccounts = savedAccounts;
   // Per-platform download folders + the simultaneous-downloads

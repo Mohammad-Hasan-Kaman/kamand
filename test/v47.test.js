@@ -126,22 +126,21 @@ const TunnelManager = require('../src/tunnel');
 const state = require('../src/state');
 
 /**
- * Run fn with the VPN-separation mode forced, restoring the real
- * store after. The monitor tests below pin the country rule, so
- * they run with separation 'off': with the v6.1.39 default
- * ('separate') the tunnel would stay up for separation, not for
- * the country change under test - and a stored 'auto' on the
- * machine would do the same after migrating to 'separate'.
+ * Run fn with the connection mode forced, restoring the real
+ * store after. The monitor tests below run in 'auto': separation
+ * then follows whether the own tunnel is actually up (v6.1.40),
+ * so the country rule decides bring-up and the in-use tunnel
+ * stays up across a country change.
  */
-async function withVpnMode(mode, fn) {
+async function withConnMode(mode, fn) {
   const d = state.data();
-  const had = Object.prototype.hasOwnProperty.call(d, 'vpnSeparation');
-  const prev = d.vpnSeparation;
-  state.set('vpnSeparation', mode);
+  const had = Object.prototype.hasOwnProperty.call(d, 'tunnelMode');
+  const prev = d.tunnelMode;
+  state.set('tunnelMode', mode);
   try {
     await fn();
   } finally {
-    if (had) d.vpnSeparation = prev; else delete d.vpnSeparation;
+    if (had) d.tunnelMode = prev; else delete d.tunnelMode;
     fs.writeFileSync(state.file(), JSON.stringify(state.data(), null, 2), 'utf8');
   }
 }
@@ -153,29 +152,30 @@ function refreshManager(detectResult, seed) {
   t.adoptExisting = async () => { t.usingTunnel = true; t.port = 1819; return true; };
   t._fetchExitIp = async () => {};
   Object.assign(t, seed || {});
-  // Round 25, VPN separation: the refresh decision now also reads
-  // the system VPN, so stub the probe off here - otherwise the
-  // machine's real VPN (Tailscale) leaks in and the tunnel stays
-  // up for separation, not for the country change under test.
-  t._detectSystemVpn = async () => ({ on: false, adapters: [], source: 'stub', checkedAt: 0 });
+
   return t;
 }
 
-test('v47 monitor: VPN up (IR -> DE) takes our tunnel down and goes direct', async () => {
-  await withVpnMode('off', async () => {
+test('v47 monitor: a live own tunnel stays up when the country turns non-blocked', async () => {
+  await withConnMode('auto', async () => {
     const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
       { lastIp: '203.0.113.7', lastCountry: 'IR', isActive: true, usingTunnel: true, port: 1819 });
+    // The change path verifies the proxy and re-reads the exit IP:
+    // stub both edges so the test stays a decision test.
+    t.verifyProxy = async () => true;
+    t._fetchExitIp = async () => {};
     const states = [];
     t.on('status', (s) => states.push(s.state));
     await t.refresh();
-    assert.equal(t.usingTunnel, false);
+    assert.equal(t.usingTunnel, true, 'v6.1.40: separated while in use, so the country change must not stand the own tunnel down');
+    assert.equal(t.isSeparated(), true);
     assert.equal(t.lastCountry, 'DE');
-    assert.equal(states[states.length - 1], 'direct');
+    assert.equal(states[states.length - 1], 'tunnel');
   });
 });
 
 test('v47 monitor: VPN drop (DE -> IR) brings the tunnel up without a restart', async () => {
-  await withVpnMode('off', async () => {
+  await withConnMode('auto', async () => {
     const t = refreshManager({ ip: '203.0.113.7', country: 'IR' },
       { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
     await t.refresh();
@@ -184,7 +184,7 @@ test('v47 monitor: VPN drop (DE -> IR) brings the tunnel up without a restart', 
 });
 
 test('v47 monitor: an unchanged connection stays quiet', async () => {
-  await withVpnMode('off', async () => {
+  await withConnMode('auto', async () => {
     const t = refreshManager({ ip: '198.51.100.9', country: 'DE' },
       { lastIp: '198.51.100.9', lastCountry: 'DE', isActive: true, usingTunnel: false });
     let emitted = 0;

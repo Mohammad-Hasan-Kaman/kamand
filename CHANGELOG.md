@@ -4,6 +4,21 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.40] - 2026-12-11
+
+- The "VPN separation" settings section is gone: it duplicated the
+  Connection section (Automatic / My own connection / The app's own
+  connection), and the owner found the two sections confusing. Only
+  Connection remains. Separation now follows the connection mode:
+  the app's own connection stands apart exactly while its tunnel is
+  actually in use - always in "The app's own connection" mode,
+  never in "My own connection" mode, and in Automatic mode while
+  the tunnel is up. A stored separation value is ignored.
+- The tunnel no longer probes the system VPN to decide: the
+  decision reads only the connection mode and whether the tunnel
+  is up, so a system VPN coming up can no longer stand the app's
+  own tunnel down while it is in use.
+
 ## [6.1.39] - 2026-12-11
 
 - Search back button now really returns to the platform page: it

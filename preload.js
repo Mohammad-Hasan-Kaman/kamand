@@ -90,6 +90,4 @@ contextBridge.exposeInMainWorld('kaman', {
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),
   tunnelModeGet: () => ipcRenderer.invoke('tunnelMode:get'),
   tunnelModeSet: (m) => ipcRenderer.invoke('tunnelMode:set', m),
-  vpnSeparationGet: () => ipcRenderer.invoke('vpnSeparation:get'),
-  vpnSeparationSet: (m) => ipcRenderer.invoke('vpnSeparation:set', m),
 });
