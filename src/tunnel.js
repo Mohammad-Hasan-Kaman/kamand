@@ -76,6 +76,26 @@ const PSIPHON_ATTEMPTS = [
   { id: 'psiphon-only', args: ['--psiphon-only'], label: 'Psiphon' },
 ];
 
+/* Country-exit attempts (6.2.0, owner's ladder order): when the
+ * normal routes are refused by a platform, one country-exit step
+ * runs BEFORE the Psiphon chain - Aether 2.5.0 can put the WARP
+ * exit in a chosen country, at full tunnel speed, where the
+ * Psiphon chain is slower. Measured on the owner's PC
+ * (2026-12-12, Aether v2.5.0 evaluation): gool with --nat64 GB
+ * exited in GB after a 41 s cold start; MASQUE h3 with
+ * --handshake-via DE exited in DE after 147 s; both served X
+ * metadata the IR exit 403s, and neither moved TikTok's IP-class
+ * block. So gool-GB goes first and h3-DE second, each only on
+ * demand (egress rejection / egress-block timeout), never as a
+ * default and never always-on. Like the Psiphon chain this is a
+ * standalone Aether process beside the WARP tunnel; the main
+ * tunnel, its identity files and the user's own connection are
+ * never touched. */
+const COUNTRY_ATTEMPTS = [
+  { id: 'gool-gb', args: ['--gool', '--nat64', 'GB'], label: 'Country exit GB', country: 'GB', masque: true },
+  { id: 'h3-de', args: ['--masque', '--h3', '--handshake-via', 'DE'], label: 'Country exit DE', country: 'DE', masque: true },
+];
+
 /* MASQUE server names (v6.1.11, round 11): the Aether default
  * (www.cloudflare.com) is now blocked for MASQUE handshakes on
  * IPv4, so on an IPv4 network the first name tried is chatgpt.com,
@@ -157,6 +177,16 @@ class TunnelManager extends EventEmitter {
     this.psiphonLabel = null;
     this._psiphonReady = false;
     this._psiphonPromise = null;
+    // Country exit (6.2.0): its own process and port beside the
+    // WARP tunnel and the Psiphon chain, spawned only when the
+    // ladder earns it (see COUNTRY_ATTEMPTS).
+    this.countryProc = null;
+    this.countryPort = 0;
+    this.countryExitIp = null;
+    this.countryExitCountry = null;
+    this.countryLabel = null;
+    this._countryReady = false;
+    this._countryPromise = null;
     this.ensureRunning = false;
     this._ensurePromise = null;
     this._refreshing = false;
@@ -168,6 +198,11 @@ class TunnelManager extends EventEmitter {
   /** The full MASQUE server-name list (v6.1.11), in try order. */
   static masqueSniList() {
     return [...MASQUE_SNI_V4];
+  }
+
+  /** The country-exit attempts (6.2.0), in ladder order. */
+  static countryAttempts() {
+    return COUNTRY_ATTEMPTS.map((a) => ({ ...a, args: [...a.args] }));
   }
 
   /**
@@ -272,6 +307,10 @@ class TunnelManager extends EventEmitter {
       psiphonUp: this._psiphonReady && !!this.psiphonPort,
       psiphonPort: this.psiphonPort,
       psiphonExitIp: this.psiphonExitIp,
+      countryUp: this._countryReady && !!this.countryPort,
+      countryPort: this.countryPort,
+      countryExitIp: this.countryExitIp,
+      countryExitCountry: this.countryExitCountry,
       ...extra,
     };
     this.emit('status', s);
@@ -320,6 +359,7 @@ class TunnelManager extends EventEmitter {
   stop() {
     this._killProc();
     this._killPsiphonProc();
+    this._killCountryProc();
     this._forced = false;
     this.isActive = false;
     this.usingTunnel = false;
@@ -336,6 +376,30 @@ class TunnelManager extends EventEmitter {
     this.psiphonExitIp = null;
     this.psiphonExitCountry = null;
     this.psiphonLabel = null;
+    if (!p || p.exitCode !== null) return;
+    try {
+      if (os.platform() === 'win32') {
+        spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        p.kill('SIGTERM');
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  /** The country exit's SOCKS5 URL, or '' when it is not up. */
+  countryProxyUrl() {
+    return this._countryReady && this.countryPort ? `socks5h://127.0.0.1:${this.countryPort}` : '';
+  }
+
+  /** Kill only the country-exit process this manager spawned. */
+  _killCountryProc() {
+    const p = this.countryProc;
+    this.countryProc = null;
+    this.countryPort = 0;
+    this._countryReady = false;
+    this.countryExitIp = null;
+    this.countryExitCountry = null;
+    this.countryLabel = null;
     if (!p || p.exitCode !== null) return;
     try {
       if (os.platform() === 'win32') {
@@ -423,6 +487,7 @@ class TunnelManager extends EventEmitter {
       // adopting it as 'the tunnel' would hand Psiphon to
       // every platform and lose the WARP handle.
       if (port === this.psiphonPort || port === this.psiphonWarpPort) continue;
+      if (port === this.countryPort) continue;
       if (await this._portInUse(port)) {
         const startedAt = Date.now();
         const proxy = `socks5h://127.0.0.1:${port}`;
@@ -873,6 +938,161 @@ class TunnelManager extends EventEmitter {
       const info = this._parseTrace(trace);
       this.psiphonExitIp = info.ip || null;
       this.psiphonExitCountry = info.country || null;
+    }
+  }
+
+  /* --------------------------------------------------- country exit */
+
+  /**
+   * The country exit (6.2.0): bring up a country-exit Aether
+   * (gool GB first, then h3 DE - see COUNTRY_ATTEMPTS) and
+   * return its SOCKS5 URL, or '' when neither can be brought
+   * up. Same lifecycle contract as ensurePsiphon: lazy,
+   * coalesced, a live exit is verified end to end before it is
+   * handed out again, a dead one is respawned on the next need.
+   * The ladder asks for it only after a platform refused the
+   * normal egress, before the Psiphon chain - it is a fallback
+   * step, never the default route.
+   */
+  async ensureCountryExit() {
+    if (this.countryProc && this.countryProc.exitCode !== null) {
+      this.countryProc = null;
+      this.countryPort = 0;
+      this._countryReady = false;
+      this.countryExitIp = null;
+      this.countryExitCountry = null;
+      this.countryLabel = null;
+    }
+    if (this._countryReady && this.countryPort) {
+      const cached = this.countryProxyUrl();
+      if (cached && await this.verifyProxy(cached, 8000)) return cached;
+      this.emit('log', 'Country exit died while its process stayed up - respawning it');
+      this._killCountryProc();
+    }
+    if (this._countryPromise) return this._countryPromise;
+    this._countryPromise = this._ensureCountryRun()
+      .catch(() => '')
+      .finally(() => { this._countryPromise = null; });
+    return this._countryPromise;
+  }
+
+  async _ensureCountryRun() {
+    this.binPath = this.findBinary();
+    if (!this.binPath) {
+      this.emit('log', 'Aether binary missing - country exit unavailable.');
+      return '';
+    }
+    for (const attempt of COUNTRY_ATTEMPTS) {
+      const sni = TunnelManager.masqueSnisFor(this.lastIp)[0];
+      // Cold starts measured 41 s (gool GB) and 147 s (h3 DE);
+      // the attempt budget covers the slower one. The caller's
+      // own deadline still races the hook, so a slow bring-up
+      // keeps warming in the background for the next call.
+      const r = await this.runCountryAttempt(attempt, 180000, sni);
+      if (!r.ok) {
+        this.emit('log', `${attempt.label} did not work`);
+        continue;
+      }
+      await this._fetchCountryExitIp();
+      // The whole point is the exit country: a verified proxy
+      // that still exits in the refused country is not this
+      // step succeeding. An unreadable trace is not a refusal -
+      // the proxy already verified end to end.
+      if (this.countryExitCountry && this.countryExitCountry !== attempt.country) {
+        this.emit('log', `${attempt.label} exited in ${this.countryExitCountry}, not ${attempt.country} - trying the next country step`);
+        this._killCountryProc();
+        continue;
+      }
+      this._countryReady = true;
+      this.countryLabel = attempt.label;
+      this.emitStatus();
+      this.emit('log', `Country exit up via ${attempt.label}`
+        + (this.countryExitCountry ? ` (exit ${this.countryExitCountry})` : ''));
+      return this.countryProxyUrl();
+    }
+    return '';
+  }
+
+  /**
+   * One country-exit attempt on its own port and process. Same
+   * shape as runPsiphonAttempt - port-open poll, then end-to-end
+   * verification - and the identity lifecycle is not shared: a
+   * refused stored key fails this attempt instead of archiving
+   * identity files out from under the live tunnel.
+   */
+  async runCountryAttempt(attempt, timeoutMs, sni) {
+    const port = await this.freePort();
+    const proc = this._spawnCountryAttempt(attempt, port, sni);
+    this.countryProc = proc;
+    this.countryPort = port;
+    let sawPort = false;
+    let rejected = false;
+    const watchIdentity = (d) => {
+      if (String(d).includes('no longer accepts the saved identity')) rejected = true;
+    };
+    proc.stdout.on('data', watchIdentity);
+    proc.stderr.on('data', watchIdentity);
+    const deadline = Date.now() + timeoutMs;
+    let slowTries = 0;
+    while (Date.now() < deadline) {
+      await sleep(1500);
+      if (rejected) {
+        this.emit('log', `${attempt.label}: Cloudflare refused the stored WARP key - the live tunnel owns the identity, so this attempt ends here`);
+        this._killCountryProc();
+        return { ok: false, error: 'identity-rejected' };
+      }
+      if (proc.exitCode !== null) {
+        this._killCountryProc();
+        return { ok: false, error: 'process exited' };
+      }
+      if (!sawPort) {
+        sawPort = await this._portOpen(port);
+        if (!sawPort) continue;
+      }
+      const proxy = `socks5h://127.0.0.1:${port}`;
+      if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
+        return { ok: true, proc, attempt };
+      }
+      sawPort = false;
+      slowTries++;
+      if (slowTries >= MAX_SLOW_TRIES) {
+        this.emit('log', `${attempt.label}: route slow, trying next option...`);
+        break;
+      }
+    }
+    this._killCountryProc();
+    return { ok: false, error: 'timeout' };
+  }
+
+  _spawnCountryAttempt(attempt, port, sni) {
+    fs.mkdirSync(this.dataDir(), { recursive: true });
+    const args = [
+      ...attempt.args,
+      ...(sni && attempt.masque ? ['--masque-sni', sni] : []),
+      '--noize', 'firewall',
+      '--scan', 'balanced',
+      '--quick-reconnect',
+      '--bind', `127.0.0.1:${port}`,
+      '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
+      '--wg-config', path.join(this.dataDir(), 'aether.toml'),
+    ];
+    const cwd = this.dataDir();
+    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    proc.on('error', (e) => this.emit('log', `country exit failed to start: ${(e && e.message) || e}`));
+    return proc;
+  }
+
+  async _fetchCountryExitIp() {
+    if (!this.countryPort) return;
+    for (let i = 0; i < 2; i++) {
+      const trace = await httpGet('https://cloudflare.com/cdn-cgi/trace', 12000,
+        `socks5h://127.0.0.1:${this.countryPort}`);
+      if (trace) {
+        const info = this._parseTrace(trace);
+        this.countryExitIp = info.ip || null;
+        this.countryExitCountry = info.country || null;
+        if (this.countryExitCountry) return;
+      }
     }
   }
 

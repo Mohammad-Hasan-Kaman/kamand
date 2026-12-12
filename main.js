@@ -200,6 +200,17 @@ if (!gotLock) {
         if (state.get('tunnelMode', 'auto') === 'direct') return '';
         return tunnel.ensurePsiphon().catch(() => '');
       },
+      // The country exit (6.2.0, owner's ladder order): normal
+      // routes first, then a country exit (Aether 2.5.0 gool GB,
+      // then h3 DE), and only then the Psiphon chain. Same mode
+      // rules as the chain: 'direct' never starts it, 'tunnel'
+      // may (it is the app's own connection, another egress of
+      // it). Spawned on demand, never always-on.
+      getCountryProxy: async () => {
+        if (!tunnel) return '';
+        if (state.get('tunnelMode', 'auto') === 'direct') return '';
+        return tunnel.ensureCountryExit().catch(() => '');
+      },
     });
     tunnel = new SmartRoutingManager(vendorDir);
 
@@ -693,6 +704,11 @@ ipcMain.handle('tunnel:get', async () => ({
   psiphonUp: tunnel._psiphonReady && !!tunnel.psiphonPort,
   psiphonPort: tunnel.psiphonPort,
   psiphonExitIp: tunnel.psiphonExitIp,
+  // 6.2.0: the country exit, same wiring as the chain above.
+  countryUp: tunnel._countryReady && !!tunnel.countryPort,
+  countryPort: tunnel.countryPort,
+  countryExitIp: tunnel.countryExitIp,
+  countryExitCountry: tunnel.countryExitCountry,
 }));
 
 

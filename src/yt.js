@@ -241,6 +241,11 @@ function isEgressRejection(msg, url) {
   // downloaded all three) - a bare 403 on one of them is an
   // egress refusal, so the ladder earns the alternate egress.
   if (routes.needsPsiphon(url)) return true;
+  // 6.2.0: Rumble answers a bare 403 on every normal egress
+  // (tunnel, direct and the Psiphon chain all probed 403) - the
+  // same IP-class refusal, so it earns the country-exit step
+  // (and then the chain) instead of failing at once.
+  if (host === 'rumble.com' || host.endsWith('.rumble.com')) return true;
   return false;
 }
 
@@ -876,6 +881,14 @@ class YtdlpService extends EventEmitter {
     // without it the ladder keeps its old shape. Used by
     // _withTunnelFallback and the download route ladder.
     this._getPsiphonProxy = hooks.getPsiphonProxy || null;
+    // Optional main-process hook (6.2.0, country exit): return
+    // the country exit's SOCKS proxy URL ('' when it cannot be
+    // brought up or the user chose 'direct' mode). The ladder
+    // asks for it after a platform refused the normal egress
+    // and BEFORE the Psiphon chain - the owner's order: normal
+    // routes, then a country exit, then Psiphon. Without it the
+    // ladder keeps its old shape.
+    this._getCountryProxy = hooks.getCountryProxy || null;
     // Round 27, P1-1: hosts that refused this egress, seen in this
     // session - the timeout arm consults it (see
     // _hasEgressBlockHistory). A timeout carries no HTTP answer,
@@ -1182,6 +1195,9 @@ class YtdlpService extends EventEmitter {
     // leg below sets it before the first attempt, so the later
     // Psiphon leg knows the chain was already tried.
     let psiphonTried = false;
+    // 6.2.0: the country-exit step runs at most once per call,
+    // before the Psiphon leg (owner's ladder order).
+    let countryTried = false;
     // Round 14, item 3: an overall deadline for the whole ladder
     // (see INFO_TIMEOUT_MS). Each attempt receives the time left
     // as its budget, so a slow route is cut short instead of
@@ -1335,6 +1351,25 @@ class YtdlpService extends EventEmitter {
         if (r.ok) return r.value;
       }
     }
+    // The country exit (6.2.0): the step between the normal
+    // routes and the Psiphon chain. Same earning signal as the
+    // chain - a platform refused the normal egress - and at
+    // most once per call. Returns the attempt result when the
+    // step ran, null when it did not (no hook, already tried,
+    // or the exit could not be brought up).
+    const countryLeg = async () => {
+      if (countryTried || !this._getCountryProxy) return null;
+      countryTried = true;
+      const cp = await raceHook(() => this._getCountryProxy()).catch(() => '');
+      checkLeft();
+      if (!cp) return null;
+      tried.add(cp);
+      return attempt(cp);
+    };
+    if (sawEgressRejection) {
+      const cr = await countryLeg();
+      if (cr && cr.ok) return cr.value;
+    }
     // The alternate egress (round 25, Psiphon fallback): only
     // when a platform refused the normal egress - never for a
     // bot wall or a transport break, and never as the first
@@ -1388,8 +1423,16 @@ class YtdlpService extends EventEmitter {
     // that history. A 451 diagnosed on a proxied route still
     // surfaces instead of the timeout (B3, spentError above).
     if (!psiphonTried && firstErr && (firstErr.message === 'exec-timeout' || firstErr.message === 'info-timeout')
-      && this._getPsiphonProxy && this._hasEgressBlockHistory(url)) {
+      && this._hasEgressBlockHistory(url)) {
       checkLeft();
+      // 6.2.0: the country exit earns this arm too, before the
+      // chain - same order as the refusal leg above.
+      const cr = await countryLeg();
+      if (cr && cr.ok) return cr.value;
+      if (!this._getPsiphonProxy) {
+        if (deadline && firstErr && firstErr.message === 'exec-timeout') throw new Error('info-timeout');
+        throw firstErr || new Error('request failed');
+      }
       const pp = await raceHook(() => this._getPsiphonProxy()).catch(() => '');
       checkLeft();
       if (pp) {
@@ -3753,6 +3796,9 @@ class YtdlpService extends EventEmitter {
     // The alternate-egress step (round 25, Psiphon fallback): at
     // most once per job.
     let psiphonTried = false;
+    // The country-exit step (6.2.0): at most once per job, and
+    // always before the Psiphon step (owner's ladder order).
+    let countryTried = false;
     // The relaxed-format retry (v6.1.3, Pinterest video): at most once per job.
     let formatRelaxed = false;
     // The ffmpeg-HLS retry (v6.1.3, Pinterest video): at most once
@@ -5133,6 +5179,26 @@ class YtdlpService extends EventEmitter {
               }
               tryFreshOrFail();
             };
+            // The country exit (6.2.0): between the user's own
+            // connection and the Psiphon chain, on the same
+            // earning signal (egress refusal, or a timeout on an
+            // egress-sensitive host), at most once per job.
+            const tryCountryOrPsiphon = () => {
+              if (!countryTried && (egressRej || timeoutRej) && this._getCountryProxy) {
+                countryTried = true;
+                this._getCountryProxy().then((cp) => {
+                  if (ctl.canceled) return;
+                  if (!cp) { tryPsiphonOrFresh(); return; }
+                  routeProxy = cp;
+                  routeIsTunnel = true;
+                  send({ type: 'route', routeIsTunnel: true });
+                  clientIdx = -1;
+                  run(false, null);
+                }).catch(() => { if (!ctl.canceled) tryPsiphonOrFresh(); });
+                return;
+              }
+              tryPsiphonOrFresh();
+            };
             const trySystemOrFresh = () => {
               if (!systemTried && this._getSystemProxy) {
                 systemTried = true;
@@ -5151,11 +5217,11 @@ class YtdlpService extends EventEmitter {
                     run(false, null);
                     return;
                   }
-                  tryPsiphonOrFresh();
-                }).catch(() => { if (!ctl.canceled) tryPsiphonOrFresh(); });
+                  tryCountryOrPsiphon();
+                }).catch(() => { if (!ctl.canceled) tryCountryOrPsiphon(); });
                 return;
               }
-              tryFreshOrFail();
+              tryCountryOrPsiphon();
             };
             const tryTunnelOrSystem = () => {
               if (!tunnelTried && this._getTunnelProxy) {

@@ -18,6 +18,12 @@ uses [Semantic Versioning](https://semver.org/).
   split installer (SAI, APKMirror Installer) opens in one tap.
   Single-file apps are unchanged, and an OBB still lands beside
   the bundle.
+- When a platform refuses the normal connection, the route
+  ladder now tries a country exit before the slower fallback
+  chain: the app's own connection can exit in another country
+  (United Kingdom first, then Germany) at full speed. It starts
+  only when needed, never by default, and the connection modes
+  mean exactly what they meant before.
 - A hang watchdog records main-process stalls and a frozen
   renderer to hang.log with timing and memory, so a momentary
   freeze leaves evidence. Core-update checksum verification no
