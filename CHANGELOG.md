@@ -4,6 +4,25 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.0] - 2026-12-12
+
+- A GitHub repository link now works: pasting the repo page
+  (not only a releases link) shows the latest release's files,
+  ready to download. A direct release-file link works even
+  without a known file extension, and a repository with no
+  releases says so in plain words instead of the raw
+  "Unsupported URL" error.
+- Google Play split apps land as one bundle file (.apks)
+  instead of a loose base APK plus config splits: the parts
+  download as one item and are packed into a single file a
+  split installer (SAI, APKMirror Installer) opens in one tap.
+  Single-file apps are unchanged, and an OBB still lands beside
+  the bundle.
+- A hang watchdog records main-process stalls and a frozen
+  renderer to hang.log with timing and memory, so a momentary
+  freeze leaves evidence. Core-update checksum verification no
+  longer reads a whole engine asset on the main thread.
+
 ## [6.1.50] - 2026-12-12
 
 - Aether core updated to v2.5.0 (official release binary,

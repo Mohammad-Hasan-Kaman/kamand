@@ -88,6 +88,9 @@ contextBridge.exposeInMainWorld('kaman', {
   // Loading-window handover (v6.1.3): the renderer sends this once
   // its boot finishes, and only then may the main window appear.
   rendererReady: () => ipcRenderer.send('renderer-ready'),
+  // Hang watchdog heartbeat (6.2.0): the renderer pings every
+  // 2 s; the main process logs it going quiet while visible.
+  hangPing: () => ipcRenderer.send('hang:ping'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   themeGet: () => ipcRenderer.invoke('theme:get'),
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),

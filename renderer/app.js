@@ -2674,13 +2674,19 @@ function mountGithub(mount, info, sourceUrl) {
   mount.appendChild(wrap);
   wireSaveDirRow(wrap, 'github');
   const list = qs('[data-role="assets"]', wrap);
+  if (!(info.assets || []).length) {
+    const row = document.createElement('div');
+    row.className = 'row-item';
+    row.innerHTML = `<span class="row-main"><span class="row-title">${esc(T.ghNoAssets || '')}</span></span>`;
+    list.appendChild(row);
+  }
   for (const asset of info.assets || []) {
     const row = document.createElement('div');
     row.className = 'row-item';
     row.innerHTML = `
       <span class="row-main">
         <span class="row-title mono" dir="ltr">${esc(asset.name)}</span>
-        <span class="row-meta"><span>${esc(fmtBytes((asset.size || 0) / 1024))}</span></span>
+        ${asset.size ? `<span class="row-meta"><span>${esc(fmtBytes(asset.size / 1024))}</span></span>` : ''}
       </span>
       <button class="btn btn-small btn-primary" data-role="dl">${esc(T.download)}</button>`;
     list.appendChild(row);
@@ -3620,6 +3626,7 @@ function friendlyError(raw, url) {
   if (/play-not-found/.test(m)) return T.playNotFound || m;
   if (/play-not-supported/.test(m)) return T.playNotSupported || m;
   if (/play-service-down/.test(m)) return T.playServiceDown || m;
+  if (/github-no-releases/.test(m)) return T.ghNoReleases || m;
   if (/github-not-found/.test(m)) return T.ghNotFound || m;
   if (/no-media-found/.test(m)) return T.noMediaFound || m;
   // Round 14, item 3: the fetch hit its overall time budget -
@@ -3914,7 +3921,7 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|ig-api-error|github-not-found|github-rate-limited|play-paid|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|ig-api-error|github-not-found|github-rate-limited|play-paid|github-no-releases|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
         return null;
       }
     };
@@ -5091,6 +5098,9 @@ async function loadVersions() {
   // behind the splash until this boot finishes - first paint alone
   // is an empty shell, not a ready app.
   try { if (K.rendererReady) K.rendererReady(); } catch (_) { /* the safety timeout shows the window instead */ }
+  // Hang watchdog heartbeat (6.2.0): ping the main process
+  // every 2 s so a frozen renderer leaves a timed trace.
+  if (K.hangPing) setInterval(() => { try { K.hangPing(); } catch (_) { /* ignore */ } }, 2000);
 })().catch((e) => {
   // A boot that throws must still release the splash: the window
   // shows (possibly half-built) instead of hanging on loading.

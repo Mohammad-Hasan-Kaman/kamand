@@ -490,8 +490,64 @@ function createWindow(isDev) {
     console.error('[main] unhandledRejection', err && err.stack || err);
     logMainError('unhandledRejection', err);
   });
+  startHangWatchdog();
 
   if (isDev) win.webContents.openDevTools({ mode: 'detach' });
+}
+
+/* Hang watchdog (6.2.0): the owner reported the new version
+ * freezing for a few seconds and recovering, and nothing on the
+ * PC could say why - no Windows hang event, no crash dump, and
+ * the app kept no timing log. This records the evidence for the
+ * next one: main-process event-loop lag over a second, and a
+ * renderer heartbeat (preload hangPing, every 2 s) going quiet
+ * for over 5 s while the window is visible. One line per event
+ * in hang.log next to the other app data, with memory and tunnel
+ * state; a start line per launch marks the sessions. Logging is
+ * best-effort and must never disturb the app. */
+let hangWatchdogStarted = false;
+let hangLastPingAt = 0;
+function hangLog(line) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'hang.log');
+    fs.appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
+  } catch (_) { /* the log is best-effort */ }
+}
+function startHangWatchdog() {
+  if (hangWatchdogStarted) return;
+  hangWatchdogStarted = true;
+  try {
+    const logPath = path.join(app.getPath('userData'), 'hang.log');
+    if (fs.existsSync(logPath) && fs.statSync(logPath).size > 1024 * 1024) {
+      fs.renameSync(logPath, logPath + '.old');
+    }
+  } catch (_) { /* rotation is best-effort */ }
+  hangLog(`watchdog-start version=${app.getVersion()}`);
+  hangLastPingAt = Date.now();
+  ipcMain.on('hang:ping', () => { hangLastPingAt = Date.now(); });
+  let expectedAt = Date.now() + 500;
+  let rendererQuietLogged = false;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const lagMs = now - expectedAt;
+    expectedAt = now + 500;
+    if (lagMs > 1000) {
+      const mem = process.memoryUsage();
+      hangLog(`main-lag lagMs=${lagMs} rssMb=${Math.round(mem.rss / 1048576)}`
+        + ` heapMb=${Math.round(mem.heapUsed / 1048576)}`
+        + ` tunnel=${tunnel && tunnel.usingTunnel ? 'on' : 'off'}`
+        + ` jobs=${yt && yt._jobs ? yt._jobs.size : 0}`);
+    }
+    const pingAgeMs = now - hangLastPingAt;
+    const visible = !!(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+    if (visible && pingAgeMs > 5000 && !rendererQuietLogged) {
+      rendererQuietLogged = true;
+      hangLog(`renderer-quiet pingAgeMs=${pingAgeMs}`);
+    } else if (pingAgeMs <= 5000) {
+      rendererQuietLogged = false;
+    }
+  }, 500);
+  if (timer.unref) timer.unref();
 }
 
 /* ------------------------------------------------------------------ IPC --- */
@@ -1549,9 +1605,10 @@ async function igInfo(url, opts) {
   return ig.parseMediaInfo(json, url);
 }
 
-/** GitHub release links: public REST API, assets as file downloads. */
+/** GitHub links (repo page, releases page, one release, one
+ * release file): public REST API, assets as file downloads. */
 async function githubInfo(url) {
-  const parsed = github.parseReleaseUrl(url);
+  const parsed = github.parseGithubUrl(url);
   if (!parsed) return null;
   // Round 7, item 15: the tunnel egress is rate-limited by GitHub
   // (403 "API rate limit exceeded") while direct and the system
@@ -1560,26 +1617,49 @@ async function githubInfo(url) {
   // take the first 200, and tell a rate limit apart from a
   // genuinely missing release. Uses github.curlArgsFor /
   // github.parseCurlOutput (src/github.js).
-  const apiUrl = github.apiUrlFor(parsed);
   const tryProxies = [];
   const t = (tunnel && tunnel.usingTunnel) ? tunnel.proxyUrl() : '';
   if (t) tryProxies.push(t);
   tryProxies.push('');
-  const sp = await liveSystemProxy(apiUrl).catch(() => '');
+  const sp = await liveSystemProxy(github.apiUrlFor(parsed)).catch(() => '');
   if (sp && !tryProxies.includes(sp)) tryProxies.push(sp);
   let sawRateLimit = false;
-  for (const proxy of tryProxies) {
-    const got = await new Promise((resolve) => {
-      execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
-        github.curlArgsFor(apiUrl, proxy),
-        { windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 },
-        (err, stdout) => {
-          if (err && err.code === 'ENOENT') { resolve({ status: 0, body: '', json: null }); return; }
-          resolve(github.parseCurlOutput(String(stdout || '')));
-        });
-    });
-    if (got.status === 200 && got.json) return github.parseRelease(got.json, url, parsed);
-    if (got.status === 403 && /API rate limit exceeded/i.test(got.body || '')) sawRateLimit = true;
+  const ghFetch = async (apiUrl) => {
+    for (const proxy of tryProxies) {
+      const got = await new Promise((resolve) => {
+        execFile(process.platform === 'win32' ? 'curl.exe' : 'curl',
+          github.curlArgsFor(apiUrl, proxy),
+          { windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 },
+          (err, stdout) => {
+            if (err && err.code === 'ENOENT') { resolve({ status: 0, body: '', json: null }); return; }
+            resolve(github.parseCurlOutput(String(stdout || '')));
+          });
+      });
+      if (got.status === 200 && got.json) return got.json;
+      if (got.status === 403 && /API rate limit exceeded/i.test(got.body || '')) sawRateLimit = true;
+    }
+    return null;
+  };
+  // One release file: the card shows that file. The API answer
+  // only adds its real size - a rate limit must not block a file
+  // whose link already names it.
+  if (parsed.kind === 'asset') {
+    const json = await ghFetch(github.apiUrlFor(parsed));
+    return github.parseAssetInfo(parsed, url, json);
+  }
+  const json = await ghFetch(github.apiUrlFor(parsed));
+  if (json) return github.parseRelease(json, url, parsed);
+  // A repo page / bare releases page whose latest-release call
+  // 404ed: the list tells "no releases yet" (and a prerelease-only
+  // repo, whose newest release is still a release) apart from a
+  // repo that is private or missing - each gets its own sentence.
+  if (!parsed.tag) {
+    const list = await ghFetch(github.releasesListUrlFor(parsed));
+    if (Array.isArray(list)) {
+      const info = github.parseReleaseList(list, url, parsed);
+      if (info) return info;
+      throw new Error('github-no-releases');
+    }
   }
   // A private repo answers 404 to anonymous calls, exactly like a
   // missing release - the UI states that plainly (ghNotFound).
@@ -1614,7 +1694,7 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
     delete opts.fromScan;
   }
   if (gplay.isPlayUrl(url)) return playInfo(url, proxy);
-  if (github.isReleaseUrl(url)) {
+  if (github.isGithubUrl(url)) {
     const info = await githubInfo(url);
     if (info) return info;
   }

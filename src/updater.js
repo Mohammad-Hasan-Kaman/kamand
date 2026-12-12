@@ -66,8 +66,18 @@ function parseChecksumFile(text, filename) {
   return null;
 }
 
+/* Streamed, never read whole (6.2.0): the sync read+hash of a
+ * ~119 MB FFmpeg asset ran on the main thread during a core
+ * update and could freeze the window for seconds - the same
+ * shape as the owner's momentary-hang report. */
 function sha256Of(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(file);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(hash.digest('hex')));
+  });
 }
 
 function isZip(name) { return /\.zip$/i.test(String(name || '')); }
@@ -640,7 +650,7 @@ class CoreUpdater {
           await this._download(sumsUrl, sumsPath);
           const expected = parseChecksumFile(fs.readFileSync(sumsPath, 'utf8'), row.latestAsset.name);
           if (!expected) throw new Error('checksum-not-listed');
-          if (sha256Of(assetPath) !== expected) throw new Error('checksum-mismatch');
+          if (await sha256Of(assetPath) !== expected) throw new Error('checksum-mismatch');
           verification = 'sha256';
         }
         extractRoot = path.join(runDir, 'extracted');
@@ -662,7 +672,7 @@ class CoreUpdater {
           await this._download(sumsUrl, sumsPath);
           const expected = parseChecksumFile(fs.readFileSync(sumsPath, 'utf8'), row.latestAsset.name);
           if (!expected) throw new Error('checksum-not-listed');
-          if (sha256Of(assetPath) !== expected) throw new Error('checksum-mismatch');
+          if (await sha256Of(assetPath) !== expected) throw new Error('checksum-mismatch');
           verification = 'sha256';
         }
       }
@@ -719,7 +729,7 @@ class CoreUpdater {
           entry.url = `https://github.com/${engine.repo}/releases/download/${toTag}/${row.latestAsset.name}`;
           for (const f of entry.files || []) {
             const full = path.join(this.vendorDir, f.path);
-            if (fs.existsSync(full)) f.sha256 = sha256Of(full);
+            if (fs.existsSync(full)) f.sha256 = await sha256Of(full);
           }
           fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
           manifestUpdated = true;

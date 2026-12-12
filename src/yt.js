@@ -17,6 +17,7 @@ const reddit = require('./reddit');
 const x = require('./x');
 const { isBlocked } = require('./providers');
 const files = require('./files');
+const apks = require('./apks');
 const routes = require('./routes');
 const { isIntermediateMedia } = files;
 
@@ -3324,9 +3325,39 @@ class YtdlpService extends EventEmitter {
     let current = null;
     this._jobs.set(id, { kill: () => { if (current) this._killChild(current); } });
     const finish = (e) => { this._jobs.delete(id); this._ctls.delete(id); send(e); };
+    // Split apps land as ONE .apks bundle (6.2.0, see
+    // src/apks.js): base + splits packed for a split installer
+    // (SAI / APKMirror Installer), loose parts removed. The
+    // bundle name carries the version code, so a bundle already
+    // on disk at full size is this exact app version - skip the
+    // whole download instead of fetching parts that were packed
+    // away last time.
+    const plan = apks.planBundle(parts, job && job.pkg);
+    const bundlePath = plan ? path.join(folder, plan.bundleName) : '';
+    if (plan) {
+      const wantBytes = plan.apkParts.reduce((a, p) => a + (Number(p && p.size) || 0), 0);
+      try {
+        const st = fs.statSync(bundlePath);
+        if (st.isFile() && wantBytes > 0 && st.size >= wantBytes) {
+          send({ type: 'start' });
+          finish({
+            type: 'done', skipped: true, title: job.title,
+            dir: folder, file: bundlePath, size: st.size,
+          });
+          return id;
+        }
+      } catch (_) { /* no bundle yet: download the parts */ }
+    }
     send({ type: 'start' });
     const total = parts.reduce((a, p) => a + (Number(p && p.size) || 0), 0);
     let doneBase = 0;
+    // The file each part actually landed as. A part whose
+    // canonical name already sits in the folder (an earlier
+    // loose-parts download) lands as "name (2).apk" - packing
+    // must read and remove THAT file, not the older namesake
+    // (the 6.2.0 live probe packed the old parts and left the
+    // fresh duplicates loose).
+    const landed = new Array(parts.length).fill('');
     for (let i = 0; i < parts.length; i++) {
       if (ctl.canceled) { this._jobs.delete(id); this._ctls.delete(id); return id; }
       const part = parts[i] || {};
@@ -3351,7 +3382,11 @@ class YtdlpService extends EventEmitter {
               total: Math.round(total / 1024),
               speed: e.speed || 0, eta: e.eta || '',
             });
-          } else if (e.type === 'done') { this.off('event', onEv); resolve({ ok: true }); }
+          } else if (e.type === 'done') {
+            this.off('event', onEv);
+            landed[i] = e.file ? path.join(folder, String(e.file)) : path.join(folder, part.name);
+            resolve({ ok: true });
+          }
           else if (e.type === 'error') { this.off('event', onEv); resolve({ ok: false, message: e.message || 'part download failed' }); }
         };
         this.on('event', onEv);
@@ -3366,6 +3401,49 @@ class YtdlpService extends EventEmitter {
         finish({ type: 'error', message: result.message }); return id;
       }
       doneBase += Number(part.size) || 0;
+    }
+    // Pack the APK parts into the single bundle file and remove
+    // the loose parts. A packing failure must not fail a finished
+    // download: the parts stay on disk exactly as before 6.2.0.
+    if (plan) {
+      send({
+        type: 'progress', pct: 99,
+        downloaded: Math.round(total / 1024), total: Math.round(total / 1024),
+        speed: 0, eta: '',
+      });
+      try {
+        const packed = await apks.writeApksBundle(
+          plan.apkParts.map((p) => ({
+            name: p.name,
+            filePath: landed[parts.indexOf(p)] || path.join(folder, p.name),
+          })),
+          bundlePath,
+          { isCanceled: () => ctl.canceled },
+        );
+        if (ctl.canceled) { this._jobs.delete(id); this._ctls.delete(id); return id; }
+        for (const p of plan.apkParts) {
+          const landedPath = landed[parts.indexOf(p)] || path.join(folder, p.name);
+          try { fs.unlinkSync(landedPath); } catch (_) { /* a leftover part is harmless */ }
+          // A canonical namesake from an earlier loose-parts
+          // download is the same part (name + exact size) and the
+          // bundle supersedes it: remove it too, so the folder
+          // ends with the one bundle file the card promised.
+          const canonical = path.join(folder, p.name);
+          if (canonical !== landedPath && Number(p.size) > 0) {
+            try {
+              if (fs.statSync(canonical).size === Number(p.size)) fs.unlinkSync(canonical);
+            } catch (_) { /* already gone */ }
+          }
+        }
+        finish({
+          type: 'done', title: job.title,
+          dir: folder, file: bundlePath, size: packed.size,
+        });
+        return id;
+      } catch (e) {
+        if (ctl.canceled) { this._jobs.delete(id); this._ctls.delete(id); return id; }
+        // fall through to the plain done below, parts intact
+      }
     }
     finish({ type: 'done', title: job.title, dir: folder });
     return id;
@@ -6537,7 +6615,10 @@ class YtdlpService extends EventEmitter {
    * and a missing/unreadable ffprobe leaves the file as-is.
    */
   async _finishFileDownload(dest, job, proxy, send, outDir) {
-    const done = () => send({ type: 'done', title: job.title, dir: outDir });
+    const done = () => send({
+      type: 'done', title: job.title, dir: outDir,
+      file: path.basename(dest),
+    });
     if (!/\.(mp4|webm|mkv|mov|m4v)$/i.test(dest)) { done(); return; }
     let probe = null;
     try { probe = await this._probeMedia(dest); } catch (_) { probe = null; }
