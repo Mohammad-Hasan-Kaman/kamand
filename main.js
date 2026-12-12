@@ -561,6 +561,30 @@ function startHangWatchdog() {
   if (timer.unref) timer.unref();
 }
 
+/* Queue decision log (6.2.3): the renderer records every pump
+ * decision that starts or holds a job (cap, mode, speed sample,
+ * active/queued, started, held reasons) so a queue anomaly can be
+ * read off the disk instead of guessed at. One line per decision
+ * in queue.log next to the other app data, rotated at 1 MB like
+ * hang.log. Best-effort; never disturbs the app. */
+let queueLogReady = false;
+function queueLog(line) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'queue.log');
+    if (!queueLogReady) {
+      queueLogReady = true;
+      try {
+        if (fs.existsSync(logPath) && fs.statSync(logPath).size > 1024 * 1024) {
+          fs.renameSync(logPath, logPath + '.old');
+        }
+      } catch (_) { /* rotation is best-effort */ }
+      fs.appendFileSync(logPath, `${new Date().toISOString()} queue-log-start version=${app.getVersion()}\n`);
+    }
+    fs.appendFileSync(logPath, `${new Date().toISOString()} ${String(line).slice(0, 2000)}\n`);
+  } catch (_) { /* the log is best-effort */ }
+}
+ipcMain.on('queue:log', (_e, line) => queueLog(line));
+
 /* ------------------------------------------------------------------ IPC --- */
 
 // Language - applied live by the renderer (strings + dir flip), no reload.

@@ -91,6 +91,10 @@ contextBridge.exposeInMainWorld('kaman', {
   // Hang watchdog heartbeat (6.2.0): the renderer pings every
   // 2 s; the main process logs it going quiet while visible.
   hangPing: () => ipcRenderer.send('hang:ping'),
+  // Queue decision log (6.2.3): one line per pump decision that
+  // starts or holds a job, appended to queue.log by the main
+  // process. Fire-and-forget; the log is best-effort.
+  queueLog: (line) => ipcRenderer.send('queue:log', line),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   themeGet: () => ipcRenderer.invoke('theme:get'),
   themeSet: (t) => ipcRenderer.invoke('theme:set', t),

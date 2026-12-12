@@ -3480,7 +3480,27 @@ class YtdlpService extends EventEmitter {
   async download(job, proxy) {
     // A Play bundle rides its own sequential downloader (see
     // downloadPlayBundle) instead of the single-media run below.
-    if (job && job.kind === 'play-bundle') return this.downloadPlayBundle(job, proxy);
+    if (job && job.kind === 'play-bundle') {
+      // 6.2.3: a bundle downloads its parts sequentially and its
+      // promise resolves only at the end, unlike every other kind
+      // (run()/_downloadFile return the id at spawn). Returning
+      // that promise made the renderer's pump await the whole
+      // bundle, so downloads added beside a running bundle sat
+      // queued until it finished. Spawn it like the other kinds:
+      // return the id now; progress and the terminal event ride
+      // the event channel as they already did.
+      const id = (job && job.id) || ('j' + Date.now() + Math.random().toString(36).slice(2, 6));
+      job.id = id;
+      this.downloadPlayBundle(job, proxy).catch((e) => {
+        this.emit('event', {
+          id, type: 'error',
+          message: String(e && e.message || e),
+          url: (job && job.url) || (job && job.pkg) || '',
+          title: job && job.title,
+        });
+      });
+      return id;
+    }
     // Same aggregator resolution as info(): a paste-and-go or
     // queue-restored job can carry the raw aggregator URL.
     if (job && job.url) {

@@ -4,6 +4,20 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.3] - 2026-12-13
+
+- Downloads added beside a running Google Play bundle no longer
+  sit in the queue until the bundle finishes. The queue pump
+  awaited the bundle's engine promise, which resolves only at
+  the end, and dropped every start request that arrived during
+  it - so the effective limit behaved like one while Settings
+  said three at a time. Downloads now spawn without blocking
+  the queue, a start request that arrives mid-pass runs right
+  after it, and the Automatic concurrency choice (decided from
+  the measured connection speed) is exactly the number the
+  queue applies; the Settings hint now says so. Queue start/hold
+  decisions are recorded in queue.log next to the app data.
+
 ## [6.2.2] - 2026-12-12
 
 - The GitHub card now also offers the source code as one zip,

@@ -703,16 +703,60 @@ function paintConcurrencyHint() {
     : '';
 }
 
+/* Queue decision log (6.2.3): the owner watched two downloads
+ * sit queued beside a running one while Settings said three at
+ * a time, and nothing on the PC could say why. Every pump
+ * decision that starts or holds a job is recorded in queue.log
+ * next to the other app data: the effective cap and where it
+ * came from (Automatic's speed sample or the manual pick), how
+ * many are active and queued, what started, and why each held
+ * job did not. Identical consecutive decisions are written
+ * once, so progress events cannot flood the file. */
+let lastQueueLogSig = '';
+function logQueueDecision(free, batch) {
+  try {
+    if (!K.queueLog) return;
+    const now = Date.now();
+    const startedIds = new Set(batch.map((j) => j.id));
+    const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !startedIds.has(j.id));
+    if (!batch.length && !queued.length) return;
+    const held = queued.map((j) => j.id + ':' + (j.retryAt && j.retryAt > now ? 'retry-backoff' : 'cap-full'));
+    const sig = [effectiveConcurrency(), cfg.concurrencyMode, activeCount() + batch.length, queued.length,
+      batch.map((j) => j.id).join(','), held.join(',')].join('|');
+    if (sig === lastQueueLogSig) return;
+    lastQueueLogSig = sig;
+    K.queueLog('pump cap=' + effectiveConcurrency()
+      + ' mode=' + cfg.concurrencyMode
+      + ' soloKb=' + Math.round(soloSpeedKb || 0)
+      + ' active=' + (activeCount() + batch.length)
+      + ' queued=' + queued.length
+      + ' free=' + free
+      + ' started=[' + batch.map((j) => j.id).join(',') + ']'
+      + ' held=[' + held.join(',') + ']');
+  } catch (_) { /* the log is best-effort */ }
+}
+
 let pumping = false;
+let pumpAgain = false;
 async function pump() {
   // Re-entrancy guard + batch marking: pump() is called from enqueue,
-  // tunnel-up and every terminal download event, and it awaits IPC.
-  // Before v3.2 a second call could run while the first was suspended,
-  // see the same jobs as still queued (they were only marked one await
-  // at a time) and hand them out again - the concurrency cap leaked and
-  // the queue never visibly formed. Now the whole batch is marked
-  // 'downloading' synchronously before the first await.
-  if (pumping) return;
+  // tunnel-up and every terminal download event. Before v3.2 a second
+  // call could run while the first was suspended, see the same jobs
+  // as still queued and hand them out again - the concurrency cap
+  // leaked and the queue never visibly formed. The whole batch is
+  // marked 'downloading' synchronously, so the cap accounting never
+  // depends on an await.
+  // 6.2.3: the guard must not DROP a call, and the pump must not
+  // await a download. A Play bundle's engine promise resolves only
+  // when the bundle finishes, so the old `await K.download(...)`
+  // held `pumping` true for the whole bundle and every enqueue
+  // during it returned at the guard - two downloads added beside a
+  // running bundle sat queued until it finished while Settings
+  // said three at a time (reproduced live on 6.2.2). Downloads now
+  // spawn without blocking the pump (a spawn failure lands in the
+  // .catch below and re-pumps), and a call that arrives mid-pump
+  // sets pumpAgain so it runs the moment this pass ends.
+  if (pumping) { pumpAgain = true; return; }
   pumping = true;
   try {
     for (;;) {
@@ -722,6 +766,7 @@ async function pump() {
       // eligible once retryAt has passed.
       const eligible = [...jobs.values()].filter((j) => !j.retryAt || j.retryAt <= Date.now());
       const batch = Q.takeNext(eligible, free);
+      logQueueDecision(free, batch);
       if (!batch.length) break;
       for (const j of batch) {
         j.status = 'downloading';
@@ -754,8 +799,7 @@ async function pump() {
         paintJob(j);
       }
       for (const j of batch) {
-        try {
-          await K.download({
+        K.download({
             id: j.id, url: j.url, title: j.title,
             // SoundCloud stays audio at the choke point too (r7c, #27):
             // a job carrying the scKind stamp but still marked 'video'
@@ -817,8 +861,7 @@ async function pump() {
             directManifest: j.directManifest || undefined,
             videoOnly: j.videoOnly || undefined,
             sourceUrl: j.sourceUrl || undefined,
-          }, j.route);
-        } catch (e) {
+        }, j.route).catch((e) => {
           // Round 23, N17: a spawn that fails only because the
           // tunnel is still coming up ('tunnel-unavailable'
           // from withProxy, after a route change) is not a
@@ -847,13 +890,16 @@ async function pump() {
             paintJob(j);
             pushHistory(j);
           }
-        }
+          // The failed/re-queued row freed its slot: fill it now.
+          pump();
+        });
       }
     }
   } finally {
     pumping = false;
   }
   updateQueueChrome();
+  if (pumpAgain) { pumpAgain = false; pump(); }
 }
 
 // Round 21, N3: one pin, two jobs, one history entry. A
