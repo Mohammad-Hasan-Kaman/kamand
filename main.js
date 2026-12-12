@@ -2961,10 +2961,23 @@ ipcMain.handle('paths:downloads', async () => {
   if (saved && fs.existsSync(saved)) return saved;
   return defaultDownloadsDir();
 });
-ipcMain.handle('paths:pick', async () => {
+async function pickDirectory() {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
   if (r.canceled) return null;
-  const d = r.filePaths[0];
+  return r.filePaths[0];
+}
+/* The plain picker only returns the chosen folder (v6.1.46).
+ * It used to also save the pick as the app-wide downloadDir,
+ * but the per-platform folder row shares this dialog - so
+ * choosing an Instagram folder silently moved the global
+ * default, resetting the platform folder never moved it back,
+ * and "Open download folder" then refused the real folder as
+ * outside the downloads tree. Only the Settings picker below
+ * may write the global folder. */
+ipcMain.handle('paths:pick', async () => pickDirectory());
+ipcMain.handle('paths:pickDownloads', async () => {
+  const d = await pickDirectory();
+  if (!d) return null;
   state.set('downloadDir', d);
   return d;
 });
@@ -2987,14 +3000,33 @@ function downloadsRoot() {
   const saved = state.get('downloadDir');
   return path.resolve(saved && fs.existsSync(saved) ? saved : defaultDownloadsDir());
 }
+/* Every folder downloads may land in: the global folder plus
+ * each per-platform folder (v6.1.46). Confinement checks must
+ * accept all of them, or a job saved to a platform folder
+ * outside the global tree could not be opened, thumbnailed
+ * or deleted from inside the app. */
+function downloadsRoots() {
+  const roots = [downloadsRoot()];
+  const pf = state.get('platformDirs');
+  if (pf && typeof pf === 'object') {
+    for (const v of Object.values(pf)) {
+      if (typeof v === 'string' && v) roots.push(path.resolve(v));
+    }
+  }
+  return roots;
+}
 function insideDownloads(p) {
   if (!p || typeof p !== 'string') return false;
-  let rel;
-  try { rel = path.relative(downloadsRoot(), path.resolve(p)); } catch (_) { return false; }
-  if (rel === '') return true;
-  if (path.isAbsolute(rel)) return false;
-  const norm = process.platform === 'win32' ? rel.toLowerCase() : rel;
-  return norm !== '..' && !norm.startsWith('..' + path.sep);
+  const target = path.resolve(p);
+  for (const root of downloadsRoots()) {
+    let rel;
+    try { rel = path.relative(root, target); } catch (_) { continue; }
+    if (rel === '') return true;
+    if (path.isAbsolute(rel)) continue;
+    const norm = process.platform === 'win32' ? rel.toLowerCase() : rel;
+    if (norm !== '..' && !norm.startsWith('..' + path.sep)) return true;
+  }
+  return false;
 }
 const EXECUTABLE_EXTS = new Set(['.exe', '.bat', '.cmd', '.lnk', '.msi', '.com', '.scr',
   '.ps1', '.vbs', '.js', '.jse', '.wsf', '.wsh', '.msc', '.reg', '.hta', '.cpl']);

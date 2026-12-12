@@ -4,6 +4,20 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.46] - 2026-12-12
+
+- Choosing a per-platform download folder no longer changes
+  the app-wide download folder. The folder dialog was shared
+  between the Settings row and the per-platform row, and the
+  shared handler always saved the pick as the global folder -
+  so picking an Instagram folder silently moved the global
+  default, resetting the platform folder did not move it back,
+  and "Open download folder" then pointed outside the folder
+  the app considered its own and did nothing. The global
+  picker is now its own handler, the per-platform picker only
+  returns the path, and opening a folder inside a
+  per-platform folder works too.
+
 ## [6.1.45] - 2026-12-12
 
 - Psiphon now starts with a bundled server list

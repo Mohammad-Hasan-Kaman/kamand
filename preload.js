@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('kaman', {
   // paths
   getDownloads: () => ipcRenderer.invoke('paths:downloads'),
   pickDir: () => ipcRenderer.invoke('paths:pick'),
+  pickDownloadsDir: () => ipcRenderer.invoke('paths:pickDownloads'),
   pickCookiesFile: () => ipcRenderer.invoke('paths:pickFile'),
   openFolder: (p) => ipcRenderer.invoke('paths:open', p),
 

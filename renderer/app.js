@@ -4718,11 +4718,15 @@ qs('#s-reset').addEventListener('click', async () => {
   location.reload();
 });
 async function pickDownloadsDir() {
-  const d = await K.pickDir();
+  // The Settings picker is the only one that may move the
+  // app-wide folder (v6.1.46); the per-platform row uses the
+  // plain K.pickDir(), which persists nothing by itself.
+  const d = await K.pickDownloadsDir();
   if (d) {
     downloadsDir = d;
     qs('#dir-path').textContent = d;
     qs('#s-dir-path').textContent = d;
+    paintPfDirRow();
   }
 }
 qs('#s-dir-pick').addEventListener('click', pickDownloadsDir);
