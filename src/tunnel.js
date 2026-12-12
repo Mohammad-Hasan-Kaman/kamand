@@ -29,6 +29,7 @@ const { EventEmitter } = require('events');
 const net = require('net');
 
 const state = require('./state');
+const psiphonServers = require('./psiphon-servers');
 
 const BLOCKED_COUNTRIES = state.get('blockedCountries', ['IR']);
 const PORT_BASE = 1819;
@@ -845,6 +846,20 @@ class TunnelManager extends EventEmitter {
       '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
       '--wg-config', path.join(this.dataDir(), 'aether.toml'),
     );
+    // 6.1.45: hand Psiphon the bundled signed server list
+    // (psiphon_servers) so the first connection does not depend on
+    // downloading that list. ensureEntries installs the bundled
+    // list over the active one when it was published later, and
+    // only ever returns a signature-verified entries file; with
+    // no usable list the flag is omitted and the Psiphon client
+    // fetches a list itself, as before.
+    try {
+      const entries = psiphonServers.ensureEntries(this.vendorDir, this.dataDir());
+      if (entries) {
+        args.push('--psiphon-server-entries', entries);
+        this.emit('log', 'Psiphon starts with the bundled server list');
+      }
+    } catch (_) { /* a list problem must never block the chain */ }
     const cwd = this.dataDir();
     const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     proc.on('error', (e) => this.emit('log', `alternate egress failed to start: ${(e && e.message) || e}`));

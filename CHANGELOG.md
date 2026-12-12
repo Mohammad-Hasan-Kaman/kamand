@@ -4,6 +4,26 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.45] - 2026-12-12
+
+- Psiphon now starts with a bundled server list
+  (`psiphon_servers`): Psiphon's signed server list ships inside
+  the installer, is verified against Psiphon's signature (at
+  least 50 entries) before use, and is handed to the Aether core
+  with `--psiphon-server-entries`, so the first Psiphon
+  connection no longer depends on downloading that list - first
+  run, a cleared datastore, or a network that blocks the list
+  fetch before any tunnel exists. A fetched list still merges on
+  top, and with no usable list the flag is omitted and Psiphon
+  fetches its own, as before.
+- The list joins the in-app core updater as its own
+  `psiphon_servers` row: freshness is the official list's
+  Last-Modified time, the download is conditional
+  (If-Modified-Since), the signature is verified before the swap,
+  the previous list is backed up, and a broken download keeps
+  the list in use. At startup a bundled list published later
+  than the one in use takes its place.
+
 ## [6.1.44] - 2026-12-11
 
 - A long video title no longer retries for ever: the title/id pin

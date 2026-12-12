@@ -70,6 +70,26 @@ is satisfied by this permanent link to the unmodified upstream repository.)
 
 **Corresponding source:** https://github.com/Psiphon-Inc/psiphon-tunnel-core
 
+### Psiphon server list (`psiphon_servers`)
+- **What ships:** Psiphon's signed, compressed server list
+  (`vendor/psiphon_servers.dat` + `vendor/psiphon_servers.stamp`),
+  fetched unmodified from Psiphon's official list URL
+  (https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/server_list_compressed)
+  at packaging time and updatable in-app from the same URL. The
+  list is verified against Psiphon's RSA signature before every
+  use and handed to the Aether core as plain server entries
+  (`--psiphon-server-entries`) so the first Psiphon connection
+  does not depend on downloading it.
+- **Terms note:** the list itself carries no separate licence
+  text. Psiphon's Terms of Service
+  (https://www.psiphon3.com/terms.html) reserve network access
+  to Psiphon's own client applications and state that
+  connections from modified or third-party clients may be
+  blocked; that restriction concerns access to the Psiphon
+  network, not the open-source licences of the Psiphon software
+  above. The bundled list does not change that position - it is
+  the same list the tunnel core would download for itself.
+
 ---
 
 ## PattN — patterniha/PattN
@@ -78,8 +98,12 @@ is satisfied by this permanent link to the unmodified upstream repository.)
 - **Used for:** reference architecture only. PattN (a v2rayN fork for
   Windows/Linux/macOS) integrates the Aether core to build WARP configs
   on the desktop; KamanTube follows the same pattern by orchestrating
-  the Aether core binary directly. No PattN code is copied or bundled,
-  and PattN is not a runtime dependency.
+  the Aether core binary directly. The bundled `psiphon_servers`
+  mechanism (6.1.45) likewise follows the approach PattN uses -
+  ship the signed list, verify it, hand the entries to Aether -
+  reimplemented independently from Psiphon's published list
+  format. No PattN code is copied or bundled, and PattN is not a
+  runtime dependency.
 - **Modifications:** none.
 
 ### GNU GENERAL PUBLIC LICENSE v3.0

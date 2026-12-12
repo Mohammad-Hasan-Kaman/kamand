@@ -53,43 +53,79 @@ function mzFile(size) {
   buf[0] = 0x4d; buf[1] = 0x5a; // 'MZ'
   return buf;
 }
+// 6.1.45: the bundled Psiphon list must verify against Psiphon's
+// key, which no test can sign with - the fixture signs its list
+// with a throwaway key and injects it into the guard.
+const _psiphonTestKeys = (() => {
+  const crypto = require('crypto');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return {
+    publicText: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+    privateKey,
+  };
+})();
+function fakePsiphonList() {
+  const crypto = require('crypto');
+  const zlib = require('zlib');
+  const lines = [];
+  // Enough incompressible entries to clear the guard's size floor
+  // for the real (325 KB) list.
+  for (let i = 0; i < 2000; i++) {
+    const secret = crypto.randomBytes(24).toString('hex');
+    lines.push(Buffer.from(`10.0.0.${i % 250} 443 ${secret} cert {"region":"DE"}`).toString('hex'));
+  }
+  const data = lines.join('\n');
+  const doc = {
+    data,
+    signature: crypto.sign('sha256', Buffer.from(data, 'utf8'),
+      { key: _psiphonTestKeys.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }).toString('base64'),
+    signingPublicKeyDigest: crypto.createHash('sha256')
+      .update(_psiphonTestKeys.publicText, 'ascii').digest('base64'),
+  };
+  return zlib.deflateSync(Buffer.from(JSON.stringify(doc), 'utf8'));
+}
 function fullSet() {
   const files = {};
   for (const [rel, min] of REQUIRED) files[rel] = mzFile(min + 16);
   // Round 25: the license texts are required too (plain text, not MZ).
   for (const [rel, min] of REQUIRED_TEXT) files[rel] = Buffer.alloc(min + 16, 'x');
+  files['psiphon_servers.dat'] = fakePsiphonList();
+  files['psiphon_servers.stamp'] = Buffer.from('1797002155\n');
   return files;
+}
+function checkFake(dir) {
+  return checkVendor(dir, { psiphonSigningKey: _psiphonTestKeys.publicText });
 }
 
 test('vendor guard: a complete, sane vendor dir passes', () => {
-  assert.deepEqual(checkVendor(fakeVendor(fullSet())), []);
+  assert.deepEqual(checkFake(fakeVendor(fullSet())), []);
 });
 
 test('vendor guard: a missing binary is named', () => {
   const files = fullSet();
   delete files['yt-dlp/yt-dlp.exe'];
-  const problems = checkVendor(fakeVendor(files));
+  const problems = checkFake(fakeVendor(files));
   assert.ok(problems.some((p) => p.includes('yt-dlp/yt-dlp.exe') && p.includes('missing')), problems.join('; '));
 });
 
 test('vendor guard: an error page saved as .exe is refused', () => {
   const files = fullSet();
   files['ffmpeg/ffmpeg.exe'] = Buffer.from('<html><body>404 Not Found</body></html>'.padEnd(20000000, ' '));
-  const problems = checkVendor(fakeVendor(files));
+  const problems = checkFake(fakeVendor(files));
   assert.ok(problems.some((p) => p.includes('ffmpeg/ffmpeg.exe') && p.includes('MZ')), problems.join('; '));
 });
 
 test('vendor guard: a truncated binary is refused', () => {
   const files = fullSet();
   files['aria2/aria2c.exe'] = mzFile(120);
-  const problems = checkVendor(fakeVendor(files));
+  const problems = checkFake(fakeVendor(files));
   assert.ok(problems.some((p) => p.includes('aria2/aria2c.exe') && p.includes('bytes')), problems.join('; '));
 });
 
 test('vendor guard: a vendor dir without a manifest is refused', () => {
   const dir = fakeVendor(fullSet());
   fs.rmSync(path.join(dir, 'vendor-manifest.json'));
-  const problems = checkVendor(dir);
+  const problems = checkFake(dir);
   assert.ok(problems.some((p) => p.includes('vendor-manifest.json') && p.includes('missing')), problems.join('; '));
 });
 
@@ -100,7 +136,7 @@ test('vendor guard: a binary swapped after the manifest was written is refused',
   const swapped = mzFile(REQUIRED.find(([r]) => r === 'yt-dlp/yt-dlp.exe')[1] + 16);
   swapped.fill(0x41, 2);
   fs.writeFileSync(path.join(dir, 'yt-dlp', 'yt-dlp.exe'), swapped);
-  const problems = checkVendor(dir);
+  const problems = checkFake(dir);
   assert.ok(problems.some((p) => p.includes('yt-dlp/yt-dlp.exe') && p.includes('sha256 mismatch')), problems.join('; '));
 });
 

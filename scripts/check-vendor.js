@@ -40,13 +40,17 @@ const REQUIRED = [
  * GPL code without its license text is a compliance bug, so the
  * guard fails the build on a missing text, same as a binary. */
 const REQUIRED_TEXT = [
+  // 6.1.45: the bundled Psiphon server list + its publication
+  // stamp. Presence/size here; the signature is verified below.
+  ['psiphon_servers.dat', 50000],
+  ['psiphon_servers.stamp', 9],
   ['aether/LICENSES/aether-LICENSE.txt', 1000],
   ['aether/LICENSES/psiphon-tunnel-core-LICENSE.txt', 1000],
   ['aether/LICENSES/psiphon-tunnel-core-THIRD-PARTY-NOTICES.txt', 1000],
   ['aether/LICENSES/THIRD-PARTY-NOTICES.txt', 1000],
 ];
 
-function checkVendor(vendorDir) {
+function checkVendor(vendorDir, opts = {}) {
   const problems = [];
   for (const [rel, minSize] of REQUIRED_TEXT) {
     const full = path.join(vendorDir, rel);
@@ -79,6 +83,7 @@ function checkVendor(vendorDir) {
     }
   }
   for (const p of checkManifest(vendorDir)) problems.push(p);
+  for (const p of checkPsiphonList(vendorDir, opts.psiphonSigningKey)) problems.push(p);
   return problems;
 }
 
@@ -126,6 +131,28 @@ function checkManifest(vendorDir) {
   for (const [rel] of REQUIRED) {
     if (!listed.has(rel)) problems.push(`vendor-manifest.json: does not list ${rel}`);
   }
+  for (const rel of ['psiphon_servers.dat', 'psiphon_servers.stamp']) {
+    if (!listed.has(rel)) problems.push(`vendor-manifest.json: does not list ${rel}`);
+  }
+  return problems;
+}
+
+// 6.1.45: the bundled list must be Psiphon's signed list with at
+// least the entry floor - a stale-format or foreign file fails the
+// build here, not on a user's first Psiphon connection.
+function checkPsiphonList(vendorDir, signingKey) {
+  const problems = [];
+  const file = path.join(vendorDir, 'psiphon_servers.dat');
+  try {
+    const psiphonServers = require('../src/psiphon-servers');
+    psiphonServers.verify(fs.readFileSync(file), signingKey);
+    const stamp = fs.readFileSync(path.join(vendorDir, 'psiphon_servers.stamp'), 'utf8');
+    if (!psiphonServers.publishedAtFromStamp(stamp)) {
+      problems.push('psiphon_servers.stamp: no usable publication time');
+    }
+  } catch (e) {
+    problems.push(`psiphon_servers.dat: ${e.message}`);
+  }
   return problems;
 }
 
@@ -141,4 +168,4 @@ if (require.main === module) {
   console.log('vendor ok: all runtime binaries present and sane');
 }
 
-module.exports = { checkVendor, checkManifest, REQUIRED, REQUIRED_TEXT };
+module.exports = { checkVendor, checkManifest, checkPsiphonList, REQUIRED, REQUIRED_TEXT };

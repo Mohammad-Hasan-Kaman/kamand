@@ -1,7 +1,8 @@
 'use strict';
 /**
  * Kamand core updater (6.1.43): in-app update of the bundled engines
- * (yt-dlp, Aether core, FFmpeg, aria2).
+ * (yt-dlp, Aether core, FFmpeg, aria2) and, since 6.1.45, of the
+ * bundled Psiphon server list (psiphon_servers).
  *
  * Manual only: nothing is checked or downloaded until the user presses
  * the button in Settings. No background checks, no auto-update.
@@ -38,6 +39,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const github = require('./github');
+const psiphonServers = require('./psiphon-servers');
 
 // Parse a checksum file line for `filename`: accepts "hash  filename",
 // "hash *filename" (binary mode), a bare hash (single-file .sha256,
@@ -201,6 +203,31 @@ function tsStamp(d) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+const PSIPHON_SERVERS_ID = 'psiphon_servers';
+
+// Parse a curl -D header dump: the LAST HTTP block wins (redirects
+// and proxy CONNECT blocks precede it). Returns { status,
+// lastModifiedMs } with nulls for whatever is absent.
+function parseHttpHeaders(text) {
+  let status = null;
+  let lastModifiedMs = null;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const sm = /^HTTP\/[0-9.]+\s+(\d{3})/.exec(line);
+    if (sm) { status = Number(sm[1]); lastModifiedMs = null; continue; }
+    const lm = /^last-modified:\s*(.+)$/i.exec(line);
+    if (lm) {
+      const t = Date.parse(lm[1]);
+      lastModifiedMs = Number.isFinite(t) ? t : null;
+    }
+  }
+  return { status, lastModifiedMs };
+}
+
+function isoDay(ms) {
+  return ms ? new Date(ms).toISOString().slice(0, 10) : null;
+}
+
 class CoreUpdater {
   constructor(opts) {
     this.vendorDir = opts.vendorDir;
@@ -299,7 +326,84 @@ class CoreUpdater {
         manifestTag: this._manifestTag(manifest, engine),
       });
     }
+    // 6.1.45: the bundled Psiphon server list is an attached file
+    // like the cores; its "version" is its publication date.
+    const ps = psiphonServers.listState(this.vendorDir, this._psiphonActiveDir(), this._psiphonSigningKey);
+    out.push({
+      id: PSIPHON_SERVERS_ID,
+      name: PSIPHON_SERVERS_ID,
+      present: ps.present,
+      version: isoDay(ps.publishedAtMs),
+      tag: isoDay(ps.publishedAtMs),
+      manifestTag: this._manifestTag(manifest, { id: PSIPHON_SERVERS_ID }),
+      entries: ps.entries,
+      publishedAt: ps.publishedAt,
+    });
     return out;
+  }
+
+  _psiphonActiveDir() {
+    return path.join(this.userDataDir, 'aether');
+  }
+
+  // Route ladder for the Psiphon list: the app's own tunnel first
+  // when it is up (the list host can be blocked on the direct
+  // route - that is the whole point of bundling it), then direct,
+  // then the system proxy.
+  async _psiphonProxies() {
+    const proxies = [];
+    const t = this.getTunnelProxy();
+    if (t) proxies.push(t);
+    proxies.push('');
+    const sp = await this.getSystemProxy(psiphonServers.LIST_URL).catch(() => '');
+    if (sp && !proxies.includes(sp)) proxies.push(sp);
+    return proxies;
+  }
+
+  // HEAD the official list URL; resolves { status, lastModifiedMs }
+  // from the first route that answers, throws when none does.
+  async _psiphonHead() {
+    let lastErr = null;
+    for (const proxy of await this._psiphonProxies()) {
+      const args = ['-sI', '--max-time', '60'];
+      if (proxy) args.push('-x', proxy);
+      args.push(psiphonServers.LIST_URL);
+      const r = await this.run(this._curlExe(), args, { timeout: 70000 })
+        .catch((e) => ({ code: -1, stdout: '', stderr: String((e && e.message) || e) }));
+      const got = parseHttpHeaders(r.stdout || '');
+      if (got.status === 200) return got;
+      lastErr = new Error(`psiphon-list-head-${got.status || 'failed'}`);
+    }
+    throw lastErr || new Error('psiphon-list-head-failed');
+  }
+
+  // Download the list to `dest`, asking for nothing older than
+  // `sinceMs` (If-Modified-Since) unless null. Resolves
+  // { notModified, lastModifiedMs }; a 304 is a success answer,
+  // not an error. 3-minute limit, as PattN's fetch uses.
+  async _downloadPsiphonList(dest, sinceMs) {
+    let lastErr = null;
+    for (const proxy of await this._psiphonProxies()) {
+      const headersPath = `${dest}.headers`;
+      const args = ['-sL', '--retry', '3', '--retry-all-errors', '--max-time', '180',
+        '-D', headersPath, '-o', dest];
+      if (sinceMs) args.push('-H', `If-Modified-Since: ${new Date(sinceMs).toUTCString()}`);
+      if (proxy) args.push('-x', proxy);
+      args.push(psiphonServers.LIST_URL);
+      const r = await this.run(this._curlExe(), args, { timeout: 200000 })
+        .catch((e) => ({ code: -1, stdout: '', stderr: String((e && e.message) || e) }));
+      let got = { status: null, lastModifiedMs: null };
+      try { got = parseHttpHeaders(fs.readFileSync(headersPath, 'utf8')); } catch (_) { /* no dump */ }
+      try { fs.rmSync(headersPath, { force: true }); } catch (_) { /* ignore */ }
+      if (got.status === 304) return { notModified: true, lastModifiedMs: sinceMs || null };
+      if (r.code === 0 && got.status === 200) {
+        try {
+          if (fs.statSync(dest).size > 0) return { notModified: false, lastModifiedMs: got.lastModifiedMs };
+        } catch (_) { /* fall through to the next route */ }
+      }
+      lastErr = new Error(`psiphon-list-download-${got.status || 'failed'}${proxy ? '-via-proxy' : '-direct'}`);
+    }
+    throw lastErr || new Error('psiphon-list-download-failed');
   }
 
   _binaryPath(engine) {
@@ -338,6 +442,28 @@ class CoreUpdater {
         } else if (row.latestTag) {
           row.updateAvailable = true; // current unknown: offer the latest.
         }
+      } catch (e) {
+        row.error = String((e && e.message) || e);
+      }
+      out.push(row);
+    }
+    // 6.1.45: psiphon_servers freshness is its Last-Modified time
+    // at the official URL, compared with the list in use.
+    {
+      const cur = current.find((c) => c.id === PSIPHON_SERVERS_ID) || {};
+      const row = {
+        id: PSIPHON_SERVERS_ID, name: PSIPHON_SERVERS_ID,
+        currentTag: cur.tag || cur.manifestTag || null,
+        currentVersion: cur.version || null,
+        latestTag: null, latestAsset: null, updateAvailable: false,
+        error: null, checkedAt: new Date().toISOString(),
+      };
+      try {
+        const head = await this._psiphonHead();
+        row.latestTag = isoDay(head.lastModifiedMs);
+        row.latestAsset = { name: psiphonServers.LIST_FILE, size: 0, url: psiphonServers.LIST_URL };
+        const curMs = cur.publishedAt ? Date.parse(cur.publishedAt) : null;
+        row.updateAvailable = !curMs || (head.lastModifiedMs !== null && head.lastModifiedMs > curMs);
       } catch (e) {
         row.error = String((e && e.message) || e);
       }
@@ -466,6 +592,15 @@ class CoreUpdater {
   // live probe uses it: same-version reinstall exercises the whole
   // path when no newer release exists yet).
   async update(engineId, opts) {
+    if (engineId === PSIPHON_SERVERS_ID) {
+      if (this._busy) throw new Error('updater-busy');
+      this._busy = engineId;
+      try {
+        return await this._updatePsiphonServers(!!(opts && opts.force));
+      } finally {
+        this._busy = null;
+      }
+    }
     const engine = engineById(engineId);
     if (!engine) throw new Error('unknown-engine');
     if (this._busy) throw new Error('updater-busy');
@@ -623,6 +758,108 @@ class CoreUpdater {
       try { fs.rmSync(runDir, { recursive: true, force: true }); } catch (_) { /* ignore */ }
     }
   }
+  // 6.1.45: update the Psiphon server list in use. Same safety
+  // order as the cores: download (If-Modified-Since against the
+  // list in use) -> verify Psiphon's signature and the entry
+  // floor BEFORE anything is touched -> back up the active list
+  // -> swap -> health-check the unpacked entries. A download
+  // that is not Psiphon's signed list keeps the list in use and
+  // simply fails; a swap that fails its health check restores
+  // the backup and shows the disruption dialog, as the cores do.
+  // No core needs to stop: the next Psiphon spawn unpacks it.
+  async _updatePsiphonServers(force) {
+    const id = PSIPHON_SERVERS_ID;
+    const activeDir = this._psiphonActiveDir();
+    const active = path.join(activeDir, psiphonServers.LIST_FILE);
+    const tmpRoot = path.join(this.userDataDir, 'updater-tmp');
+    const runDir = path.join(tmpRoot, `${id}-${Date.now()}`);
+    let backupDir = null;
+    let hadActive = false;
+    let swapped = false;
+    let fromTag = null;
+    let toTag = null;
+    try {
+      this._progress(id, 'checking');
+      const state = psiphonServers.listState(this.vendorDir, activeDir, this._psiphonSigningKey);
+      fromTag = isoDay(state.publishedAtMs);
+      fs.mkdirSync(runDir, { recursive: true });
+      const dest = path.join(runDir, psiphonServers.LIST_FILE);
+      this._progress(id, 'downloading', psiphonServers.LIST_FILE);
+      const got = await this._downloadPsiphonList(dest, force ? null : state.publishedAtMs);
+      if (got.notModified) {
+        return { ok: true, changed: false, reason: 'up-to-date', from: fromTag, to: fromTag };
+      }
+      const publishedMs = got.lastModifiedMs || Date.now();
+      toTag = isoDay(publishedMs);
+      if (!force && state.publishedAtMs && publishedMs <= state.publishedAtMs) {
+        return { ok: true, changed: false, reason: 'up-to-date', from: fromTag, to: toTag };
+      }
+      // Verify before anything is touched.
+      this._progress(id, 'verifying');
+      let verified;
+      try {
+        verified = psiphonServers.verify(fs.readFileSync(dest), this._psiphonSigningKey);
+      } catch (e) {
+        throw new Error(`psiphon-list-invalid:${String((e && e.message) || e)}`);
+      }
+      // Back up the active list first.
+      this._progress(id, 'backing-up');
+      backupDir = path.join(this.userDataDir, 'vendor-backup',
+        `${id}-${fromTag || 'unknown'}-${tsStamp(new Date())}`);
+      fs.mkdirSync(backupDir, { recursive: true });
+      hadActive = fs.existsSync(active);
+      if (hadActive) fs.copyFileSync(active, path.join(backupDir, psiphonServers.LIST_FILE));
+      // Swap, with the publication time as the file's mtime.
+      this._progress(id, 'swapping');
+      psiphonServers.installList(dest, active, publishedMs);
+      swapped = true;
+      // Health: the new list unpacks to a verified entries file
+      // with at least the entry floor.
+      this._progress(id, 'health');
+      const entriesPath = psiphonServers.entriesFile(activeDir, this._psiphonSigningKey);
+      if (!entriesPath) throw new Error('health-entries-missing');
+      const count = psiphonServers.entryCount(fs.readFileSync(entriesPath, 'utf8'));
+      if (count < psiphonServers.MINIMUM_ENTRIES) throw new Error('health-entries-too-few');
+      this._progress(id, 'done');
+      return {
+        ok: true, changed: true, from: fromTag, to: toTag,
+        verification: 'psiphon-signature', entries: verified.count,
+      };
+    } catch (e) {
+      const reason = String((e && e.message) || e);
+      let restored = false;
+      if (swapped && backupDir) {
+        try {
+          const bak = path.join(backupDir, psiphonServers.LIST_FILE);
+          if (hadActive && fs.existsSync(bak)) {
+            fs.copyFileSync(bak, active);
+            // Restore the old publication time too, so freshness
+            // comparisons keep meaning what they meant.
+            const bakAt = fs.statSync(bak).mtime;
+            try { fs.utimesSync(active, bakAt, bakAt); } catch (_) { /* advisory */ }
+          } else if (!hadActive) {
+            fs.rmSync(active, { force: true });
+          }
+          // The entries file must follow the restored list.
+          try { fs.rmSync(path.join(activeDir, psiphonServers.ENTRIES_MARK_FILE), { force: true }); } catch (_) { /* ignore */ }
+          psiphonServers.entriesFile(activeDir, this._psiphonSigningKey);
+          restored = true;
+        } catch (_) { restored = false; }
+      }
+      if (swapped) {
+        const failure = {
+          engineId: id, engineName: id, fromTag, toTag,
+          at: new Date().toISOString(), restored, reason,
+        };
+        try { this.store.set('updaterLastFailure', JSON.stringify(failure)); } catch (_) { /* ignore */ }
+        this._progress(id, 'failed', reason);
+        await this.showDisruptionDialog(id, restored).catch(() => {});
+      }
+      throw e;
+    } finally {
+      try { fs.rmSync(runDir, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+    }
+  }
 }
 
-module.exports = { CoreUpdater, ENGINES, engineById, parseChecksumFile, parseVersionOutput, pickAsset, compareVersions, sha256Of };
+module.exports = { CoreUpdater, ENGINES, engineById, parseChecksumFile, parseVersionOutput, pickAsset, compareVersions, sha256Of, parseHttpHeaders, PSIPHON_SERVERS_ID };

@@ -9,6 +9,11 @@
  *   vendor/yt-dlp/yt-dlp.exe   (yt-dlp)
  *   vendor/ffmpeg/ffmpeg.exe, ffprobe.exe (merging)
  *   vendor/aria2/aria2c.exe    (aria2 - multi-connection downloads)
+ *   vendor/psiphon_servers.dat (+ .stamp) - Psiphon's signed server
+ *     list, bundled so the first Psiphon connection does not depend
+ *     on downloading it (6.1.45). Unlike the engines it is not
+ *     pinned: every fetch takes the newest list Psiphon publishes
+ *     and verifies its signature before it lands in vendor/.
  * Run: node scripts/fetch-binaries.js
  *
  * Reproducibility (MAJOR-1, round 25): every engine is pinned to a
@@ -231,6 +236,37 @@ async function main() {
     { rel: 'aria2/aria2c.exe', full: path.join(vendor, 'aria2', 'aria2c.exe') },
   ]));
   console.log('aria2 ok (sha256 verified)');
+
+  // 5) Psiphon server list (6.1.45) - the newest signed list from
+  //    Psiphon's official URL, verified (signature + entry floor)
+  //    before it lands in vendor/, with its publication time
+  //    (Last-Modified) written to the stamp beside it.
+  const psiphonServers = require('../src/psiphon-servers');
+  const listTmp = path.join(tmp, 'psiphon_servers.dat');
+  const headersTmp = path.join(tmp, 'psiphon_servers.headers');
+  console.log('downloading', psiphonServers.LIST_URL);
+  execFileSync('curl.exe', curlArgs(['--max-time', '180', '-D', headersTmp, '-o', listTmp, psiphonServers.LIST_URL]), { stdio: 'inherit' });
+  const verifiedList = psiphonServers.verify(fs.readFileSync(listTmp));
+  const headers = fs.readFileSync(headersTmp, 'utf8');
+  const lm = /^last-modified:\s*(.+)$/im.exec(headers);
+  const publishedMs = lm ? Date.parse(lm[1]) : NaN;
+  if (!Number.isFinite(publishedMs)) throw new Error('psiphon server list: no Last-Modified header');
+  const listDest = path.join(vendor, psiphonServers.LIST_FILE);
+  const stampDest = path.join(vendor, psiphonServers.STAMP_FILE);
+  fs.copyFileSync(listTmp, listDest);
+  fs.writeFileSync(stampDest, String(Math.floor(publishedMs / 1000)) + '\n');
+  engines.push({
+    name: 'psiphon_servers',
+    repo: 'Psiphon-Inc/psiphon-tunnel-core',
+    tag: new Date(publishedMs).toISOString().slice(0, 10),
+    asset: 'server_list_compressed',
+    url: psiphonServers.LIST_URL,
+    files: [
+      { path: psiphonServers.LIST_FILE, sha256: sha256Of(listDest) },
+      { path: psiphonServers.STAMP_FILE, sha256: sha256Of(stampDest) },
+    ],
+  });
+  console.log(`psiphon_servers ok (signature verified, ${verifiedList.count} entries, published ${new Date(publishedMs).toISOString()})`);
 
   fs.rmSync(tmp, { recursive: true, force: true });
 
