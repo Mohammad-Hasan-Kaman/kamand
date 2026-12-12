@@ -205,6 +205,8 @@ function isSoftWall(msg, youtube) {
  *   - HTTP 451, any host: the egress is geo-blocked (TikTok).
  *   - HTTP 403 on a Reddit host (reddit.com, v.redd.it,
  *     old.reddit.com): Reddit 403s the egress (r24 15/18).
+ *   - HTTP 403 on an X host (x.com, twitter.com): X 403s the
+ *     WARP-IR tunnel egress on metadata (6.1.49, below).
  *   - HTTP 403 with a location marker ('not available in your
  *     country/region', 'unavailable for legal reasons', 'geo'):
  *     the destination says so itself.
@@ -222,6 +224,16 @@ function isEgressRejection(msg, url) {
   let host = '';
   try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
   if (/(^|\.)reddit\.com$/.test(host) || host === 'v.redd.it' || host === 'old.reddit.com') return true;
+  // 6.1.49: X 403s the WARP-IR tunnel egress on metadata
+  // ("Unable to download JSON metadata: HTTP Error 403" -
+  // probed live 2026-12-12 on tweet 2131687745214914763: the
+  // direct route served it, the tunnel egress 403'd, exactly
+  // the owner's final-test error). The bare 403 was terminal
+  // in the ladder, so the working direct route was never
+  // tried; it is an egress refusal, like Reddit's, and earns
+  // the rest of the ladder (system proxy, direct, Psiphon).
+  if (host === 'x.com' || host === 'twitter.com'
+    || host.endsWith('.x.com') || host.endsWith('.twitter.com')) return true;
   // Round 29 (6.1.42): Mixcloud, Streamable and Audius 403 the
   // WARP-IR egress as a class (probed live 2026-12-11: 403 under
   // every impersonation; the Psiphon chain's Romania exit
@@ -3018,6 +3030,7 @@ class YtdlpService extends EventEmitter {
   _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant, omitChunkSize) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
+    const isVideoOnly = job.kind === 'video' && !!job.videoOnly;
     // Round 29 (6.1.42): per-site impersonation (see impersonationForUrl).
     const imp = impersonationForUrl(job.url);
     const normMode = (m, legacyOff) => (m === 'disabled' || legacyOff ? 'disabled' : 'separate');
@@ -3090,9 +3103,13 @@ class YtdlpService extends EventEmitter {
       // on the plain template that source IS the video file the
       // user already has, so taking the sound would eat the
       // video. The tag keeps the two files side by side.
+      // 6.1.49: a video-only job's file carries a [video] tag
+      // for the same reason - the silent picture must never
+      // land on (or be mistaken for) the plain video file.
       '-o', path.join(outDir, '%(title)s [%(id)s]', qualityVariant
         ? `%(title)s [%(id)s] [${parseInt(qualityVariant, 10)}p].%(ext)s`
         : isAudio ? '%(title)s [%(id)s] [audio].%(ext)s'
+        : isVideoOnly ? '%(title)s [%(id)s] [video].%(ext)s'
         : '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),
@@ -3138,7 +3155,18 @@ class YtdlpService extends EventEmitter {
     if (dlUrl) {
       // Resolved direct file (Aparat): the URL IS the file; no format
       // selection applies. Audio jobs still extract the audio track.
-      if (isAudio) {
+      if (isVideoOnly) {
+        // 6.1.49: video-only (owner's order) - the picture
+        // without the sound, on every popular platform. A
+        // separate video stream when served, the muxed file
+        // otherwise; the verifier strips any sound track the
+        // landed file still carries (see _verifyYtOutput).
+        const cap = parseInt(job.maxHeight, 10) || 0;
+        args.push('-f', job.directManifest
+          ? (cap ? `bestvideo[height<=${cap}]/best` : 'bestvideo/best')
+          : 'best',
+          '--remux-video', 'mp4', '--postprocessor-args', 'ffmpeg:-an');
+      } else if (isAudio) {
         args.push('-f', job.directManifest ? 'bestaudio/best' : 'best',
           '--extract-audio', '--audio-format', 'm4a',
           '--audio-quality', '0', '-x');
@@ -3166,6 +3194,16 @@ class YtdlpService extends EventEmitter {
       args.push('-f', isAudiusUrl(job.url) ? 'best' : 'bestaudio[ext=m4a]/bestaudio/best',
         '--extract-audio', '--audio-format', 'm4a',
         '--audio-quality', '0', '-x');
+    } else if (isVideoOnly) {
+      // 6.1.49: see the direct-file branch above. The height
+      // cap is the playlist picker's; a detail-page job asks
+      // for the best picture, like audio-only asks for the
+      // best sound.
+      const cap = parseInt(job.maxHeight, 10) || 0;
+      args.push('-f', cap
+        ? `bestvideo[height<=${cap}][ext=mp4]/bestvideo[height<=${cap}]/best[height<=${cap}]/best`
+        : 'bestvideo[ext=mp4]/bestvideo/best',
+        '--remux-video', 'mp4', '--postprocessor-args', 'ffmpeg:-an');
     } else if (job.formatId && job.formatId !== 'best') {
       // Round 26 (6.1.41): the trailing '/best' silently
       // downloaded the best quality whenever the picked
@@ -5358,6 +5396,39 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * Strip the sound track from a landed video-only file
+   * (6.1.49): stream-copy the video into a sibling temp file
+   * with the bundled ffmpeg, re-probe it (video present, no
+   * audio, real duration), then swap it over the original.
+   * False on every doubt - the original stays untouched.
+   */
+  _stripAudioTrack(file) {
+    return new Promise((resolve) => {
+      const dir = this.ffmpegDir();
+      if (!dir) { resolve(false); return; }
+      const exe = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+      if (!fs.existsSync(exe)) { resolve(false); return; }
+      const tmp = `${file}.silent${path.extname(file) || '.mp4'}`;
+      try { fs.rmSync(tmp, { force: true }); } catch (_) { /* ignore */ }
+      execFile(exe, ['-v', 'error', '-y', '-i', file, '-map', '0:v', '-c', 'copy', '-an', tmp],
+        { windowsHide: true, timeout: 300000, maxBuffer: 4 * 1024 * 1024 },
+        async (err) => {
+          const drop = () => { try { fs.rmSync(tmp, { force: true }); } catch (_) { /* ignore */ } };
+          if (err) { drop(); resolve(false); return; }
+          const probe = await this._probeMedia(tmp).catch(() => null);
+          if (!probe || !probe.hasVideo || probe.hasAudio || !(probe.duration > 0)) {
+            drop(); resolve(false); return;
+          }
+          try { fs.renameSync(tmp, file); } catch (_) {
+            try { fs.copyFileSync(tmp, file); drop(); }
+            catch (_) { resolve(false); return; }
+          }
+          resolve(true);
+        });
+    });
+  }
+
+  /**
    * Find a landed file by video id (v6.1.3 fix, TikTok/SoundCloud
    * 2026-12-02): when yt-dlp's stdout path is unusable - a title
    * outside the console codepage prints as '?' or U+FFFD, so the
@@ -5593,7 +5664,9 @@ class YtdlpService extends EventEmitter {
         const exact = rest.filter((m) => m.stem.endsWith(`[${want}p]`));
         if (exact.length) return largestRest(exact).path;
       }
-      const base = rest.filter((m) => !tagRe.test(m.stem));
+      // 6.1.49: [audio]/[video] tagged files are other kinds'
+      // products, never the plain base a video job judges.
+      const base = rest.filter((m) => !tagRe.test(m.stem) && !/\s\[(audio|video)\]$/.test(m.stem));
       if (base.length) return largestRest(base).path;
       return largestRest(rest).path;
     }
@@ -5634,7 +5707,10 @@ class YtdlpService extends EventEmitter {
   }
 
   async _existingMediaProbe(job, outDir) {
-    if (!job || job.kind !== 'video') return null;
+    // 6.1.49: a video-only job never skips on the plain file -
+    // the silent picture is its own tagged file, and the
+    // height probe cannot tell it from the full download.
+    if (!job || job.kind !== 'video' || job.videoOnly) return null;
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return null;
@@ -5717,7 +5793,7 @@ class YtdlpService extends EventEmitter {
    * matches the label the picker showed.
    */
   async _qualityVariantForDownload(job, outDir, shared) {
-    if (!job || job.kind !== 'video') return 0;
+    if (!job || job.kind !== 'video' || job.videoOnly) return 0;
     const want = parseInt(job.requestedHeight, 10)
       || parseInt(job.maxHeight, 10) || 0;
     if (want <= 0) return 0;
@@ -6077,6 +6153,21 @@ class YtdlpService extends EventEmitter {
           if (audioPart && probe.hasVideo && !probe.hasAudio) {
             return failIncomplete('the merged file is missing its sound track');
           }
+        }
+        if (job.kind === 'video' && job.videoOnly && probe.hasVideo && probe.hasAudio) {
+          // 6.1.49: a muxed source (Instagram's single file, a
+          // TikTok/Facebook combined format) lands with its
+          // sound still on - the remuxer skips a file already
+          // in mp4, so its -an never ran. Strip here with the
+          // bundled ffmpeg (stream copy, no re-encode): the
+          // job asked for the picture only, so a file that
+          // still carries sound is not done.
+          const stripped = await this._stripAudioTrack(file);
+          if (!stripped) {
+            return failIncomplete('the video-only file still carries its sound track');
+          }
+          size = stat(file);
+          if (size <= 0) return failIncomplete('the downloaded file is empty');
         }
       }
     }

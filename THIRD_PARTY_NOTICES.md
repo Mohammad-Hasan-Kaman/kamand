@@ -33,6 +33,8 @@ modified; the distributed executables are the official release binaries.
 ---
 
 ## Aether — CluvexStudio/Aether
+- **Version:** v2.5.0 (official release binary, SHA-256 verified against
+  the checksum file the release publishes)
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
 - **Repository:** https://github.com/CluvexStudio/Aether
 - **Used for:** censorship-circumvention tunnel core (automatic WARP route).

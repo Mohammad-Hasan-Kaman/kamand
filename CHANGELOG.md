@@ -4,6 +4,41 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.50] - 2026-12-12
+
+- Aether core updated to v2.5.0 (official release binary,
+  SHA-256 verified against the checksum the release
+  publishes). The Psiphon chain and the bundled signed
+  server list keep working through the new core; the
+  in-app updater recognises the new version. Default
+  routing is unchanged.
+- "Only audio" / "Only picture" now cover all 16 curated
+  popular platforms wherever the option means something:
+  Spotify and Apple Music gained "Only picture" (the
+  download is a matched YouTube video), SoundCloud keeps
+  audio only (a track has no picture), and Google Play /
+  GitHub have neither (an APK / release files are not
+  media).
+
+## [6.1.49] - 2026-12-12
+
+- X downloads no longer die on the tunnel egress's 403. X
+  refuses the WARP-IR exit on metadata ("Unable to download
+  JSON metadata: HTTP Error 403") while the direct route
+  serves the same tweet; the bare 403 used to be terminal in
+  the route ladder, so the working route was never tried. An
+  X 403 is now an egress refusal like Reddit's and earns the
+  rest of the ladder (system proxy, direct, Psiphon).
+- "Only audio" and "Only picture" on every popular video
+  platform. The unified detail page carries both buttons for
+  YouTube, Instagram, TikTok, Pinterest, X, LinkedIn,
+  Facebook, Twitch, Aparat, Telegram and Reddit (pick-list
+  cards and playlists included); a separate stream downloads
+  when the platform serves one, and ffmpeg separates the
+  track from the muxed file when it does not. Audio files
+  land with an [audio] tag, silent pictures with a [video]
+  tag, so neither can eat or impersonate the full download.
+
 ## [6.1.48] - 2026-12-12
 
 - Audio-only downloads work for Pinterest videos (and Instagram

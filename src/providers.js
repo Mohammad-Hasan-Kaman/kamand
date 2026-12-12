@@ -22,10 +22,10 @@ const PROVIDERS = [
     nameKey: 'platformYouTube',
     noteKey: 'noteYouTube',
     hosts: ['youtube.com', 'youtu.be', 'music.youtube.com', 'youtube-nocookie.com'],
-    features: ['featSearch', 'featPlaylists', 'featChannels', 'featSubtitles', 'featQualities', 'featAudio'],
+    features: ['featSearch', 'featPlaylists', 'featChannels', 'featSubtitles', 'featQualities', 'featAudio', 'featVideoOnly'],
     capabilities: {
       search: true, playlists: true, subtitles: true, thumbnail: true,
-      qualities: true, audioExtract: true, collections: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: true,
     },
   },
   {
@@ -38,10 +38,10 @@ const PROVIDERS = [
     // then received this platform's identity AND its saved sign-in
     // (v5.0.4 team review).
     hostPattern: /(^|\.)pinterest\.[a-z]{2,3}(\.[a-z]{2})?$/,
-    features: ['featBoards', 'featImages', 'featQualities', 'featChannels', 'featAudio'],
+    features: ['featBoards', 'featImages', 'featQualities', 'featChannels', 'featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: true, images: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: true, images: true,
     },
   },
   {
@@ -49,10 +49,10 @@ const PROVIDERS = [
     nameKey: 'platformInstagram',
     noteKey: 'noteInstagram',
     hosts: ['instagram.com'],
-    features: ['featCarousel', 'featImages', 'featStories', 'featLogin', 'featAudio'],
+    features: ['featCarousel', 'featImages', 'featStories', 'featLogin', 'featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: false, audioExtract: true, collections: true, images: true,
+      qualities: false, audioExtract: true, videoOnly: true, collections: true, images: true,
       loginMayBeRequired: true,
     },
   },
@@ -61,10 +61,10 @@ const PROVIDERS = [
     nameKey: 'platformTikTok',
     noteKey: 'noteTikTok',
     hosts: ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
-    features: ['featChannels', 'featQualities', 'featAudio', 'featImages'],
+    features: ['featChannels', 'featQualities', 'featAudio', 'featVideoOnly', 'featImages'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: true, images: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: true, images: true,
     },
   },
   {
@@ -72,10 +72,10 @@ const PROVIDERS = [
     nameKey: 'platformX',
     noteKey: 'noteX',
     hosts: ['x.com', 'twitter.com'],
-    features: ['featChannels', 'featQualities', 'featAudio', 'featImages'],
+    features: ['featChannels', 'featQualities', 'featAudio', 'featVideoOnly', 'featImages'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: true, images: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: true, images: true,
     },
   },
   {
@@ -114,10 +114,10 @@ const PROVIDERS = [
     id: 'spotify',
     nameKey: 'svcSpotify',
     hosts: ['open.spotify.com', 'spotify.com', 'play.spotify.com'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -126,10 +126,10 @@ const PROVIDERS = [
     id: 'applemusic',
     nameKey: 'svcAppleMusic',
     hosts: ['music.apple.com'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -140,10 +140,10 @@ const PROVIDERS = [
     id: 'linkedin',
     nameKey: 'svcLinkedin',
     hosts: ['linkedin.com', 'lnkd.in'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: false, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -151,10 +151,10 @@ const PROVIDERS = [
     id: 'facebook',
     nameKey: 'svcFacebook',
     hosts: ['facebook.com', 'fb.com', 'fb.watch'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: false, audioExtract: false, collections: false,
+      qualities: false, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -164,10 +164,10 @@ const PROVIDERS = [
     id: 'twitch',
     nameKey: 'svcTwitch',
     hosts: ['twitch.tv'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -175,7 +175,7 @@ const PROVIDERS = [
     id: 'soundcloud',
     nameKey: 'svcSoundcloud',
     hosts: ['soundcloud.com'],
-    features: [],
+    features: ['featAudio'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
       qualities: true, audioExtract: true, collections: false,
@@ -187,10 +187,10 @@ const PROVIDERS = [
     id: 'aparat',
     nameKey: 'svcAparat',
     hosts: ['aparat.com'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -198,10 +198,10 @@ const PROVIDERS = [
     id: 'telegram',
     nameKey: 'svcTelegram',
     hosts: ['t.me', 'telegram.me'],
-    features: [],
+    features: ['featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: false, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
     },
   },
   {
@@ -214,10 +214,10 @@ const PROVIDERS = [
     id: 'reddit',
     nameKey: 'svcReddit',
     hosts: ['reddit.com', 'redd.it'],
-    features: ['featLogin'],
+    features: ['featLogin', 'featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: false, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: false, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
       loginMayBeRequired: true,
     },
   },
@@ -232,10 +232,10 @@ const PROVIDERS = [
     id: 'vimeo',
     nameKey: 'svcVimeo',
     hosts: ['vimeo.com'],
-    features: ['featLogin'],
+    features: ['featLogin', 'featAudio', 'featVideoOnly'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: true, collections: false,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
       loginMayBeRequired: true,
     },
   },
@@ -246,10 +246,10 @@ const FALLBACK = {
   nameKey: 'platformWeb',
   noteKey: 'noteWeb',
   hosts: [],
-  features: ['featQualities', 'featPlaylists', 'featAudio'],
+  features: ['featQualities', 'featPlaylists', 'featAudio', 'featVideoOnly'],
   capabilities: {
     search: false, playlists: true, subtitles: true, thumbnail: true,
-    qualities: true, audioExtract: true, collections: true, images: true,
+    qualities: true, audioExtract: true, videoOnly: true, collections: true, images: true,
   },
 };
 

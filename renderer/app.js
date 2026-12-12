@@ -594,6 +594,11 @@ function enqueue(input) {
     // ladder, not one file - the engine must pick video+audio
     // from it instead of '-f best' (src/yt.js).
     ...(input.directManifest ? { directManifest: true } : {}),
+    // 6.1.49: video-only (the picture without the sound) rides
+    // the job like directManifest does - enqueue builds the job
+    // field by field, so the flag must be named here and in the
+    // pump's IPC payload or the engine never sees it.
+    ...(input.videoOnly ? { videoOnly: true } : {}),
     ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     // Round 7: the IG post page (item 3 - the engine re-downloads
     // from it when a file lands silent) and the Play bundle parts
@@ -810,6 +815,7 @@ async function pump() {
             parts: j.parts || undefined,
             pkg: j.pkg || undefined,
             directManifest: j.directManifest || undefined,
+            videoOnly: j.videoOnly || undefined,
             sourceUrl: j.sourceUrl || undefined,
           }, j.route);
         } catch (e) {
@@ -1820,6 +1826,14 @@ function mountPreview(mount, info, sourceUrl) {
   const scLabel = scKind === 'playlist' ? (T.scPlaylist || '') : (scKind === 'track' ? (T.scTrack || '') : '');
   const quals = (info.qualities || []).slice();
   const hasQualityChoice = quals.some((q) => (q.height || 0) > 0);
+  // 6.1.49/6.1.50: «only picture» joins «only audio» on every
+  // popular platform's detail page (owner's order: all 16
+  // curated tiles). A Spotify/Apple Music match IS a YouTube
+  // video, so its picture can be taken silent. A SoundCloud
+  // track has no picture track at all, so the button stays
+  // off there; Google Play (an APK) and GitHub (release
+  // files) have no media card to put either button on.
+  const hasVideoContent = !scKind && platform !== 'soundcloud';
   wrap.innerHTML = `
     <div class="preview-media">${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}</div>
     <div class="preview-main">
@@ -1856,6 +1870,7 @@ function mountPreview(mount, info, sourceUrl) {
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
+        ${hasVideoContent ? `<button class="btn" data-role="video">${esc(T.videoOnly)}</button>` : ''}
         ${info.directMap ? '' : `<button class="btn" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button>`}
       </div>
     </div>`;
@@ -2015,6 +2030,11 @@ function mountPreview(mount, info, sourceUrl) {
     toastEnqueued(enqueue({ ...base(), kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly, sizeCap: (info.audio && info.audio.size) || undefined, expectedTotal: (info.audio && info.audio.size) || undefined }));
     go('queue');
   });
+  const videoBtn = qs('[data-role="video"]', wrap);
+  if (videoBtn) videoBtn.addEventListener('click', () => {
+    toastEnqueued(enqueue({ ...base(), kind: 'video', formatId: 'video-only', videoOnly: true, formatLabel: T.videoOnly, subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled', thumbMode: 'disabled' }));
+    go('queue');
+  });
   // Copy direct link (v4.1): resolves the signed stream URL of the
   // currently chosen format through the engine (-g equivalent). The
   // URL is signed and expires - the toast says so. Not offered for
@@ -2140,6 +2160,7 @@ function mountPlaylist(mount, info, sourceUrl) {
       <label class="check-line"><input type="checkbox" data-role="thumb" ${cfg.downloadThumb ? 'checked' : ''}> <span>${esc(T.thumbOptIn || '')}</span></label>
       <span class="grow"></span>
       <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
+      ${plScKind === 'playlist' ? '' : `<button class="btn" data-role="video">${esc(T.videoOnly)}</button>`}
       <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
     </div>
     <div class="list" data-role="entries"></div>`;
@@ -2196,7 +2217,9 @@ function mountPlaylist(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
-  const enqueueSelected = (audioOnly) => {
+  const enqueueSelected = (mode) => {
+    const audioOnly = mode === 'audio';
+    const videoOnly = mode === 'video-only';
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
     // The playlist's own folder (r7c, #26): every picked item lands
     // in its own content folder under the playlist's folder, under
@@ -2214,7 +2237,8 @@ function mountPlaylist(mount, info, sourceUrl) {
       const j = enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
         platform, kind: audioOnly ? 'audio' : 'video',
-        formatId: audioOnly ? 'audio' : 'best', playlistId: pid,
+        formatId: audioOnly ? 'audio' : (videoOnly ? 'video-only' : 'best'), playlistId: pid,
+        ...(videoOnly ? { videoOnly: true } : {}),
         // Round 25, A3: the row's numeric video id. Without
         // it the engine's skip/variant probe has no id for an
         // Aparat URL (_youTubeIdFromUrl rescues nothing here),
@@ -2226,8 +2250,8 @@ function mountPlaylist(mount, info, sourceUrl) {
         duration: parseFloat(b.dataset.duration) || 0,
         subDir: plDir, thumbMode: plThumb,
         maxHeight: audioOnly ? 0 : mh,
-        formatLabel: audioOnly ? T.audioOnly : (mh ? `${mh}p` : T.qualityBest),
-        ...(audioOnly ? { subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled' } : {}),
+        formatLabel: audioOnly ? T.audioOnly : (videoOnly ? T.videoOnly : (mh ? `${mh}p` : T.qualityBest)),
+        ...((audioOnly || videoOnly) ? { subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled' } : {}),
       });
       if (j && !dupJobs.has(j)) n++;
     }
@@ -2237,7 +2261,9 @@ function mountPlaylist(mount, info, sourceUrl) {
     else { toast(T.alreadyInQueue); go('queue'); }
   };
   qs('[data-role="go"]', wrap).addEventListener('click', () => enqueueSelected(false));
-  qs('[data-role="audio"]', wrap).addEventListener('click', () => enqueueSelected(true));
+  qs('[data-role="audio"]', wrap).addEventListener('click', () => enqueueSelected('audio'));
+  const plVideoBtn = qs('[data-role="video"]', wrap);
+  if (plVideoBtn) plVideoBtn.addEventListener('click', () => enqueueSelected('video-only'));
 }
 
 /**
@@ -2358,7 +2384,7 @@ function mountIg(mount, info, sourceUrl) {
           <select data-role="quality">
             ${vers.map((v, vi) => `<option value="${vi}">${esc(`${v.width}×${v.height}`)}</option>`).join('')}
           </select></label></span>` : ''}
-        ${item.kind === 'video' ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}</button></span>` : ''}
+        ${item.kind === 'video' ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button></span>` : ''}
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2383,6 +2409,30 @@ function mountIg(mount, info, sourceUrl) {
         url: (ver && ver.url) || item.url, title: info.title || info.uploader || 'Instagram',
         platform: 'instagram', thumb: item.thumb || info.thumb,
         kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly,
+        sourceId: info.code || info.id || undefined,
+        sourceUrl: sourceUrl || info.url || '',
+        subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
+        thumbMode: 'disabled',
+      }));
+      go('queue');
+    });
+  });
+  // 6.1.49: video-only for a video slide - the same direct
+  // file, downloaded as a video job the engine strips the
+  // sound from (see _verifyYtOutput).
+  qsAll('[data-role="video"]', list).forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const rowEl = btn.closest('.row-item');
+      const box = rowEl ? qs('input[type="checkbox"]', rowEl) : null;
+      const item = box ? info.items[Number(box.dataset.i)] : null;
+      if (!item || item.kind !== 'video') return;
+      const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+      const ver = sel && item.versions ? item.versions[Number(sel.value)] : null;
+      toastEnqueued(enqueue({
+        url: (ver && ver.url) || item.url, title: info.title || info.uploader || 'Instagram',
+        platform: 'instagram', thumb: item.thumb || info.thumb,
+        kind: 'video', formatId: 'video-only', videoOnly: true, formatLabel: T.videoOnly,
         sourceId: info.code || info.id || undefined,
         sourceUrl: sourceUrl || info.url || '',
         subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
@@ -2510,7 +2560,7 @@ function mountPin(mount, info, sourceUrl) {
             <option value="best">${esc(bestLabel)}</option>
             ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc((q.height || 0) > 0 ? q.height + 'p' : (T.qualityBest || '')) + (q.size ? ' \u00b7 ' + esc(fmtBytes(q.size / 1024)) : '')}</option>`).join('')}
           </select></label></span>` : ''}
-        ${isVideo ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}${item.audio && item.audio.size ? ' \u00b7 ' + esc(fmtBytes(item.audio.size / 1024)) : ''}</button></span>` : ''}
+        ${isVideo ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}${item.audio && item.audio.size ? ' \u00b7 ' + esc(fmtBytes(item.audio.size / 1024)) : ''}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button></span>` : ''}
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2534,6 +2584,25 @@ function mountPin(mount, info, sourceUrl) {
         url: info.url || sourceUrl, title: info.title, platform: plat,
         thumb: item.thumb || info.thumb, kind: 'audio', formatId: 'audio',
         formatLabel: T.audioOnly, duration: item.duration || info.duration || 0,
+        sourceId: info.id || undefined,
+        subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
+        thumbMode: 'disabled',
+      }));
+      go('queue');
+    });
+  });
+  // 6.1.49: video-only for the pin's video, same job shape as
+  // the plain preview's button.
+  qsAll('[data-role="video"]', list).forEach((btn, vi) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const item = (info.items || []).filter((it) => it.kind === 'video')[vi];
+      if (!item) return;
+      toastEnqueued(enqueue({
+        url: info.url || sourceUrl, title: info.title, platform: plat,
+        thumb: item.thumb || info.thumb, kind: 'video', formatId: 'video-only',
+        videoOnly: true, formatLabel: T.videoOnly,
+        duration: item.duration || info.duration || 0,
         sourceId: info.id || undefined,
         subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
         thumbMode: 'disabled',
