@@ -30,7 +30,7 @@ const {
   YtdlpService, isEgressRejection, impersonationForUrl,
   isDirectImageUrl, isAudiusUrl, socketTimeoutForUrl,
 } = require('../src/yt');
-const { needsPsiphon } = require('../src/routes');
+const { refusesNormalEgress } = require('../src/routes');
 const TunnelManager = require('../src/tunnel');
 
 const BANDCAMP = 'https://desertraven.bandcamp.com/track/promise-of-the-father-original-mix-remaster-free-download';
@@ -42,19 +42,19 @@ const YOUTUBE = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 const TIKTOK = 'https://www.tiktok.com/@someone/video/1234567890123456789';
 const E403 = 'ERROR: HTTP Error 403: Forbidden';
 
-// --- item 2: needsPsiphon ---------------------------------------------
+// --- item 2: refusesNormalEgress ---------------------------------------------
 test('psiphon: the three probed hosts (and their subdomains) need Psiphon', () => {
   for (const u of [MIXCLOUD, 'https://mixcloud.com/x/y', 'https://sub.mixcloud.com/x',
     STREAMABLE, 'https://www.streamable.com/abc',
     AUDIUS, 'https://www.audius.co/x/y', 'https://discover.audius.co/x']) {
-    assert.equal(needsPsiphon(u), true, u + ' should need Psiphon');
+    assert.equal(refusesNormalEgress(u), true, u + ' should refuse the normal egress');
   }
 });
 
 test('psiphon: nothing else needs Psiphon', () => {
   for (const u of [YOUTUBE, TIKTOK, BANDCAMP, PNG,
     'https://mixcloud.org/x', 'https://notmixcloud.com/x', 'not a url', '']) {
-    assert.equal(needsPsiphon(u), false, u + ' should not need Psiphon');
+    assert.equal(refusesNormalEgress(u), false, u + ' should not refuse the normal egress');
   }
 });
 
@@ -149,14 +149,14 @@ test('image: a single-format PNG result shapes as image, not video', () => {
 
 test('image: the download ladder gate admits an egress refusal', () => {
   // The gate is `if (wall || egressRej)` in the close handler:
-  // a bare 403 on a needsPsiphon host must reach the route ladder
+  // a bare 403 on an egress-refusing host must reach the route ladder
   // (its Psiphon arm) even though it is not retryable.
   const fs = require('node:fs');
   const path = require('node:path');
   const ytSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   assert.ok(/if \(wall \|\| egressRej\) \{/.test(ytSrc), 'ladder gate does not admit egressRej');
-  assert.ok(/if \(routes\.needsPsiphon\(url\)\) return true;/.test(ytSrc),
-    'isEgressRejection does not consult needsPsiphon');
+  assert.ok(/if \(routes\.refusesNormalEgress\(url\)\) return true;/.test(ytSrc),
+    'isEgressRejection does not consult refusesNormalEgress');
 });
 
 // --- round 29 follow-up: Bandcamp socket timeout ----------------------

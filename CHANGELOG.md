@@ -4,6 +4,16 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.1] - 2026-12-12
+
+- The route ladder is now uniform for every platform, with no
+  exception: the normal connection first, then a country exit,
+  and only then the slower fallback chain. Streamable, Mixcloud
+  and Audius used to start on the fallback chain; they now walk
+  the same ladder as everyone else. A fetch that reaches the
+  alternate-egress steps is given the time those steps need to
+  come up instead of failing on the normal-route budget.
+
 ## [6.2.0] - 2026-12-12
 
 - A GitHub repository link now works: pasting the repo page
