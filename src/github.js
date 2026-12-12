@@ -11,8 +11,12 @@
  * and each asset downloads through the plain-file path
  * (src/files.js). A private repository answers 404 to anonymous
  * calls, which the UI states plainly instead of dressing up as a
- * media error; a public repo with no releases gets its own plain
- * sentence too (ghNoReleases), never the raw extractor error.
+ * media error. Beside the release files the card also offers
+ * the source code as one zip (6.2.2, the owner's order): the
+ * default branch on a repo card, the release's own tag on a
+ * release card - and a public repo with no releases at all
+ * still offers its source, with the plain ghNoReleases sentence
+ * as a note on the card instead of an error that blocks it.
  *
  * Pure module: URL parsing and response shaping only; the API call
  * lives in the main process.
@@ -145,13 +149,63 @@ function releasesListUrlFor(parsed) {
   return `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/releases?per_page=1`;
 }
 
+/** The repository endpoint: its answer carries default_branch,
+ * which the source-code zip of a repo card is named and built
+ * from. */
+function repoApiUrlFor(parsed) {
+  return `https://api.github.com/repos/${parsed.owner}/${parsed.repo}`;
+}
+
+/* A branch or tag as a file-name part: "feature/x" and "v1.2"
+ * become "feature-x" and "v1.2". */
+function sourceRefName(ref) {
+  return String(ref || '').replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * The source-code zip as one more card asset (6.2.2): the whole
+ * repository at one ref, from GitHub's own archive address (it
+ * redirects to the zip; the plain-file path follows). The name
+ * says what it is - <repo>-<ref>-source.zip - and `source: true`
+ * lets the card label the row in the user's language instead of
+ * showing only a file name. Size is unknown until it lands (0,
+ * hidden by the card). A missing ref yields null, never a
+ * guessed branch.
+ */
+/**
+ * The card header image (6.2.2): the repository's social
+ * preview (GitHub's og:image, 1200x630 like every other
+ * platform's cover), with the owner's avatar as the fallback
+ * the renderer's thumb chain already knows how to try. Both
+ * load through the app session, i.e. the app's own connection
+ * route, like every other thumbnail.
+ */
+function repoImage(parsed) {
+  return {
+    thumb: `https://opengraph.githubassets.com/1/${parsed.owner}/${parsed.repo}`,
+    thumbFallback: `https://github.com/${parsed.owner}.png?size=460`,
+  };
+}
+
+function sourceAsset(parsed, ref, isTag) {
+  if (!ref) return null;
+  const refPath = String(ref).split('/').map(encodeURIComponent).join('/');
+  return {
+    name: `${parsed.repo}-${sourceRefName(ref)}-source.zip`,
+    size: 0,
+    url: `https://github.com/${parsed.owner}/${parsed.repo}/archive/refs/${isTag ? 'tags' : 'heads'}/${refPath}.zip`,
+    source: true,
+  };
+}
+
 /**
  * Shape an API release object into the detail-page info object:
  * the asset list with the direct download URL of each file.
  * Assets without a download URL are dropped; a release with no
  * assets at all still shapes (the page can say so).
  */
-function parseRelease(json, pageUrl, parsed) {
+function parseRelease(json, pageUrl, parsed, source) {
   if (!json || typeof json !== 'object') return null;
   const assets = (Array.isArray(json.assets) ? json.assets : [])
     .filter((a) => a && a.name && a.browser_download_url)
@@ -160,9 +214,18 @@ function parseRelease(json, pageUrl, parsed) {
       size: Number(a.size) || 0,
       url: String(a.browser_download_url),
     }));
+  // The source zip rides after the release files (6.2.2): the
+  // caller passes the default branch's on a repo card; left
+  // undefined it is this release's own tag. An explicit null
+  // means no source row.
+  const src = source === undefined
+    ? sourceAsset(parsed, String(json.tag_name || parsed.tag || ''), true)
+    : source;
+  if (src && !assets.some((a) => a.name === src.name)) assets.push(src);
   return {
     type: 'github',
     title: `${parsed.owner}/${parsed.repo}`,
+    ...repoImage(parsed),
     name: String(json.name || json.tag_name || ''),
     tag: String(json.tag_name || parsed.tag || ''),
     url: pageUrl,
@@ -175,9 +238,30 @@ function parseRelease(json, pageUrl, parsed) {
  * detail-page info object, or null when the list is empty (the
  * repo exists but has no releases - the caller says so plainly).
  */
-function parseReleaseList(json, pageUrl, parsed) {
+function parseReleaseList(json, pageUrl, parsed, source) {
   if (!Array.isArray(json) || !json.length) return null;
-  return parseRelease(json[0], pageUrl, parsed);
+  return parseRelease(json[0], pageUrl, parsed, source);
+}
+
+/**
+ * Shape a repository with no releases (6.2.2): the card still
+ * opens, offers the default branch's source zip, and carries
+ * noReleases so the page can say plainly why there are no
+ * release files - a note, not the old blocking error.
+ */
+function parseSourceInfo(parsed, pageUrl, branch) {
+  const src = sourceAsset(parsed, branch, false);
+  if (!src) return null;
+  return {
+    type: 'github',
+    title: `${parsed.owner}/${parsed.repo}`,
+    ...repoImage(parsed),
+    name: '',
+    tag: '',
+    url: pageUrl,
+    assets: [src],
+    noReleases: true,
+  };
 }
 
 /**
@@ -197,6 +281,7 @@ function parseAssetInfo(parsed, pageUrl, releaseJson) {
   return {
     type: 'github',
     title: `${parsed.owner}/${parsed.repo}`,
+    ...repoImage(parsed),
     name: String((releaseJson && (releaseJson.name || releaseJson.tag_name)) || parsed.tag || ''),
     tag: String((releaseJson && releaseJson.tag_name) || parsed.tag || ''),
     url: pageUrl,
@@ -204,7 +289,7 @@ function parseAssetInfo(parsed, pageUrl, releaseJson) {
       name: parsed.file,
       size: hit ? (Number(hit.size) || 0) : 0,
       url: hit ? String(hit.browser_download_url) : canonical,
-    }],
+    }, sourceAsset(parsed, parsed.tag, true)].filter(Boolean),
   };
 }
 
@@ -256,7 +341,8 @@ function parseCurlOutput(raw) {
 const githubApi = {
   parseReleaseUrl, isReleaseUrl, parseRepoUrl, parseAssetUrl,
   parseGithubUrl, isGithubUrl, apiUrlFor, releasesListUrlFor,
-  parseRelease, parseReleaseList, parseAssetInfo,
+  repoApiUrlFor, sourceAsset, repoImage,
+  parseRelease, parseReleaseList, parseSourceInfo, parseAssetInfo,
   curlArgsFor, parseCurlOutput,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = githubApi;

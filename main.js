@@ -1663,18 +1663,39 @@ async function githubInfo(url) {
     const json = await ghFetch(github.apiUrlFor(parsed));
     return github.parseAssetInfo(parsed, url, json);
   }
+  // The source zip beside the release files (6.2.2): a repo
+  // card offers the default branch, which only the repository
+  // answer names; a release card offers its own tag and needs
+  // no extra call. A failed repository call degrades to the
+  // tag's source, never to a blocked card.
+  const branchSource = async () => {
+    const repo = await ghFetch(github.repoApiUrlFor(parsed));
+    return (repo && repo.default_branch)
+      ? github.sourceAsset(parsed, repo.default_branch, false)
+      : undefined;
+  };
   const json = await ghFetch(github.apiUrlFor(parsed));
-  if (json) return github.parseRelease(json, url, parsed);
+  if (json) {
+    return github.parseRelease(json, url, parsed,
+      parsed.kind === 'repo' ? await branchSource() : undefined);
+  }
   // A repo page / bare releases page whose latest-release call
   // 404ed: the list tells "no releases yet" (and a prerelease-only
   // repo, whose newest release is still a release) apart from a
-  // repo that is private or missing - each gets its own sentence.
+  // repo that is private or missing. No releases is no longer an
+  // error (6.2.2): the card opens on the source zip alone and
+  // says so in a note.
   if (!parsed.tag) {
     const list = await ghFetch(github.releasesListUrlFor(parsed));
     if (Array.isArray(list)) {
-      const info = github.parseReleaseList(list, url, parsed);
-      if (info) return info;
-      throw new Error('github-no-releases');
+      if (list.length) {
+        return github.parseReleaseList(list, url, parsed,
+          parsed.kind === 'repo' ? await branchSource() : undefined);
+      }
+      const repo = await ghFetch(github.repoApiUrlFor(parsed));
+      if (repo && repo.default_branch) {
+        return github.parseSourceInfo(parsed, url, repo.default_branch);
+      }
     }
   }
   // A private repo answers 404 to anonymous calls, exactly like a

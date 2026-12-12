@@ -1729,7 +1729,7 @@ function detailHeadHtml(info, platform, opts) {
   const badge = o.badge || T[P.getProvider(platform).nameKey] || platform;
   const thumb = o.thumb !== undefined ? o.thumb : info.thumb;
   return `<div class="preview card">
-    <div class="preview-media">${thumb ? `<img class="thumb-img thumb-pending" src="${esc(thumb)}" alt="">` : ''}</div>
+    <div class="preview-media">${thumb ? `<img class="thumb-img thumb-pending" src="${esc(thumb)}" alt=""${(o.thumbFallback || info.thumbFallback) ? ` data-fb="${esc(o.thumbFallback || info.thumbFallback)}"` : ''}>` : ''}</div>
     <div class="preview-main">
       <h3 class="preview-title bidi">${esc(o.title || info.title || '')}</h3>
       <div class="preview-meta">
@@ -2666,15 +2666,36 @@ function mountGithub(mount, info, sourceUrl) {
   const wrap = document.createElement('div');
   wrap.innerHTML = `
     ${detailHeadHtml(info, 'github', {
-      title: info.name || info.title, badge: T.ghFiles || 'GitHub', thumb: '',
+      title: info.name || info.title, badge: T.ghFiles || 'GitHub', thumb: info.thumb || '',
       itemsCount: (info.assets || []).length,
       extraMeta: `<span class="mono" dir="ltr">${esc(info.title)}</span>${info.tag ? `<span class="mono" dir="ltr">${esc(info.tag)}</span>` : ''}`,
     })}
     <div class="list" data-role="assets"></div>`;
   mount.appendChild(wrap);
+  // The header image (6.2.2): the repo's social preview, the
+  // owner's avatar behind it via data-fb, and a clean letter
+  // tile behind both - if neither loads, the tile remains
+  // instead of an empty box.
+  const media = qs('.preview-media', wrap);
+  if (media) {
+    media.classList.add('has-fallback');
+    const letter = document.createElement('div');
+    letter.className = 'preview-media-fallback';
+    letter.setAttribute('aria-hidden', 'true');
+    letter.textContent = String(info.title || '').split('/').pop().charAt(0).toUpperCase() || 'G';
+    media.prepend(letter);
+    armThumbTimeout(qs('img', media));
+  }
   wireSaveDirRow(wrap, 'github');
   const list = qs('[data-role="assets"]', wrap);
-  if (!(info.assets || []).length) {
+  // A repo with no releases (6.2.2): the plain sentence rides as
+  // a note above the source row instead of blocking the card.
+  if (info.noReleases) {
+    const row = document.createElement('div');
+    row.className = 'row-item';
+    row.innerHTML = `<span class="row-main"><span class="row-title">${esc(T.ghNoReleases || '')}</span></span>`;
+    list.appendChild(row);
+  } else if (!(info.assets || []).some((a) => !a.source)) {
     const row = document.createElement('div');
     row.className = 'row-item';
     row.innerHTML = `<span class="row-main"><span class="row-title">${esc(T.ghNoAssets || '')}</span></span>`;
@@ -2683,7 +2704,14 @@ function mountGithub(mount, info, sourceUrl) {
   for (const asset of info.assets || []) {
     const row = document.createElement('div');
     row.className = 'row-item';
-    row.innerHTML = `
+    // The source zip is labelled in the user's language (6.2.2),
+    // its file name as the row's meta line.
+    row.innerHTML = asset.source ? `
+      <span class="row-main">
+        <span class="row-title">${esc(T.ghSourceCode || asset.name)}</span>
+        <span class="row-meta"><span class="mono" dir="ltr">${esc(asset.name)}</span></span>
+      </span>
+      <button class="btn btn-small btn-primary" data-role="dl">${esc(T.download)}</button>` : `
       <span class="row-main">
         <span class="row-title mono" dir="ltr">${esc(asset.name)}</span>
         ${asset.size ? `<span class="row-meta"><span>${esc(fmtBytes(asset.size / 1024))}</span></span>` : ''}

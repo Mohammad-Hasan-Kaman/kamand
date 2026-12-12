@@ -369,6 +369,17 @@ textarea {
 /* ---------------- Preview (New Download) ---------------- */
 .preview { margin-top: 16px; display: flex; gap: 18px; align-items: flex-start; }
 .preview-media { flex: 0 0 340px; }
+/* GitHub card header (6.2.2): a letter tile sits behind the repo
+   image - visible while it loads and left behind cleanly if it
+   never does, instead of an empty box. */
+.preview-media.has-fallback { position: relative; aspect-ratio: 1200 / 630; }
+.preview-media.has-fallback img { position: relative; z-index: 1; }
+.preview-media-fallback {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  background: var(--bg-inset); border: 1px solid var(--border);
+  border-radius: var(--radius); color: var(--text-dim);
+  font-size: 64px; font-weight: 700;
+}
 .preview-media img { width: 100%; border-radius: var(--radius); border: 1px solid var(--border); display: block; background: var(--bg-inset); }
 .play-icon { width: 72px; height: 72px; border-radius: 16px; object-fit: cover; border: 1px solid var(--border); background: var(--bg-inset); }
 .preview-main { flex: 1; min-width: 0; }

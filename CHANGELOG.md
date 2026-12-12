@@ -4,6 +4,17 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.2] - 2026-12-12
+
+- The GitHub card now also offers the source code as one zip,
+  beside the release files: the default branch on a repository
+  card, the release's own tag on a release card. A repository
+  with no releases no longer stops at a message - its card
+  opens on the source zip and says plainly that there are no
+  release files yet. The card header also carries the
+  repository's preview image now, like every other platform,
+  with a clean letter tile behind it if the image cannot load.
+
 ## [6.2.1] - 2026-12-12
 
 - The route ladder is now uniform for every platform, with no

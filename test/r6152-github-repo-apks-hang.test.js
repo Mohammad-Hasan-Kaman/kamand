@@ -57,7 +57,9 @@ test('repo page resolves to the latest release, list tells no-releases apart', (
   }], 'u', parsed);
   assert.equal(info.type, 'github');
   assert.equal(info.title, 'lilawmir09/TubeGrab');
-  assert.equal(info.assets.length, 1);
+  // 6.2.2: the release file plus the tag's source zip.
+  assert.equal(info.assets.length, 2);
+  assert.equal(info.assets[1].name, 'TubeGrab-v1.2.1-source.zip');
 });
 
 test('direct release-file link parses and shapes, with and without the API', () => {
@@ -70,7 +72,9 @@ test('direct release-file link parses and shapes, with and without the API', () 
   assert.equal(GH.apiUrlFor(parsed),
     'https://api.github.com/repos/lilawmir09/TubeGrab/releases/tags/v1.2.1');
   const bare = GH.parseAssetInfo(parsed, url, null);
-  assert.equal(bare.assets.length, 1);
+  // 6.2.2: the named file plus the tag's source zip.
+  assert.equal(bare.assets.length, 2);
+  assert.equal(bare.assets[1].name, 'TubeGrab-v1.2.1-source.zip');
   assert.equal(bare.assets[0].name, 'TubeGrab-linux');
   assert.equal(bare.assets[0].size, 0);
   assert.equal(bare.assets[0].url, url);
@@ -208,7 +212,10 @@ test('wiring: main resolves repo links, renderer words the errors', () => {
   const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
   assert.ok(main.includes('github.parseGithubUrl(url)'));
   assert.ok(main.includes('github.isGithubUrl(url)'));
-  assert.ok(main.includes("throw new Error('github-no-releases')"));
+  // 6.2.2: no releases is a note on a source-only card, not a
+  // blocking error - the throw this line used to pin is gone.
+  assert.ok(!main.includes("throw new Error('github-no-releases')"));
+  assert.ok(main.includes('github.parseSourceInfo(parsed, url'));
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   assert.ok(app.includes('T.ghNoReleases'));
   assert.ok(app.includes('T.ghNoAssets'));
