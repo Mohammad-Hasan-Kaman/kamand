@@ -18,7 +18,7 @@
     "appId": "org.kamantube.app",
     "productName": "Kamand",
     "directories": {
-      "output": "dist_out"
+      "output": "E:/Kamand-build/dist_out"
     },
     "artifactName": "${productName}-Setup-${version}.${ext}",
     "files": [
