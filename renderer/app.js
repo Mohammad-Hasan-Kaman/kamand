@@ -1671,6 +1671,80 @@ qs('#history-clear').addEventListener('click', () => {
  * paste box was clutter on the front page.) */
 
 /* ------------------------------------------------------- preview ------ */
+/* One detail page for every platform (6.1.48, owner's order): the
+ * YouTube preview card - cover image, title, the specs the source
+ * actually carries, description, quality choice, audio-only, the
+ * save folder and the download button - is THE detail layout.
+ * Pick-list cards (a pin, an Instagram post, a playlist, a GitHub
+ * release) keep their item list under the same head instead of
+ * the old small pl-head, and every card carries the same
+ * save-folder row the platform page has. A field the platform
+ * does not provide simply does not render - that is the only
+ * difference left between platforms. */
+function saveDirRowHtml() {
+  return `<div class="pf-dir-row" data-role="dir-row">
+        <span class="note">${esc(T.pfDirLabel || '')}</span>
+        <span class="dir-path" data-role="dir-path"></span>
+        <button type="button" class="btn btn-small" data-role="dir-open">${esc(T.openFolder || '')}</button>
+        <button type="button" class="btn btn-small" data-role="dir-pick">${esc(T.change || '')}</button>
+        <button type="button" class="btn btn-small" data-role="dir-reset" hidden>${esc(T.pfDirDefault || '')}</button>
+      </div>`;
+}
+function wireSaveDirRow(wrap, platform) {
+  const row = qs('[data-role="dir-row"]', wrap);
+  if (!row || !platform) return;
+  if (!cfg.platformDirs) cfg.platformDirs = {};
+  const paint = () => {
+    const own = cfg.platformDirs[platform] || '';
+    qs('[data-role="dir-path"]', row).textContent = own || downloadsDir;
+    qs('[data-role="dir-reset"]', row).hidden = !own;
+  };
+  paint();
+  qs('[data-role="dir-open"]', row).addEventListener('click', () => {
+    K.openFolder(cfg.platformDirs[platform] || downloadsDir);
+  });
+  qs('[data-role="dir-pick"]', row).addEventListener('click', async () => {
+    const d = await K.pickDir();
+    if (!d) return;
+    cfg.platformDirs[platform] = d;
+    await K.settingSet('platformDirs', cfg.platformDirs);
+    paint();
+    if (curPlatform && curPlatform.id === platform) paintPfDirRow();
+  });
+  qs('[data-role="dir-reset"]', row).addEventListener('click', async () => {
+    delete cfg.platformDirs[platform];
+    await K.settingSet('platformDirs', cfg.platformDirs);
+    paint();
+    if (curPlatform && curPlatform.id === platform) paintPfDirRow();
+  });
+}
+function detailHeadHtml(info, platform, opts) {
+  const o = opts || {};
+  const badge = o.badge || T[P.getProvider(platform).nameKey] || platform;
+  const thumb = o.thumb !== undefined ? o.thumb : info.thumb;
+  return `<div class="preview card">
+    <div class="preview-media">${thumb ? `<img class="thumb-img thumb-pending" src="${esc(thumb)}" alt="">` : ''}</div>
+    <div class="preview-main">
+      <h3 class="preview-title bidi">${esc(o.title || info.title || '')}</h3>
+      <div class="preview-meta">
+        <span class="kind-badge">${esc(badge)}</span>
+        ${o.typeLabel ? `<span>${esc(o.typeLabel)}</span>` : ''}
+        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
+        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
+        ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
+        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
+        ${info.comments ? `<span>${esc(T.comments)}: ${fmtViews(info.comments)}</span>` : ''}
+        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
+        ${o.itemsCount ? `<span>${o.itemsCount} ${esc(T.items)}</span>` : ''}
+        ${o.extraMeta || ''}
+      </div>
+      ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
+      ${info.audio ? `<div class="preview-meta"><span>${esc(T.audioOnly)}: ${esc(info.audio.ext || '')}${info.audio.size ? ' \u00b7 ' + esc(fmtBytes(info.audio.size / 1024)) : ''}</span></div>` : ''}
+      ${saveDirRowHtml()}
+    </div>
+  </div>`;
+}
+
 /**
  * Renders fetched media info into `mount`.
  * info.type 'video'    -> quality picker + subtitle & placement options
@@ -1778,6 +1852,7 @@ function mountPreview(mount, info, sourceUrl) {
           </select></label>` : ''}
       </div>` : ''}
       ${info.thumb ? `<label class="check-line"><input type="checkbox" data-role="thumb" ${cfg.downloadThumb ? 'checked' : ''}> <span>${esc(T.thumbOptIn || '')}</span></label>` : ''}
+      ${saveDirRowHtml()}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
@@ -1786,6 +1861,7 @@ function mountPreview(mount, info, sourceUrl) {
     </div>`;
   mount.appendChild(wrap);
   armThumbTimeout(qs('.preview-media img', wrap));
+  wireSaveDirRow(wrap, platform);
 
   // Secondary options (subtitles, session use) start collapsed
   // behind one toggle (v4.8 declutter); the selects keep their
@@ -1983,15 +2059,18 @@ function mountFile(mount, url) {
   const wrap = document.createElement('div');
   wrap.className = 'preview card';
   wrap.innerHTML = `
+    <div class="preview-media"></div>
     <div class="preview-main">
       <h3 class="preview-title bidi">${esc(name)}</h3>
       <div class="preview-meta"><span class="kind-badge">${esc(T.typeFile || '')}</span></div>
       <p class="page-sub">${esc(T.fileDownloadNote || '')}</p>
+      ${saveDirRowHtml()}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
       </div>
     </div>`;
   mount.appendChild(wrap);
+  wireSaveDirRow(wrap, P.detect(url) || 'web');
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
     toastEnqueued(enqueue({ url, title: name, platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' }));
     go('queue');
@@ -2017,12 +2096,14 @@ function mountImage(mount, info, sourceUrl) {
         ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
       </div>
       ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
+      ${saveDirRowHtml()}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.imgDownload)}</span></button>
       </div>
     </div>`;
   mount.appendChild(wrap);
   armThumbTimeout(qs('.preview-media img', wrap));
+  wireSaveDirRow(wrap, platform);
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
     toastEnqueued(enqueue({
       url: info.url || sourceUrl, title: info.title, platform, thumb: info.thumb,
@@ -2041,17 +2122,11 @@ function mountPlaylist(mount, info, sourceUrl) {
   const wrap = document.createElement('div');
   const firstThumb = (info.entries && info.entries[0] && info.entries[0].thumb) || '';
   wrap.innerHTML = `
-    <div class="pl-head card">
-      ${firstThumb ? `<img class="thumb-img thumb-pending" src="${esc(firstThumb)}" alt="">` : ''}
-      <div>
-        <div class="pl-head-title bidi">${esc(info.title || T.playlistBadge)}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider(platform).nameKey] || platform)}</span>
-        ${plScKind ? `<span>${esc(plScKind === 'playlist' ? (T.scPlaylist || '') : (T.scTrack || ''))}</span>` : ''}
-        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
-        <span>${(info.entries || []).length} ${esc(T.items)}</span></div>
-        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
-      </div>
-    </div>
+    ${detailHeadHtml(info, platform, {
+      title: info.title || T.playlistBadge, thumb: firstThumb,
+      typeLabel: plScKind === 'playlist' ? (T.scPlaylist || '') : (plScKind === 'track' ? (T.scTrack || '') : ''),
+      itemsCount: (info.entries || []).length,
+    })}
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
@@ -2064,11 +2139,13 @@ function mountPlaylist(mount, info, sourceUrl) {
       </select>
       <label class="check-line"><input type="checkbox" data-role="thumb" ${cfg.downloadThumb ? 'checked' : ''}> <span>${esc(T.thumbOptIn || '')}</span></label>
       <span class="grow"></span>
+      <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
       <button class="btn btn-primary" data-role="go">${esc(T.downloadSelected)}</button>
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
-  armThumbTimeout(qs('.pl-head img', wrap));
+  armThumbTimeout(qs('.preview-media img', wrap));
+  wireSaveDirRow(wrap, platform);
   // The playlist quality is chosen here, for this playlist only
   // (v4.10) - it starts from best and is not remembered.
   const list = qs('[data-role="entries"]', wrap);
@@ -2119,7 +2196,7 @@ function mountPlaylist(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
-  qs('[data-role="go"]', wrap).addEventListener('click', () => {
+  const enqueueSelected = (audioOnly) => {
     const mh = parseInt(qs('[data-role="quality"]', wrap).value, 10) || 0;
     // The playlist's own folder (r7c, #26): every picked item lands
     // in its own content folder under the playlist's folder, under
@@ -2136,7 +2213,8 @@ function mountPlaylist(mount, info, sourceUrl) {
       picked++;
       const j = enqueue({
         url: b.dataset.url, title: b.dataset.title, thumb: b.dataset.thumb,
-        platform, kind: 'video', formatId: 'best', playlistId: pid,
+        platform, kind: audioOnly ? 'audio' : 'video',
+        formatId: audioOnly ? 'audio' : 'best', playlistId: pid,
         // Round 25, A3: the row's numeric video id. Without
         // it the engine's skip/variant probe has no id for an
         // Aparat URL (_youTubeIdFromUrl rescues nothing here),
@@ -2147,7 +2225,9 @@ function mountPlaylist(mount, info, sourceUrl) {
         playlistTitle: info.title || '', originUrl: sourceUrl, infoType: 'track',
         duration: parseFloat(b.dataset.duration) || 0,
         subDir: plDir, thumbMode: plThumb,
-        maxHeight: mh, formatLabel: mh ? `${mh}p` : T.qualityBest,
+        maxHeight: audioOnly ? 0 : mh,
+        formatLabel: audioOnly ? T.audioOnly : (mh ? `${mh}p` : T.qualityBest),
+        ...(audioOnly ? { subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled' } : {}),
       });
       if (j && !dupJobs.has(j)) n++;
     }
@@ -2155,7 +2235,9 @@ function mountPlaylist(mount, info, sourceUrl) {
     if (!picked) { toast(T.nothingSelected); return; }
     if (n) { toast(T.addedToQueue); go('queue'); }
     else { toast(T.alreadyInQueue); go('queue'); }
-  });
+  };
+  qs('[data-role="go"]', wrap).addEventListener('click', () => enqueueSelected(false));
+  qs('[data-role="audio"]', wrap).addEventListener('click', () => enqueueSelected(true));
 }
 
 /**
@@ -2176,6 +2258,7 @@ function mountPlay(mount, info, sourceUrl) {
   const files = Array.isArray(info.files) ? info.files : [];
   const multi = files.length > 1;
   wrap.innerHTML = `
+    <div class="preview-media">${info.icon ? `<img class="thumb-img" src="${esc(info.icon)}" alt="">` : ''}</div>
     <div class="preview-main">
       <h3 class="preview-title bidi">${esc(info.title || info.pkg)}</h3>
       <div class="preview-meta">
@@ -2186,14 +2269,15 @@ function mountPlay(mount, info, sourceUrl) {
         ${multi ? `<span>${files.length} ${esc(T.playParts || '')}</span>` : ''}
       </div>
       ${info.developer ? `<div class="preview-meta"><span class="bidi">${esc(info.developer)}</span></div>` : ''}
-      ${info.icon ? `<img class="play-icon" src="${esc(info.icon)}" alt="">` : ''}
       <p class="page-sub">${esc(T.playApkNote || '')}</p>
       ${multi ? `<p class="page-sub">${esc(T.playPartsNote || '')}</p>` : ''}
+      ${saveDirRowHtml()}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.downloadApk || '')}</span></button>
       </div>
     </div>`;
   mount.appendChild(wrap);
+  wireSaveDirRow(wrap, 'play');
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
     const folder = multi
       ? (FL.sanitizeFileName(`${info.title || info.pkg} [${info.pkg}]`) || info.pkg)
@@ -2238,21 +2322,10 @@ function mountIg(mount, info, sourceUrl) {
   mount.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.innerHTML = `
-    <div class="pl-head card">
-      ${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}
-      <div>
-        <div class="pl-head-title bidi">${esc(info.title || info.uploader || 'Instagram')}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(T[P.getProvider('instagram').nameKey] || 'Instagram')}</span>
-        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
-        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
-        ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
-        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
-        ${info.comments ? `<span>${esc(T.comments)}: ${fmtViews(info.comments)}</span>` : ''}
-        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
-        <span>${(info.items || []).length} ${esc(T.items)}</span></div>
-        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
-      </div>
-    </div>
+    ${detailHeadHtml(info, 'instagram', {
+      title: info.title || info.uploader || 'Instagram',
+      itemsCount: (info.items || []).length,
+    })}
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
@@ -2261,7 +2334,8 @@ function mountIg(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
-  armThumbTimeout(qs('.pl-head img', wrap));
+  armThumbTimeout(qs('.preview-media img', wrap));
+  wireSaveDirRow(wrap, 'instagram');
   const list = qs('[data-role="entries"]', wrap);
   (info.items || []).forEach((item, i) => {
     const row = document.createElement('label');
@@ -2284,6 +2358,7 @@ function mountIg(mount, info, sourceUrl) {
           <select data-role="quality">
             ${vers.map((v, vi) => `<option value="${vi}">${esc(`${v.width}×${v.height}`)}</option>`).join('')}
           </select></label></span>` : ''}
+        ${item.kind === 'video' ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}</button></span>` : ''}
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2291,6 +2366,31 @@ function mountIg(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  // 6.1.48: audio-only for a video slide, same as the pin card -
+  // Instagram serves video+audio muxed in one file, so the audio
+  // job rides that direct file URL and the engine's extract-audio
+  // path pulls the track out with ffmpeg.
+  qsAll('[data-role="audio"]', list).forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const rowEl = btn.closest('.row-item');
+      const box = rowEl ? qs('input[type="checkbox"]', rowEl) : null;
+      const item = box ? info.items[Number(box.dataset.i)] : null;
+      if (!item || item.kind !== 'video') return;
+      const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+      const ver = sel && item.versions ? item.versions[Number(sel.value)] : null;
+      toastEnqueued(enqueue({
+        url: (ver && ver.url) || item.url, title: info.title || info.uploader || 'Instagram',
+        platform: 'instagram', thumb: item.thumb || info.thumb,
+        kind: 'audio', formatId: 'audio', formatLabel: T.audioOnly,
+        sourceId: info.code || info.id || undefined,
+        sourceUrl: sourceUrl || info.url || '',
+        subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
+        thumbMode: 'disabled',
+      }));
+      go('queue');
+    });
+  });
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     const folder = FL.sanitizeFileName(`${info.uploader || 'instagram'} [${info.code || info.id || 'ig'}]`) || 'instagram';
     const dir = folder;
@@ -2376,20 +2476,10 @@ function mountPin(mount, info, sourceUrl) {
   const platName = T[P.getProvider(plat).nameKey] || plat;
   const wrap = document.createElement('div');
   wrap.innerHTML = `
-    <div class="pl-head card">
-      ${info.thumb ? `<img class="thumb-img thumb-pending" src="${esc(info.thumb)}" alt="">` : ''}
-      <div>
-        <div class="pl-head-title bidi">${esc(info.title || platName)}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(platName)}</span>
-        ${info.uploader ? `<span>${esc(T.channel)}: ${esc(info.uploader)}</span>` : ''}
-        ${info.duration ? `<span>${esc(T.duration)}: ${esc(fmtDur(info.duration))}</span>` : ''}
-        ${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}
-        ${info.likes ? `<span>${esc(T.likes)}: ${fmtViews(info.likes)}</span>` : ''}
-        ${info.uploadDate ? `<span>${esc(T.published)}: ${esc(fmtDate(info.uploadDate))}</span>` : ''}
-        <span>${(info.items || []).length} ${esc(T.items)}</span></div>
-        ${info.description ? `<p class="preview-desc bidi">${esc(info.description)}</p>` : ''}
-      </div>
-    </div>
+    ${detailHeadHtml(info, plat, {
+      title: info.title || platName, badge: platName,
+      itemsCount: (info.items || []).length,
+    })}
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
@@ -2398,7 +2488,8 @@ function mountPin(mount, info, sourceUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
-  armThumbTimeout(qs('.pl-head img', wrap));
+  armThumbTimeout(qs('.preview-media img', wrap));
+  wireSaveDirRow(wrap, plat);
   const list = qs('[data-role="entries"]', wrap);
   (info.items || []).forEach((item, i) => {
     const row = document.createElement('label');
@@ -2419,6 +2510,7 @@ function mountPin(mount, info, sourceUrl) {
             <option value="best">${esc(bestLabel)}</option>
             ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc((q.height || 0) > 0 ? q.height + 'p' : (T.qualityBest || '')) + (q.size ? ' \u00b7 ' + esc(fmtBytes(q.size / 1024)) : '')}</option>`).join('')}
           </select></label></span>` : ''}
+        ${isVideo ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}${item.audio && item.audio.size ? ' \u00b7 ' + esc(fmtBytes(item.audio.size / 1024)) : ''}</button></span>` : ''}
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2426,6 +2518,29 @@ function mountPin(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  // 6.1.48: audio-only for the pin's video (owner asked - the pin
+  // card was the one preview with no way to take just the sound).
+  // Same job shape as the plain preview's audio button; the engine
+  // takes the separate audio track when the pin serves one and
+  // extracts from the muxed format with ffmpeg when it does not.
+  // No size promise rides the job: the extracted .m4a is not the
+  // source track's byte count, and a wrong floor freezes the row.
+  qsAll('[data-role="audio"]', list).forEach((btn, vi) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const item = (info.items || []).filter((it) => it.kind === 'video')[vi];
+      if (!item) return;
+      toastEnqueued(enqueue({
+        url: info.url || sourceUrl, title: info.title, platform: plat,
+        thumb: item.thumb || info.thumb, kind: 'audio', formatId: 'audio',
+        formatLabel: T.audioOnly, duration: item.duration || info.duration || 0,
+        sourceId: info.id || undefined,
+        subLang: '', subLangs: [], subAutoLangs: [], subsMode: 'disabled',
+        thumbMode: 'disabled',
+      }));
+      go('queue');
+    });
+  });
   qs('[data-role="go"]', wrap).addEventListener('click', () => {
     let n = 0;
     let picked = 0;
@@ -2481,15 +2596,14 @@ function mountGithub(mount, info, sourceUrl) {
   mount.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.innerHTML = `
-    <div class="pl-head card">
-      <div>
-        <div class="pl-head-title bidi">${esc(info.name || info.title)}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(T.ghFiles || '')}</span>
-        <span class="mono" dir="ltr">${esc(info.title)}</span>${info.tag ? `<span class="mono" dir="ltr">${esc(info.tag)}</span>` : ''}</div>
-      </div>
-    </div>
+    ${detailHeadHtml(info, 'github', {
+      title: info.name || info.title, badge: T.ghFiles || 'GitHub', thumb: '',
+      itemsCount: (info.assets || []).length,
+      extraMeta: `<span class="mono" dir="ltr">${esc(info.title)}</span>${info.tag ? `<span class="mono" dir="ltr">${esc(info.tag)}</span>` : ''}`,
+    })}
     <div class="list" data-role="assets"></div>`;
   mount.appendChild(wrap);
+  wireSaveDirRow(wrap, 'github');
   const list = qs('[data-role="assets"]', wrap);
   for (const asset of info.assets || []) {
     const row = document.createElement('div');
@@ -3607,8 +3721,40 @@ function setFetchRunningUi(on) {
   }
 }
 
+/* A platform page takes only its own links (6.1.48, owner's
+ * order): a Pinterest link pasted on the YouTube page is refused
+ * with words, not fetched as if the page were Home. Home stays
+ * the general input and accepts every supported link. Returns
+ * the refusal text, or '' when the link belongs here. */
+function platformLinkRejection(url, from) {
+  const msg = (name) => (T.wrongPlatformLink || 'That link is not from {platform}.')
+    .split('{platform}').join(name);
+  if (from === 'platform' && curPlatform) {
+    if (P.canHandle(curPlatform, url)) return '';
+    return msg(T[curPlatform.nameKey] || curPlatform.id);
+  }
+  if (from === 'site' && (curSiteDomain || curSite)) {
+    const host = P.hostOf(url);
+    const svc = SV.serviceForUrl(url);
+    const ok = (curSiteDomain && SV.svcHostMatches(host, curSiteDomain))
+      || (svc && (svc.name === curSite || svc.domain === curSiteDomain
+        || (curSiteMajor && svc.id === curSiteMajor)))
+      || (curSiteMajor && P.detect(url) === curSiteMajor);
+    if (ok) return '';
+    return msg(curSiteDisplay || curSite || curSiteDomain);
+  }
+  return '';
+}
+
 async function startFetch(raw, dest, from) {
-  const url = String(raw || '').trim();
+  let url = String(raw || '').trim();
+  // A bare domain ("youtube.com/watch?v=...") fetches like a link,
+  // on platform and site pages exactly as on Home.
+  if (url && !/^https?:\/\//i.test(url) && looksLikeUrl(url)) url = 'https://' + url;
+  if (/^https?:\/\//i.test(url)) {
+    const rejection = platformLinkRejection(url, from);
+    if (rejection) { toast(rejection, true); return; }
+  }
   // Everything renders into the dedicated detail page (v3.3: the old
   // New Download page is gone; Home, platform pages, site pages and
   // search results all land here, and Back returns to the caller).
@@ -4050,13 +4196,9 @@ function mountScanResults(mount, r, pageUrl) {
   const wrap = document.createElement('div');
   const host = SV.svcHostOf(pageUrl) || pageUrl;
   wrap.innerHTML = `
-    <div class="pl-head card">
-      <div>
-        <div class="pl-head-title bidi">${esc(r.title || host)}</div>
-        <div class="preview-meta"><span class="kind-badge">${esc(host)}</span>
-        <span>${items.length} ${esc(T.items)}</span></div>
-      </div>
-    </div>
+    ${detailHeadHtml({ title: r.title || host }, P.detect(pageUrl) || 'web', {
+      badge: host, thumb: '', itemsCount: items.length,
+    })}
     <div class="pl-toolbar">
       <button class="btn btn-small" data-role="all">${esc(T.selectAll)}</button>
       <button class="btn btn-small" data-role="none">${esc(T.deselectAll)}</button>
@@ -4066,6 +4208,7 @@ function mountScanResults(mount, r, pageUrl) {
     </div>
     <div class="list" data-role="entries"></div>`;
   mount.appendChild(wrap);
+  wireSaveDirRow(wrap, P.detect(pageUrl) || 'web');
   const list = qs('[data-role="entries"]', wrap);
   const kindLabel = (k) => ({
     video: T.typeVideo, audio: T.typeAudio, image: T.typeImage,

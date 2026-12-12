@@ -1812,6 +1812,13 @@ class YtdlpService extends EventEmitter {
                   {
                     kind: 'video', title: shape.title, duration: shape.duration || 0,
                     thumb: shape.thumb, qualities: shape.qualities || [],
+                    // 6.1.48: the audio track rides the pin item too -
+                    // the pin card's audio-only button names its size
+                    // when the extractor reported one. Null when the
+                    // pin serves video+audio muxed only; extraction
+                    // still works (the engine falls back to the muxed
+                    // format and ffmpeg pulls the track out).
+                    audio: shape.audio || null,
                     subtitles: shape.subtitles || [], autoSubtitles: shape.autoSubtitles || [],
                   },
                   {
@@ -3076,8 +3083,16 @@ class YtdlpService extends EventEmitter {
       // already there is never touched. Every other download
       // keeps the plain template (round 12: no quality tag in
       // the normal filename).
+      // 6.1.48: an audio job's file carries an [audio] tag. A
+      // muxed source (Pinterest's mp4 audio track, Instagram's
+      // single file) downloads to the plain stem first and the
+      // extract-audio postprocessor then deletes that source -
+      // on the plain template that source IS the video file the
+      // user already has, so taking the sound would eat the
+      // video. The tag keeps the two files side by side.
       '-o', path.join(outDir, '%(title)s [%(id)s]', qualityVariant
         ? `%(title)s [%(id)s] [${parseInt(qualityVariant, 10)}p].%(ext)s`
+        : isAudio ? '%(title)s [%(id)s] [audio].%(ext)s'
         : '%(title)s [%(id)s].%(ext)s'),
       ...(this.ffmpegDir() ? ['--ffmpeg-location', this.ffmpegDir()] : []),
       ...(proxy ? ['--proxy', proxy] : []),

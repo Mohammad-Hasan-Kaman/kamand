@@ -4,6 +4,28 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.48] - 2026-12-12
+
+- Audio-only downloads work for Pinterest videos (and Instagram
+  video slides): the pin card was the one preview with no way to
+  take just the sound. The video row now carries an "Audio only"
+  button; the separate audio track downloads when the pin serves
+  one, and ffmpeg extracts the track from the muxed file when it
+  does not. Audio files land with an [audio] tag so extracting
+  the sound can never eat a video file already on disk.
+- A platform page takes only its own links. A Pinterest link
+  pasted on the YouTube page (or any other platform's link on
+  any platform or site page) is refused with a clear message in
+  all seven languages instead of being fetched; the Home input
+  stays the general one and accepts every supported link.
+- One content detail page for every platform, shaped like the
+  YouTube one: cover image, title, the specs the source carries,
+  description, quality choice, audio-only, the save folder with
+  open/change/reset, and the download button. Pick-list cards
+  (Pinterest pin, Instagram post, playlist, GitHub release, page
+  scan) keep their item list under the same head; a field a
+  platform does not provide simply does not render.
+
 ## [6.1.47] - 2026-12-12
 
 - "Open download folder" works for downloads saved to a

@@ -38,10 +38,10 @@ const PROVIDERS = [
     // then received this platform's identity AND its saved sign-in
     // (v5.0.4 team review).
     hostPattern: /(^|\.)pinterest\.[a-z]{2,3}(\.[a-z]{2})?$/,
-    features: ['featBoards', 'featImages', 'featQualities', 'featChannels'],
+    features: ['featBoards', 'featImages', 'featQualities', 'featChannels', 'featAudio'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: true, audioExtract: false, collections: true, images: true,
+      qualities: true, audioExtract: true, collections: true, images: true,
     },
   },
   {
@@ -49,10 +49,10 @@ const PROVIDERS = [
     nameKey: 'platformInstagram',
     noteKey: 'noteInstagram',
     hosts: ['instagram.com'],
-    features: ['featCarousel', 'featImages', 'featStories', 'featLogin'],
+    features: ['featCarousel', 'featImages', 'featStories', 'featLogin', 'featAudio'],
     capabilities: {
       search: false, playlists: true, subtitles: false, thumbnail: true,
-      qualities: false, audioExtract: false, collections: true, images: true,
+      qualities: false, audioExtract: true, collections: true, images: true,
       loginMayBeRequired: true,
     },
   },
