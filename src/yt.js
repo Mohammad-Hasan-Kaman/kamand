@@ -269,6 +269,34 @@ function isDirectImageUrl(url) {
 function isAudiusUrl(url) { return hostMatches(url, 'audius.co'); }
 
 /**
+ * Pinterest hosts (6.1.47): the pin page (any regional TLD) and
+ * its image CDN. Pinterest video is byte-range HLS over one .cmfv
+ * file, and --http-chunk-size breaks it outright - probed live
+ * 2026-12-12 on pin 1138566349548464988: with the 10M chunk size
+ * every fragment request conflicts ("Conflicting range.
+ * start=203667 > end=203666"), yt-dlp retries each fragment five
+ * times APPENDING the same segment to its .part-Frag file every
+ * time, and the landed file carried every segment six times
+ * (45,872,990 bytes, 4,440 frames for a 24.667 s / 740-frame
+ * video - the owner watched it stop at ~8 s). Without the chunk
+ * size the same download is clean in one attempt: 7,657,185
+ * bytes, 740 frames, full duration. Chunked reads are for plain
+ * HTTP files; a fragmented HLS/DASH format never needs them, so
+ * they are omitted for Pinterest, for an HLS format pick, and for
+ * a direct stream URL alike.
+ */
+function isPinterestUrl(url) {
+  const h = hostOf(url);
+  return /(^|\.)pinterest\.[a-z.]+$/.test(h) || h === 'pinimg.com' || h.endsWith('.pinimg.com');
+}
+function shouldOmitHttpChunkSize(job, dlUrl) {
+  if (!job) return false;
+  if (isPinterestUrl(job.url) || isPinterestUrl(dlUrl)) return true;
+  if (/hls/i.test(String(job.formatId || ''))) return true;
+  return /\.(m3u8|mpd)(\?|#|$)/i.test(String(dlUrl || job.url || ''));
+}
+
+/**
  * Round 29 (6.1.42): Bandcamp's per-format JSON fetches time out
  * at 15 s each from Iranian egresses (measured live 2026-12-11:
  * all 8 timed out on the tunnel and on direct, while the page
@@ -3019,7 +3047,11 @@ class YtdlpService extends EventEmitter {
       // end match the chunk end exactly, while an unchunked one
       // only needs the right start, so a resumed run takes the
       // shape likelier to pick up where it left off.
-      ...(omitChunkSize ? [] : ['--http-chunk-size', '10M']),
+      // 6.1.47: also omitted for Pinterest / HLS (see
+      // shouldOmitHttpChunkSize) - chunked reads corrupt
+      // byte-range HLS fragments by appending each segment once
+      // per retry.
+      ...(omitChunkSize || shouldOmitHttpChunkSize(job, dlUrl) ? [] : ['--http-chunk-size', '10M']),
       '--merge-output-format', 'mp4',
       // Filename trim (v6.1.3): yt-dlp cuts the whole path-minus-
       // extension to this many characters, folder included - at
@@ -3159,7 +3191,11 @@ class YtdlpService extends EventEmitter {
       // Relaxed form (v6.1.3 fix, Pinterest video 2026-12-02): the
       // pinned mp4+m4a selector matches nothing on sites whose only
       // audio track is mp4 - the retry ladder re-runs with this.
-      args.push('-f', relaxedFormat ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
+      // 6.1.47: Pinterest takes the relaxed form on the FIRST run -
+      // its only audio track is mp4, so the pinned selector was a
+      // guaranteed "Requested format is not available" error before
+      // every Pinterest video download could start.
+      args.push('-f', (relaxedFormat || isPinterestUrl(job.url)) ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
     // Round 13, item 2: --write-thumbnail deletes the existing
@@ -4785,7 +4821,11 @@ class YtdlpService extends EventEmitter {
             // in-memory snapshot above only covers this run).
             this._clearResumeBackups(outDir, resumeVid(), qualityVariant);
             send({ type: 'log', message: `recovered the complete file from ${rec.fragments} HLS fragments (${rec.duration}s, ${rec.size} bytes)` });
-            send({ type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: false, size: rec.size || 0 });
+            // 6.1.47: the done dir is the recovered file's real
+            // folder, never the stdout-parsed lastDest - that path
+            // can lose a non-ASCII segment in the console codepage
+            // and then "Open download folder" points nowhere.
+            send({ type: 'done', title: job.title, dir: rec.file ? path.dirname(rec.file) : (lastDest ? path.dirname(lastDest) : outDir), skipped: false, size: rec.size || 0 });
             return true;
           };
           // The failure is retryable when extraction was walled,
@@ -4861,7 +4901,13 @@ class YtdlpService extends EventEmitter {
             run(useAria, activeClient);
             return;
           }
-          if (useAria && !ariaRetried) { ariaRetried = true; run(false, activeClient); return; }
+          // 6.1.47: a walled / egress-refused run goes to the route
+          // ladder BEFORE the aria retry. The downloader choice
+          // cannot fix an unreachable host - a Pinterest image on
+          // the direct route timed out under aria2c, timed out
+          // again natively on the same dead route, and only then
+          // earned the tunnel: two visible errors for one image.
+          if (useAria && !ariaRetried && !wall && !egressRej) { ariaRetried = true; run(false, activeClient); return; }
           // Route ladder after a retryable failure (v6.1.6,
           // TikTok): the tunnel, then the user's own OS proxy
           // (their VPN - the one route the ladder never tried),
@@ -5149,7 +5195,13 @@ class YtdlpService extends EventEmitter {
             } catch (_) { /* ignore */ }
           }
         }
-        const doneEv = { type: 'done', title: job.title, dir: lastDest ? path.dirname(lastDest) : outDir, skipped: skippedRun, size: doneSize, file: verdict.file ? path.basename(verdict.file) : '' };
+        // 6.1.47: the done dir is the VERIFIED file's real folder.
+        // lastDest comes from yt-dlp's console output and can lose
+        // a whole non-ASCII path segment (a TikTok job in a Persian
+        // platform folder was recorded under a path that does not
+        // exist), which broke "Open download folder" on the job row
+        // and in history even though the file itself was fine.
+        const doneEv = { type: 'done', title: job.title, dir: verdict.file ? path.dirname(verdict.file) : (lastDest ? path.dirname(lastDest) : outDir), skipped: skippedRun, size: doneSize, file: verdict.file ? path.basename(verdict.file) : '' };
         // Round 23, N11: the variant tag lives on the .part but
         // the merge/finalise drops it (BBB 2160p landed as an
         // untagged 1.40 GB file) - apply it to the landed file
@@ -5275,6 +5327,14 @@ class YtdlpService extends EventEmitter {
             hasAudio: streams.some((s) => s && s.codec_type === 'audio'),
             height: streams.reduce((m, s) => (s && s.codec_type === 'video' ? Math.max(m, Number(s.height) || 0) : m), 0),
             fps: Math.round(parseFrameRate(video && (video.avg_frame_rate || video.r_frame_rate))) || 0,
+            // 6.1.47: both rates ride along separately - a file
+            // whose segments were appended once per retry keeps a
+            // sane duration but its average rate multiplies (the
+            // Pinterest pin probed avg 180 fps against r 59.94),
+            // which is how the verifier tells it from a real file.
+            avgFps: parseFrameRate(video && video.avg_frame_rate) || 0,
+            rFps: parseFrameRate(video && video.r_frame_rate) || 0,
+            frames: Number(video && video.nb_frames) || 0,
             codec: codecFamily(video && video.codec_name),
             hdr,
           });
@@ -5987,6 +6047,16 @@ class YtdlpService extends EventEmitter {
         if (wantDur > 0 && probe.duration < wantDur * 0.85) {
           return failIncomplete('incomplete download: the file plays much shorter than the source');
         }
+        // 6.1.47: duplicated HLS segments keep the source duration
+        // (the timestamps repeat) while the average frame rate
+        // multiplies - the Pinterest pin landed at avg 180 fps
+        // against an r_frame_rate of 59.94 with 4,440 frames for a
+        // 740-frame video, and passed every check above. A real
+        // file's average rate never doubles its nominal rate.
+        if (job.kind === 'video' && probe.avgFps > 0 && probe.rFps > 0
+          && probe.avgFps > probe.rFps * 2) {
+          return failIncomplete('incomplete download: duplicated HLS segments in the file');
+        }
         if (job.kind === 'video' && v.mergedPath) {
           const audioPart = partDests.some((d) => /\.(m4a|opus|weba|mp3|aac|ogg|wma)$/i.test(String(d || '')));
           if (audioPart && probe.hasVideo && !probe.hasAudio) {
@@ -6122,12 +6192,42 @@ class YtdlpService extends EventEmitter {
    * Returns the byte count written. Synchronous: the caller
    * probes the output right after.
    */
+  /**
+   * One fragment file's real segment (6.1.47): when a byte-range
+   * fragment request conflicts, yt-dlp retries it by APPENDING the
+   * same segment to the .part-Frag file again - the Pinterest pin's
+   * fragments each held their segment exactly six times (initial
+   * attempt + five retries), and concatenating them rebuilt a
+   * file with every segment repeated. A fragment that is an exact
+   * whole-number repetition of one byte block is that shape; keep
+   * one copy. Anything else passes through untouched.
+   */
+  _dedupeRepeatedFragment(buf) {
+    const len = buf.length;
+    // Largest repetition count first: six copies of one segment
+    // also read as two copies of a triple-length block, and the
+    // single segment is the one to keep. The 1 KB floor keeps a
+    // small real segment from being trimmed to a sub-block.
+    for (let k = 12; k >= 2; k--) {
+      if (len % k !== 0) continue;
+      const unit = len / k;
+      if (unit < 1024) continue;
+      const first = buf.subarray(0, unit);
+      let repeated = true;
+      for (let i = 1; i < k; i++) {
+        if (!buf.subarray(i * unit, (i + 1) * unit).equals(first)) { repeated = false; break; }
+      }
+      if (repeated) return first;
+    }
+    return buf;
+  }
+
   _concatFragments(files, out) {
     const fd = fs.openSync(out, 'w');
     let bytes = 0;
     try {
       for (const f of files) {
-        const buf = fs.readFileSync(f);
+        const buf = this._dedupeRepeatedFragment(fs.readFileSync(f));
         fs.writeSync(fd, buf);
         bytes += buf.length;
       }
@@ -7036,4 +7136,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

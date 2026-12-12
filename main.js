@@ -3041,11 +3041,47 @@ const EXECUTABLE_EXTS = new Set(['.exe', '.bat', '.cmd', '.lnk', '.msi', '.com',
 function findFolderByBracketId(p) {
   try {
     const parent = path.dirname(p);
-    if (!insideDownloads(parent) || !fs.existsSync(parent)) return '';
-    const names = fs.readdirSync(parent, { withFileTypes: true })
-      .filter((e) => e.isDirectory()).map((e) => e.name);
-    const hit = files.matchFolderById(names, path.basename(p));
-    return hit ? path.join(parent, hit) : '';
+    if (insideDownloads(parent) && fs.existsSync(parent)) {
+      const names = fs.readdirSync(parent, { withFileTypes: true })
+        .filter((e) => e.isDirectory()).map((e) => e.name);
+      const hit = files.matchFolderById(names, path.basename(p));
+      if (hit) return path.join(parent, hit);
+    }
+    // A stored path can lose a whole non-ASCII segment when it was
+    // parsed from yt-dlp's console output (6.1.47: a TikTok job in
+    // E:\OneDrive\<Persian>\test was recorded as
+    // E:\OneDrive\\test\...), so its parent is outside every
+    // download root and the repair above cannot even start. Search
+    // the confined roots themselves for the same content folder:
+    // exact basename first, then the "[<id>]" tail. Only a unique
+    // hit is opened - a guess between two folders is worse than
+    // doing nothing.
+    const wanted = path.basename(p);
+    const exact = [];
+    const byId = [];
+    let visited = 0;
+    for (const root of downloadsRoots()) {
+      if (!fs.existsSync(root)) continue;
+      const stack = [{ dir: root, depth: 0 }];
+      while (stack.length && visited < 20000) {
+        const { dir, depth } = stack.pop();
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
+        const dirNames = [];
+        for (const e of entries) {
+          if (!e.isDirectory()) continue;
+          visited += 1;
+          dirNames.push(e.name);
+          const full = path.join(dir, e.name);
+          if (e.name === wanted) exact.push(full);
+          if (depth < 4) stack.push({ dir: full, depth: depth + 1 });
+        }
+        const hit = files.matchFolderById(dirNames, wanted);
+        if (hit) byId.push(path.join(dir, hit));
+      }
+    }
+    const unique = [...new Set(exact.length ? exact : byId)];
+    return unique.length === 1 ? unique[0] : '';
   } catch (_) { return ''; }
 }
 ipcMain.handle('paths:open', async (_e, p) => {
@@ -3056,6 +3092,13 @@ ipcMain.handle('paths:open', async (_e, p) => {
   // the disk. Downloads and their folders are all it is for.
   if (EXECUTABLE_EXTS.has(path.extname(p).toLowerCase())) return false;
   try {
+    // The Settings "app data folder" button opens exactly the
+    // userData folder (6.1.47): it sits outside the downloads
+    // tree, so confinement refused it and the button did nothing.
+    // Only that exact folder is allowed, never a path inside it.
+    if (path.resolve(p) === path.resolve(app.getPath('userData')) && fs.existsSync(p)) {
+      shell.openPath(p); return true;
+    }
     if (insideDownloads(p) && fs.existsSync(p)) { shell.openPath(p); return true; }
     // A stored content-folder path that no longer exists under that
     // name (r7c, #4): open the same "[<id>]" folder under its real

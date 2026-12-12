@@ -2811,6 +2811,15 @@ function paintPfDirRow() {
   const reset = qs('#pf-dir-reset');
   if (reset) reset.hidden = !own;
 }
+qs('#pf-dir-open').addEventListener('click', () => {
+  if (!curPlatform) return;
+  // Open THIS platform's effective folder (6.1.47): its own folder
+  // when set, the general downloads folder otherwise - the same
+  // path the row shows. The sidebar button always opens the
+  // general folder, which is not where a platform-folder download
+  // landed.
+  K.openFolder(cfg.platformDirs[curPlatform.id] || downloadsDir);
+});
 qs('#pf-dir-pick').addEventListener('click', async () => {
   if (!curPlatform) return;
   const d = await K.pickDir();
@@ -4730,6 +4739,7 @@ async function pickDownloadsDir() {
   }
 }
 qs('#s-dir-pick').addEventListener('click', pickDownloadsDir);
+qs('#s-dir-open').addEventListener('click', () => K.openFolder(downloadsDir));
 qs('#btn-open-folder').addEventListener('click', () => K.openFolder(downloadsDir));
 
 /* ------------------------------------------- topbar quick controls ---- */

@@ -4,6 +4,32 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.1.47] - 2026-12-12
+
+- "Open download folder" works for downloads saved to a
+  per-platform folder. The finished job's folder was read from
+  yt-dlp's console output, which can lose a whole non-ASCII
+  path segment - a TikTok download into a Persian platform
+  folder was recorded under a path that does not exist, so the
+  job-row and history folder buttons did nothing. The done
+  event now carries the verified file's real folder, opening a
+  stored path repairs it by searching the download folders for
+  the same content folder, the platform page and Settings gain
+  their own open-folder buttons, and the Settings app-data
+  button opens the app data folder.
+- Pinterest video downloads land complete. The 10 MB HTTP chunk
+  size corrupted Pinterest's byte-range HLS: every fragment
+  request conflicted, each retry appended the same segment
+  again, and the landed file carried every segment six times
+  (a 24.7 s video at 45.9 MB that stopped playing at ~8 s).
+  Chunked reads are now omitted for Pinterest and HLS formats,
+  the format selector no longer fails once before every
+  Pinterest download, a walled download earns the tunnel before
+  a same-route downloader retry (a Pinterest image timed out
+  twice on the dead direct route first), fragment recovery
+  deduplicates repeated segments, and verification rejects a
+  file whose segments were duplicated.
+
 ## [6.1.46] - 2026-12-12
 
 - Choosing a per-platform download folder no longer changes
