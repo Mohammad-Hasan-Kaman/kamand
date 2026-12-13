@@ -4,6 +4,18 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.4] - 2026-12-13
+
+- Returning to Automatic simultaneous downloads now shows and
+  applies Automatic's real number again. Choosing a manual number
+  overwrote Automatic's pick (both lived in the same variable),
+  so switching back read the stale manual number as the
+  "Automatic" one in the Settings hint and in the queue cap
+  until the next speed sample. Automatic's pick now lives apart,
+  written only by the speed sampler, and is re-picked from the
+  live sample the moment Automatic is re-selected. The
+  speed-based choice itself is unchanged.
+
 ## [6.2.3] - 2026-12-13
 
 - Downloads added beside a running Google Play bundle no longer

@@ -667,17 +667,28 @@ function platformDirFor(platform) {
  * are never cut). */
 let soloSpeedKb = 0;
 let lastAutoPickAt = 0;
+/* Automatic's own pick, kept apart from cfg.concurrency (the
+ * effective number). Until 6.2.4 both lived in cfg.concurrency:
+ * choosing a manual number overwrote Automatic's pick, so
+ * switching back to Automatic read the stale manual number as
+ * the "Automatic" one - the Settings hint named it and the pump
+ * applied it until the next solo-speed sample. The manual choice
+ * must never write here; only the speed sampler does. */
+let autoPick = 3;
 function noteSoloSpeed(speedKb) {
   if (!(speedKb > 0)) return;
   soloSpeedKb = soloSpeedKb ? Math.round(soloSpeedKb * 0.6 + speedKb * 0.4) : speedKb;
   const now = Date.now();
-  if (cfg.concurrencyMode === 'auto' && now - lastAutoPickAt > 15000) {
+  if (now - lastAutoPickAt > 15000) {
     lastAutoPickAt = now;
     const pick = Q.autoConcurrencyForSpeed(soloSpeedKb);
-    if (pick !== cfg.concurrency) {
-      cfg.concurrency = pick;
-      paintConcurrencyHint();
-      pump();
+    if (pick !== autoPick) {
+      autoPick = pick;
+      if (cfg.concurrencyMode === 'auto') {
+        cfg.concurrency = pick;
+        paintConcurrencyHint();
+        pump();
+      }
     }
   }
 }
@@ -686,9 +697,16 @@ function effectiveConcurrency() {
     const n = parseInt(cfg.concurrencyMode, 10);
     return Number.isFinite(n) && n >= 1 && n <= 6 ? n : 3;
   }
-  return cfg.concurrency || 3;
+  return autoPick || 3;
 }
 function applyConcurrencyMode() {
+  if (cfg.concurrencyMode === 'auto' && soloSpeedKb > 0) {
+    // Returning to Automatic: re-pick from the live speed sample
+    // at once, so the hint and the cap name the real Automatic
+    // number now, not whatever was effective before the switch.
+    autoPick = Q.autoConcurrencyForSpeed(soloSpeedKb);
+    lastAutoPickAt = Date.now();
+  }
   cfg.concurrency = effectiveConcurrency();
   paintConcurrencyHint();
   pump();
