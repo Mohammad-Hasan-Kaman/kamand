@@ -19,7 +19,7 @@ per country.
 Platforms   YouTube · Pinterest · Instagram · TikTok · X · any yt-dlp site
 Interface   9 sections · 7 languages · dark / light / system themes
 Releases    Windows installer only (Kamand-Setup-<version>.exe)
-License     MIT (third-party components keep their own licenses)
+License     GPL-3.0 (third-party components keep their own licenses)
 ```
 
 ## Features
@@ -347,6 +347,6 @@ vulnerability.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Mohammad Hasan Kaman.
-The MIT license covers Kamand's own code only; bundled components remain
+GNU General Public License v3.0 — see [LICENSE](LICENSE). Copyright (c) 2026 Mohammad Hasan Kaman.
+The GPL-3.0 license covers Kamand's own code only; bundled components remain
 under their own licenses as listed above.
