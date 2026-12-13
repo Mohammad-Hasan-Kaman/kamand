@@ -22,6 +22,6 @@
     "asset": "yt-dlp.exe",
     "checksumAsset": "SHA2-256SUMS",
     "repo": "yt-dlp/yt-dlp",
-    "tag": "2026.12.06"
+    "tag": "2026.12.12"
   }
 }

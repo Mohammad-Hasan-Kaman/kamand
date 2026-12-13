@@ -91,6 +91,10 @@ function verifyFileSha256(file, expected, label) {
 
 function dl(url, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // 6.2.5: never resume onto an existing file. With -C -, bumping a
+  // pin resumed the new release onto the old binary in vendor/ and
+  // produced a hybrid that failed its checksum both times.
+  try { fs.rmSync(dest, { force: true }); } catch (_) { /* fresh dest */ }
   console.log('downloading', url);
   execFileSync('curl.exe', curlArgs(['--max-time', '900', '-C', '-', '-o', dest, url]), { stdio: 'inherit' });
 }

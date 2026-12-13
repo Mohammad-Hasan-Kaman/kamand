@@ -491,6 +491,22 @@ class CoreUpdater {
     return { lastCheck, lastFailure };
   }
 
+  // 6.2.5: mark one engine up-to-date in the stored check, so the
+  // Settings card shows the fresh state the moment an install ends
+  // instead of offering the same update again until a manual check.
+  _markUpToDate(engineId, tag) {
+    try {
+      const last = JSON.parse(this.store.get('updaterLastCheck') || 'null');
+      if (!last || !Array.isArray(last.engines)) return;
+      const row = last.engines.find((r) => r && r.id === engineId);
+      if (!row) return;
+      row.updateAvailable = false;
+      if (tag) { row.currentTag = tag; row.latestTag = tag; }
+      row.error = null;
+      this.store.set('updaterLastCheck', JSON.stringify(last));
+    } catch (_) { /* advisory: a manual check still refreshes it */ }
+  }
+
   dismissFailure() {
     try { this.store.set('updaterLastFailure', ''); } catch (_) { /* ignore */ }
   }
@@ -633,6 +649,7 @@ class CoreUpdater {
       const cur = current.find((c) => c.id === engineId) || {};
       fromTag = cur.tag || cur.manifestTag || null;
       if (!force && fromTag && toTag && compareVersions(toTag, fromTag) <= 0) {
+        this._markUpToDate(engineId, toTag);
         return { ok: true, changed: false, reason: 'up-to-date', from: fromTag, to: toTag };
       }
       fs.mkdirSync(runDir, { recursive: true });
@@ -735,6 +752,7 @@ class CoreUpdater {
           manifestUpdated = true;
         }
       } catch (_) { /* manifest is best-effort: versions come from the binaries */ }
+      this._markUpToDate(engineId, toTag);
       this._progress(engineId, 'done');
       return { ok: true, changed: true, from: fromTag, to: toTag, verification, manifestUpdated };
     } catch (e) {
@@ -797,11 +815,13 @@ class CoreUpdater {
       this._progress(id, 'downloading', psiphonServers.LIST_FILE);
       const got = await this._downloadPsiphonList(dest, force ? null : state.publishedAtMs);
       if (got.notModified) {
+        this._markUpToDate(id, fromTag);
         return { ok: true, changed: false, reason: 'up-to-date', from: fromTag, to: fromTag };
       }
       const publishedMs = got.lastModifiedMs || Date.now();
       toTag = isoDay(publishedMs);
       if (!force && state.publishedAtMs && publishedMs <= state.publishedAtMs) {
+        this._markUpToDate(id, toTag);
         return { ok: true, changed: false, reason: 'up-to-date', from: fromTag, to: toTag };
       }
       // Verify before anything is touched.
@@ -830,6 +850,7 @@ class CoreUpdater {
       if (!entriesPath) throw new Error('health-entries-missing');
       const count = psiphonServers.entryCount(fs.readFileSync(entriesPath, 'utf8'));
       if (count < psiphonServers.MINIMUM_ENTRIES) throw new Error('health-entries-too-few');
+      this._markUpToDate(id, toTag);
       this._progress(id, 'done');
       return {
         ok: true, changed: true, from: fromTag, to: toTag,

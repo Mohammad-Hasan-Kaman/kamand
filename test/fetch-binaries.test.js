@@ -40,9 +40,9 @@ test('pins: all four engines are pinned to a fixed tag and asset', () => {
 });
 
 test('pins: the pinned versions are the ones this release ships', () => {
-  assert.equal(PINS.aether.tag, 'v2.4.0');
+  assert.equal(PINS.aether.tag, 'v2.5.0');
   assert.equal(PINS.aether.asset, 'aether-windows-x86_64.zip');
-  assert.equal(PINS['yt-dlp'].tag, '2026.12.06');
+  assert.equal(PINS['yt-dlp'].tag, '2026.12.12');
   assert.equal(PINS.ffmpeg.tag, '9.1');
   assert.equal(PINS.aria2.tag, 'release-1.37.0');
 });
@@ -119,8 +119,8 @@ test('manifest: buildManifest/manifestEngine record tag, URL and real hashes', (
   const engines = [manifestEngine('aether', PINS.aether, [{ rel: 'aether/aether.exe', full: exe }])];
   const manifest = buildManifest('6.1.28', '2026-12-09T00:00:00.000Z', engines);
   assert.equal(manifest.appVersion, '6.1.28');
-  assert.equal(manifest.engines[0].tag, 'v2.4.0');
-  assert.equal(manifest.engines[0].url, 'https://github.com/CluvexStudio/Aether/releases/download/v2.4.0/aether-windows-x86_64.zip');
+  assert.equal(manifest.engines[0].tag, 'v2.5.0');
+  assert.equal(manifest.engines[0].url, 'https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/aether-windows-x86_64.zip');
   assert.equal(manifest.engines[0].files[0].path, 'aether/aether.exe');
   assert.equal(manifest.engines[0].files[0].sha256, crypto.createHash('sha256').update('MZfake').digest('hex'));
   // Round-trips as JSON: this is what check-vendor.js reads back.

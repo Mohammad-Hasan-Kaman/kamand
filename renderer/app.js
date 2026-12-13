@@ -4828,6 +4828,7 @@ function mountThumbSettingRow() {
 let updaterPaint = null;
 let updaterBusy = false;
 let updaterRows = null; // last updater:status payload (+ latest check rows)
+let updaterProgress = {}; // engineId -> {phase, detail}: live install state, painted by every render (6.2.5)
 function mountUpdaterCard() {
   const grid = qs('.settings-grid');
   if (!grid || qs('#upd-card')) return;
@@ -4863,6 +4864,7 @@ function mountUpdaterCard() {
     refreshUpdaterCard();
   });
   K.onUpdaterProgress((ev) => {
+    updaterProgress[ev.engine] = { phase: ev.phase, detail: ev.detail || '' };
     const row = qs(`#upd-row-${ev.engine} .upd-row-status`);
     if (row) row.textContent = updPhaseText(ev.phase, ev.detail);
   });
@@ -4898,16 +4900,30 @@ async function refreshUpdaterCard() {
     const l = latestById[e.id] || {};
     const cur = e.version || (e.present ? (T.updNoCheck || '') : (T.missing || '—'));
     const lat = l.latestTag || (l.error ? '—' : (T.updNoCheck || ''));
-    const avail = !!l.updateAvailable;
+    // 6.2.5: a stored check from before an install can still claim
+    // an update; if the installed version already equals the latest
+    // tag, it is up to date and no button is offered.
+    const normTag = (v) => String(v || '').replace(/^v/, '').replace(/^release-/, '');
+    const avail = !!l.updateAvailable && !(e.version && l.latestTag && normTag(e.version) === normTag(l.latestTag));
+    const prog = updaterProgress[e.id];
+    const progText = prog ? updPhaseText(prog.phase, prog.detail) : '';
     return `<div class="set-row upd-row" id="upd-row-${e.id}">
-      <div class="set-text"><span>${e.name}</span><p class="note">${T.updCurrent || ''}: ${cur} · ${T.updLatest || ''}: ${lat}${avail ? ' · ' + (T.updNewAvailable || '') : ''}</p><p class="note upd-row-status"></p></div>
+      <div class="set-text"><span>${e.name}</span><p class="note">${T.updCurrent || ''}: ${cur} · ${T.updLatest || ''}: ${lat}${avail ? ' · ' + (T.updNewAvailable || '') : ''}</p><p class="note upd-row-status">${progText}</p></div>
       <div class="set-control"><button class="btn btn-small" data-upd-id="${e.id}" ${(!avail || updaterBusy) ? 'disabled' : ''}>${T.updUpdate || ''}</button></div>
     </div>`;
   }).join('') || `<p class="note">${T.updNoCheck || ''}</p>`;
   if (statusEl) {
-    const anyNew = latest.some((r) => r.updateAvailable);
-    statusEl.textContent = latest.length ? (anyNew ? '' : (T.updUpToDate || '')) : (T.updNoCheck || '');
+    const normTag2 = (v) => String(v || '').replace(/^v/, '').replace(/^release-/, '');
+    const anyNew = latest.some((r) => {
+      if (!r.updateAvailable) return false;
+      const eng = engines.find((x) => x.id === r.id);
+      return !(eng && eng.version && r.latestTag && normTag2(eng.version) === normTag2(r.latestTag));
+    });
+    statusEl.textContent = updaterBusy ? (T.updUpdating || '')
+      : latest.length ? (anyNew ? '' : (T.updUpToDate || '')) : (T.updNoCheck || '');
   }
+  const checkBtn = qs('#upd-check', card);
+  if (checkBtn) checkBtn.disabled = updaterBusy;
   rowsEl.querySelectorAll('[data-upd-id]').forEach((b) => {
     b.addEventListener('click', async () => {
       if (updaterBusy) return;
@@ -4915,14 +4931,21 @@ async function refreshUpdaterCard() {
         if (['downloading', 'merging'].includes(j.status)) { toast(T.updBusy || ''); return; }
       }
       updaterBusy = true;
-      refreshUpdaterCard();
-      const rowStatus = qs(`#upd-row-${b.dataset.updId} .upd-row-status`);
-      if (rowStatus) rowStatus.textContent = T.updUpdating || '';
+      updaterProgress[b.dataset.updId] = { phase: 'checking', detail: '' };
+      // Paint the live phase on the existing row at once; the async
+      // refresh below re-renders from updaterProgress, but fetching
+      // fresh versions takes a moment and the row must not sit blank.
+      const rowNow = qs(`#upd-row-${b.dataset.updId} .upd-row-status`);
+      if (rowNow) rowNow.textContent = updPhaseText('checking', '');
+      b.disabled = true;
+      await refreshUpdaterCard();
       try {
         const r = await K.updaterUpdate(b.dataset.updId);
+        updaterProgress[b.dataset.updId] = { phase: 'done', detail: '' };
         if (r && r.changed) toast((T.updDone || '') + ' ' + b.dataset.updId);
         else toast(T.updUpToDate || '');
       } catch (e) {
+        updaterProgress[b.dataset.updId] = { phase: 'failed', detail: '' };
         toast(T.updCheckFailed || '');
       } finally {
         updaterBusy = false;

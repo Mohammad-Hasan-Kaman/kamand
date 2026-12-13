@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kamand",
-  "version": "6.2.4",
+  "version": "6.2.5",
   "description": "Kamand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",
@@ -42,6 +42,10 @@
         ]
       },
       {
+        "from": "scripts/preserve-cores.ps1",
+        "to": "preserve-cores.ps1"
+      },
+      {
         "from": "LICENSE",
         "to": "LICENSE"
       },
@@ -69,7 +73,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "license": "installer-license.txt"
+      "license": "installer-license.txt",
+      "include": "build/installer.nsh"
     }
   },
   "devDependencies": {
