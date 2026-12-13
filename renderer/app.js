@@ -2969,8 +2969,8 @@ function renderPfConnState() {
   // line claimed "connected with your own connection" while
   // nothing opened, because it only looked at usingTunnel.
   const tunnelNeededDown = !viaTunnel && cfg.connMode !== 'direct'
-    && (net.state === 'error' || net.state === 'checking')
-    && net.country === 'IR';
+    && (net.state === 'error' || net.state === 'checking' || net.state === 'offline'
+      || net.country === 'IR');
   const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
   const lineText = viaTunnel ? (T.routeAether || '')
     : (tunnelNeededDown ? (T.routeStateTunnelDown || T.routeOwn || '') : (T.routeOwn || ''));

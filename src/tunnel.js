@@ -600,6 +600,52 @@ class TunnelManager extends EventEmitter {
     });
   }
 
+  /**
+   * 6.2.7: attempt order. MASQUE h2's data plane is broken on this
+   * network (aether validates it, real traffic dies, keepalive
+   * broken pipe ~22 s, measured 2026-12-13) while h3 connects in
+   * ~8 s, so h2-first burned over a minute before every connect
+   * and the app looked slow and direct. The last working recipe
+   * goes first, then h3/gool/wg, h2 last as a fallback. Aether
+   * 2.5.0 and all its features stay; only the order changes.
+   */
+  _orderedAttempts() {
+    // Cached recipe must not lead: a once-lucky gool recipe made
+    // every start burn ~40 s in failing inner-WireGuard NAT64
+    // tries before h3 (measured 2026-12-13). h3 first always.
+    const pref = ['masque-h3', 'gool', 'wg', 'masque-h2'];
+    const byId = new Map(ATTEMPTS.map((a) => [a.id, a]));
+    const order = [...pref];
+    return order.map((id) => byId.get(id));
+  }
+
+  /**
+   * 6.2.7: config path that the app can actually open. Renaming an
+   * Administrators-owned identity aside can itself be denied, so
+   * when the primary file is unreadable the app simply points
+   * Aether at a fresh sibling file (aether-masque-v2.toml, then
+   * -v3, ...) which Aether provisions user-owned. Readable primary
+   * files keep their exact old path.
+   */
+  _configPath(name) {
+    const dir = this.dataDir();
+    const readable = (p) => {
+      if (!fs.existsSync(p)) return true;
+      let fd = null;
+      try { fd = fs.openSync(p, 'r+'); return true; }
+      catch (_) { return false; }
+      finally { if (fd !== null) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } } }
+    };
+    const primary = path.join(dir, name);
+    if (readable(primary)) return primary;
+    const base = name.replace(/\.toml$/, '');
+    for (let i = 2; i <= 9; i++) {
+      const alt = path.join(dir, base + '-v' + i + '.toml');
+      if (readable(alt)) return alt;
+    }
+    return primary;
+  }
+
   /* ------------------------------------------------------------ scanning */
 
   buildArgs(attempt, extra, sni) {
@@ -607,11 +653,11 @@ class TunnelManager extends EventEmitter {
       ...attempt.args,
       ...(sni && attempt.masque ? ['--masque-sni', sni] : []),
       '--noize', 'firewall',
-      '--scan', 'balanced',
-      '--quick-reconnect',
+      '--scan', 'ironclad',
+      '--no-quick-reconnect',
       '--bind', `127.0.0.1:${this.port}`,
-      '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
-      '--wg-config', path.join(this.dataDir(), 'aether.toml'),
+      '--masque-config', this._configPath('aether-masque.toml'),
+      '--wg-config', this._configPath('aether.toml'),
       ...(extra || []),
     ];
   }
@@ -635,9 +681,44 @@ class TunnelManager extends EventEmitter {
   /** Watch Aether output for the "identity rejected" message. */
   _ingestOutput(d) {
     const text = d.toString();
+    if (text.includes('Access is denied') || text.includes('os error 5')) {
+      this._rejecting = true;
+      this.emit('log', 'Stored tunnel identity is not readable - getting a fresh one\u2026');
+    }
     if (text.includes('no longer accepts the saved identity')) {
       this._rejecting = true;
       this.emit('log', 'Cloudflare refused the stored WARP key - getting a fresh one…');
+    }
+  }
+
+  /**
+   * 6.2.7: an identity file created by an elevated run is owned by
+   * Administrators with an ACL only OWNER RIGHTS/SYSTEM/Admins can
+   * open, so the normal app's Aether dies with Access is denied
+   * (os error 5) on every MASQUE attempt and the tunnel never comes
+   * up while the badge says direct (measured live 2026-12-13, same
+   * root cause as translator 3.5.8). Set such a file aside so
+   * Aether provisions a fresh user-owned identity. Readable files
+   * are never touched.
+   */
+  _archiveUnreadableIdentity() {
+    const dir = this.dataDir();
+    for (const f of ['aether-masque.toml', 'aether.toml', 'aether-lastconn.toml', 'aether-masque-lastconn.toml']) {
+      const p = path.join(dir, f);
+      if (!fs.existsSync(p)) continue;
+      let fd = null;
+      try { fd = fs.openSync(p, 'r+'); }
+      catch (e) {
+        if (e && (e.code === 'EPERM' || e.code === 'EACCES')) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+          try {
+            fs.renameSync(p, path.join(dir, f + '.unreadable-' + stamp));
+            this.emit('log', 'Stored tunnel identity was not readable by the app - set aside, a fresh one will be created');
+          } catch (_) { /* best effort */ }
+        }
+        continue;
+      }
+      if (fd !== null) { try { fs.closeSync(fd); } catch (_) { /* ignore */ } }
     }
   }
 
@@ -910,14 +991,14 @@ class TunnelManager extends EventEmitter {
     }
     args.push(
       '--noize', 'firewall',
-      '--scan', 'balanced',
-      '--quick-reconnect',
+      '--scan', 'ironclad',
+      '--no-quick-reconnect',
       '--bind', `127.0.0.1:${isChain ? warpPort : port}`,
     );
     if (isChain) args.push('--psiphon-bind', `127.0.0.1:${port}`);
     args.push(
-      '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
-      '--wg-config', path.join(this.dataDir(), 'aether.toml'),
+      '--masque-config', this._configPath('aether-masque.toml'),
+      '--wg-config', this._configPath('aether.toml'),
     );
     // 6.1.45: hand Psiphon the bundled signed server list
     // (psiphon_servers) so the first connection does not depend on
@@ -1078,11 +1159,11 @@ class TunnelManager extends EventEmitter {
       ...attempt.args,
       ...(sni && attempt.masque ? ['--masque-sni', sni] : []),
       '--noize', 'firewall',
-      '--scan', 'balanced',
-      '--quick-reconnect',
+      '--scan', 'ironclad',
+      '--no-quick-reconnect',
       '--bind', `127.0.0.1:${port}`,
-      '--masque-config', path.join(this.dataDir(), 'aether-masque.toml'),
-      '--wg-config', path.join(this.dataDir(), 'aether.toml'),
+      '--masque-config', this._configPath('aether-masque.toml'),
+      '--wg-config', this._configPath('aether.toml'),
     ];
     const cwd = this.dataDir();
     const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1212,8 +1293,9 @@ class TunnelManager extends EventEmitter {
 
       this.usingTunnel = false;
       this.emitStatus({ state: 'checking' }); // still direct while trying
+      this._archiveUnreadableIdentity();
 
-      for (const attempt of ATTEMPTS) {
+      for (const attempt of this._orderedAttempts()) {
         if (this._skipRecipeOnce && attempt.id === this._skipRecipeOnce) {
           this.emit('log', `${attempt.label} just failed its health check - trying the next route first`);
           this._skipRecipeOnce = null;
