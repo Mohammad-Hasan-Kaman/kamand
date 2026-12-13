@@ -489,9 +489,56 @@ function isInfoRetryable(msg, youtube, url) {
  * An image job's own file IS its media, so the rule never
  * applies to it - callers pass the job kind through.
  */
-const THUMB_EXT_RE = /\.(jpe?g|png|webp)$/i;
+const THUMB_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp|image)$/i;
 function isThumbnailDest(dest, kind) {
   return kind !== 'image' && THUMB_EXT_RE.test(String(dest || ''));
+}
+
+/**
+ * 6.2.8: the real image format from magic bytes, or '' when the
+ * head is not a known image. TikTok's cover URL ends in
+ * "~tplv-tiktokx-origin.image", so yt-dlp names the thumbnail
+ * sidecar ".image" - JPEG bytes under an extension nothing
+ * opens (owner report 2026-12-13). The same bogus extension can
+ * land on an image job itself when the source URL ends that
+ * way. Pure, exported for the unit test.
+ */
+function sniffImageExt(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+  if (b.length >= 6 && b.toString('ascii', 0, 6).startsWith('GIF8')) return 'gif';
+  if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  if (b.length >= 12 && b.toString('ascii', 4, 8) === 'ftyp'
+    && /^(avif|avis|mif1|mif2|miaf)$/.test(b.toString('ascii', 8, 12))) return 'avif';
+  if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return 'bmp';
+  return '';
+}
+
+const KNOWN_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
+
+/**
+ * 6.2.8: rename one landed file whose extension is not a real
+ * image extension (".image", or none) to the extension its
+ * bytes actually are. Never overwrites: a taken target gets a
+ * " (2)" suffix. Returns the final path (renamed or original).
+ */
+function fixBogusImageExt(file) {
+  try {
+    if (!file || KNOWN_IMAGE_EXT_RE.test(file)) return file;
+    const fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(16);
+    const n = fs.readSync(fd, head, 0, 16, 0);
+    fs.closeSync(fd);
+    const ext = sniffImageExt(head.subarray(0, n));
+    if (!ext) return file;
+    const dir = path.dirname(file);
+    const stem = path.basename(file).replace(/\.[^.]+$/, '');
+    let target = path.join(dir, `${stem}.${ext}`);
+    for (let i = 2; fs.existsSync(target); i++) target = path.join(dir, `${stem} (${i}).${ext}`);
+    fs.renameSync(file, target);
+    return target;
+  } catch (_) { return file; }
 }
 
 function sumPartTotals(parts, partDests, excludeThumb) {
@@ -3248,7 +3295,7 @@ class YtdlpService extends EventEmitter {
       args.push('-f', `${job.formatId}+bestaudio[ext=m4a]/${job.formatId}+bestaudio/${capSel}`);
     } else if (job.maxHeight) {
       const h = parseInt(job.maxHeight, 10);
-      args.push('-f', `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
+      args.push('-f', `bestvideo[height<=${h}][ext=mp4][filesize>0]+bestaudio[ext=m4a]/bestvideo[height<=${h}][filesize>0]+bestaudio[ext=m4a]/bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else if (job.requestedHeight) {
       // Round 19, item 5 (hunt #5, critical): 'best' must
       // download what the picker showed, not the true best. When
@@ -3268,7 +3315,7 @@ class YtdlpService extends EventEmitter {
       const h = parseInt(job.requestedHeight, 10);
       args.push('-f', relaxedFormat
         ? `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`
-        : `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
+        : `bestvideo[height<=${h}][ext=mp4][filesize>0]+bestaudio[ext=m4a]/bestvideo[height<=${h}][filesize>0]+bestaudio[ext=m4a]/bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`);
     } else {
       // Relaxed form (v6.1.3 fix, Pinterest video 2026-12-02): the
       // pinned mp4+m4a selector matches nothing on sites whose only
@@ -3277,7 +3324,7 @@ class YtdlpService extends EventEmitter {
       // its only audio track is mp4, so the pinned selector was a
       // guaranteed "Requested format is not available" error before
       // every Pinterest video download could start.
-      args.push('-f', (relaxedFormat || isPinterestUrl(job.url)) ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
+      args.push('-f', (relaxedFormat || isPinterestUrl(job.url)) ? 'bestvideo+bestaudio/best' : 'bestvideo[ext=mp4][filesize>0]+bestaudio[ext=m4a]/bestvideo[filesize>0]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
     }
 
     // Round 13, item 2: --write-thumbnail deletes the existing
@@ -4430,6 +4477,11 @@ class YtdlpService extends EventEmitter {
       // event went out (the disk ticker's silence clock).
       let restartObserved = false;
       let downMaxKb = 0;
+      // 6.2.8: EMA speed for the ETA - yt-dlp's own ETA is for
+      // the current part at its instantaneous speed, so next
+      // to the row's smoothed speed and the whole-job total it
+      // read minutes wrong and jumped line to line (YouTube).
+      let speedEmaKb = 0;
       const seenDests = new Set();
       // Round 22, Pinterest 498: has any Destination line been
       // seen in this run? A progress line before the first one
@@ -4501,7 +4553,10 @@ class YtdlpService extends EventEmitter {
         // total from the first line, when the renderer knew it -
         // the video-only scope never shows, so the audio phase
         // is ordinary progress instead of a pinned 99%.
-        tot = Math.max(tot, expectedTotalKb);
+        // 6.2.8: no expectedTotal floor here - see the comment
+        // at the selector: a promised total larger than the
+        // fetched format pinned the row far below the truth
+        // for the whole download (YouTube, owner report).
         // Round 23, N25: a part joined after progress was shown,
         // and its first total is now in the aggregate - re-anchor
         // the stabilizer's ceiling on the JOINED aggregate (1.25x
@@ -4628,7 +4683,14 @@ class YtdlpService extends EventEmitter {
         // renderer hides the speed and ETA at once instead of
         // waiting out the staleness. A changed value re-arms it.
         const now = Date.now();
-        const values = { pct: shownPct, down, tot, speed: speedKb || 0, eta: eta || '' };
+        if (speedKb > 0) speedEmaKb = speedEmaKb ? speedEmaKb * 0.7 + speedKb * 0.3 : speedKb;
+        const etaSecs = speedEmaKb > 0 && tot > down ? Math.round((tot - down) / speedEmaKb) : 0;
+        const etaText = etaSecs > 0
+          ? (etaSecs >= 3600
+            ? `${Math.floor(etaSecs / 3600)}:${String(Math.floor((etaSecs % 3600) / 60)).padStart(2, '0')}:${String(etaSecs % 60).padStart(2, '0')}`
+            : `${String(Math.floor(etaSecs / 60)).padStart(2, '0')}:${String(etaSecs % 60).padStart(2, '0')}`)
+          : '';
+        const values = { pct: shownPct, down, tot, speed: speedKb || 0, eta: etaText };
         const same = lastShown
           && lastShown.pct === values.pct && lastShown.down === values.down
           && lastShown.tot === values.tot && lastShown.speed === values.speed
@@ -4639,7 +4701,7 @@ class YtdlpService extends EventEmitter {
             progressSent = true;
             lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
             noteShown(shownPct, down);
-            send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', frozen: true, ...(phase ? { phase } : {}) });
+            send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: etaText, frozen: true, ...(phase ? { phase } : {}) });
           }
         } else {
           lastShown = values;
@@ -4659,7 +4721,7 @@ class YtdlpService extends EventEmitter {
         // re-arms the ticker's clock (see lastRowAdvanceAt).
         if (shownPct > lastShownPct || down > lastShownDownKb) lastRowAdvanceAt = now;
         noteShown(shownPct, down);
-        send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: eta || '', ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
+        send({ type: 'progress', pct: shownPct, downloaded: down, total: tot, speed: speedKb || 0, eta: etaText, ...(rescaled ? { rescaled: true } : {}), ...(phase ? { phase } : {}) });
       };
       child.stdout.on('data', (chunk) => {
         // Round 24, N17: stdout activity is extraction-phase life
@@ -5378,6 +5440,27 @@ class YtdlpService extends EventEmitter {
         // platform folder was recorded under a path that does not
         // exist), which broke "Open download folder" on the job row
         // and in history even though the file itself was fine.
+        // 6.2.8: a landed image under a bogus extension (the
+        // TikTok ".image" cover sidecar, or an image job whose
+        // source URL ends that way) gets its real extension
+        // before the done event names the folder. A skipped run
+        // leaves the disk as it found it.
+        if (!skippedRun) {
+          const cands = new Set([...(partDests || []), verdict.file || '', lastDest || '']);
+          if (verdict.file) {
+            try {
+              const stem0 = path.basename(verdict.file).replace(/\.[^.]+$/, '');
+              for (const n of fs.readdirSync(path.dirname(verdict.file))) {
+                if (n.replace(/\.[^.]+$/, '') === stem0) cands.add(path.join(path.dirname(verdict.file), n));
+              }
+            } catch (_) { /* folder unreadable - candidates above still run */ }
+          }
+          for (const c of cands) {
+            if (!c || /\.(mp4|webm|mkv|mov|m4v|m4a|mp3|opus|weba|aac|ogg|part|ytdl)$/i.test(c)) continue;
+            const fixed = fixBogusImageExt(c);
+            if (fixed !== c && verdict.file === c) verdict.file = fixed;
+          }
+        }
         const doneEv = { type: 'done', title: job.title, dir: verdict.file ? path.dirname(verdict.file) : (lastDest ? path.dirname(lastDest) : outDir), skipped: skippedRun, size: doneSize, file: verdict.file ? path.basename(verdict.file) : '' };
         // Round 23, N11: the variant tag lives on the .part but
         // the merge/finalise drops it (BBB 2160p landed as an
@@ -6661,6 +6744,11 @@ class YtdlpService extends EventEmitter {
    * and a missing/unreadable ffprobe leaves the file as-is.
    */
   async _finishFileDownload(dest, job, proxy, send, outDir) {
+    // 6.2.8: an image file under a bogus extension (".image")
+    // gets its real one before the done event names it.
+    if (!/\.(mp4|webm|mkv|mov|m4v|m4a|mp3|opus|weba|aac|ogg)$/i.test(dest)) {
+      dest = fixBogusImageExt(dest);
+    }
     const done = () => send({
       type: 'done', title: job.title, dir: outDir,
       file: path.basename(dest),
@@ -7369,4 +7457,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
