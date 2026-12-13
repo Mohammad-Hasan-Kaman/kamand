@@ -47,14 +47,14 @@ const PORT_BASE = 1819;
 // started passing traffic, so the patience lives in the count,
 // not in the per-verify budget. Broken-H2 cost: ~136 s -> ~78 s.
 const VERIFY_TIMEOUT_MS = 15000;
-const MAX_SLOW_TRIES = 5;
+const MAX_SLOW_TRIES = 3;
 
 /* Protocol attempts, in required order: MASQUE h2 first, then the rest. */
 const ATTEMPTS = [
-  { id: 'masque-h2', args: ['--masque', '--h2'], label: 'MASQUE · HTTP/2', masque: true },
-  { id: 'masque-h3', args: ['--masque'], label: 'MASQUE · HTTP/3', masque: true },
-  { id: 'wg', args: ['--wg'], label: 'WireGuard' },
-  { id: 'gool', args: ['--gool'], label: 'WireGuard over MASQUE', masque: true },
+  { id: 'masque-h2', args: ['--masque', '--h2', '-4'], label: 'MASQUE · HTTP/2', masque: true },
+  { id: 'masque-h3', args: ['--masque', '--h3', '-4'], label: 'MASQUE · HTTP/3', masque: true },
+  { id: 'wg', args: ['--wg', '-4'], label: 'WireGuard' },
+  { id: 'gool', args: ['--gool', '-4'], label: 'WireGuard over MASQUE', masque: true },
 ];
 
 /* Alternate-egress attempts (round 25, Psiphon fallback): a second
@@ -72,8 +72,8 @@ const ATTEMPTS = [
  * 451, Reddit 403), and only that platform's fetch rides it.
  * Healthy platforms never spawn it and never leave WARP. */
 const PSIPHON_ATTEMPTS = [
-  { id: 'psiphon', args: ['--psiphon'], label: 'Psiphon in tunnel' },
-  { id: 'psiphon-only', args: ['--psiphon-only'], label: 'Psiphon' },
+  { id: 'psiphon', args: ['--psiphon', '-4'], label: 'Psiphon in tunnel' },
+  { id: 'psiphon-only', args: ['--psiphon-only', '-4'], label: 'Psiphon' },
 ];
 
 /* Country-exit attempts (6.2.0, owner's ladder order): when the
@@ -92,8 +92,8 @@ const PSIPHON_ATTEMPTS = [
  * tunnel, its identity files and the user's own connection are
  * never touched. */
 const COUNTRY_ATTEMPTS = [
-  { id: 'gool-gb', args: ['--gool', '--nat64', 'GB'], label: 'Country exit GB', country: 'GB', masque: true },
-  { id: 'h3-de', args: ['--masque', '--h3', '--handshake-via', 'DE'], label: 'Country exit DE', country: 'DE', masque: true },
+  { id: 'gool-gb', args: ['--gool', '--nat64', 'GB', '-4'], label: 'Country exit GB', country: 'GB', masque: true },
+  { id: 'h3-de', args: ['--masque', '--h3', '--handshake-via', 'DE', '-4'], label: 'Country exit DE', country: 'DE', masque: true },
 ];
 
 /* MASQUE server names (v6.1.11, round 11): the Aether default
@@ -520,15 +520,17 @@ class TunnelManager extends EventEmitter {
    * time. Now: several real targets, any success means the road is
    * alive, every attempt is bounded by the remaining budget.
    */
-  async verifyProxy(proxy, timeoutMs = 30000) {
+  async verifyProxy(proxy, timeoutMs = 30000, minSuccess = 1) {
     const targets = [
       'https://www.youtube.com/generate_204',
       'https://www.google.com/generate_204',
       'https://cloudflare.com/cdn-cgi/trace',
     ];
     const deadline = Date.now() + timeoutMs;
+    const passed = new Set();
     while (Date.now() < deadline) {
       for (const url of targets) {
+        if (passed.has(url)) continue;
         const remainS = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
         const perS = Math.min(8, remainS);
         const code = (await runCurl(
@@ -537,7 +539,7 @@ class TunnelManager extends EventEmitter {
           (perS + 3) * 1000
         )) || '';
         const c = code.trim();
-        if (c === '204' || c === '200') return true;
+        if (c === '204' || c === '200') { passed.add(url); if (passed.size >= minSuccess) return true; }
         if (Date.now() >= deadline) break;
       }
       if (Date.now() < deadline) await sleep(1500);
@@ -572,6 +574,11 @@ class TunnelManager extends EventEmitter {
   async rebuild() {
     if (this._rebuilding) return this._rebuildPromise || Promise.resolve();
     this._rebuilding = true;
+    // 6.2.6: skip the route that just failed its health check
+    // once - rebuilding straight back onto the same degraded
+    // gateway looped forever while the next protocol answered
+    // in half a second.
+    this._skipRecipeOnce = this.recipeKey || null;
     this._rebuildPromise = (async () => {
       try {
         this._stopWarpOnly();
@@ -614,7 +621,7 @@ class TunnelManager extends EventEmitter {
     const args = this.buildArgs(attempt, extra, sni);
     const cwd = this.dataDir();
     this._rejecting = false;
-    const proc = spawn(this.binPath, args, { cwd, windowsHide: true });
+    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     // A spawn failure (binary present but unexecutable) emits an
     // 'error' event; unhandled, it surfaced only as a global
     // uncaught-exception log line (v5.0.4, team review). The
@@ -678,7 +685,7 @@ class TunnelManager extends EventEmitter {
         sawPort = await this._portOpen(this.port);
         if (sawPort) {
           const proxy = `socks5h://127.0.0.1:${this.port}`;
-          if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS)) {
+          if (await this.verifyProxy(proxy, VERIFY_TIMEOUT_MS, 2)) {
             this.usingTunnel = true;
             this.protocolLabel = attempt.label;
             this.recipeKey = attempt.id;
@@ -688,7 +695,8 @@ class TunnelManager extends EventEmitter {
           slowTries++;
           if (slowTries >= MAX_SLOW_TRIES) {
             this.emit('log', `${attempt.label}: route slow, trying next option...`);
-            break;
+            this._killProc();
+            return { ok: false, error: 'slow' };
           }
         }
       }
@@ -1206,6 +1214,11 @@ class TunnelManager extends EventEmitter {
       this.emitStatus({ state: 'checking' }); // still direct while trying
 
       for (const attempt of ATTEMPTS) {
+        if (this._skipRecipeOnce && attempt.id === this._skipRecipeOnce) {
+          this.emit('log', `${attempt.label} just failed its health check - trying the next route first`);
+          this._skipRecipeOnce = null;
+          continue;
+        }
         // MASQUE attempts rotate server names on an IPv4 network
         // (v6.1.11): the first name is chatgpt.com, then the next
         // healthy names if the first handshake is blocked. A
@@ -1228,6 +1241,11 @@ class TunnelManager extends EventEmitter {
             break;
           }
           this.emit('log', `${attempt.label}${tag} did not work`);
+          // 6.2.6: the handshake worked but the data plane is
+          // degraded - another server name will not fix that,
+          // so move to the next protocol instead of burning a
+          // full attempt budget per name.
+          if (r.error === 'slow') break;
         }
         if (connected) return;
       }

@@ -268,7 +268,7 @@ async function watchTunnel() {
   if (tunnel.ensureRunning || tunnelCheckBusy) return;
   tunnelCheckBusy = true;
   try {
-    const ok = await tunnel.verifyProxy(tunnel.proxyUrl(), 12000);
+    const ok = await tunnel.verifyProxy(tunnel.proxyUrl(), 12000, 2);
     if (!ok) {
       tunnel.emit('log', 'Tunnel health check failed - reconnecting...');
       // One guarded rebuild shared with the monitor (v4.8): the

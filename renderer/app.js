@@ -2965,8 +2965,15 @@ function renderPfConnState() {
   // route problem matters.
   paintPfConn();
   const viaTunnel = !!net.usingTunnel;
+  // 6.2.6: when the tunnel is needed but down, say so - the old
+  // line claimed "connected with your own connection" while
+  // nothing opened, because it only looked at usingTunnel.
+  const tunnelNeededDown = !viaTunnel && cfg.connMode !== 'direct'
+    && (net.state === 'error' || net.state === 'checking')
+    && net.country === 'IR';
   const badgeText = viaTunnel ? 'Aether' : (T.routeBadgeOwn || '');
-  const lineText = viaTunnel ? (T.routeAether || '') : (T.routeOwn || '');
+  const lineText = viaTunnel ? (T.routeAether || '')
+    : (tunnelNeededDown ? (T.routeStateTunnelDown || T.routeOwn || '') : (T.routeOwn || ''));
   const b = qs('#site-route-badge');
   if (b) { b.textContent = badgeText; b.classList.toggle('via-aether', viaTunnel); }
   const el = qs('#site-conn-state');

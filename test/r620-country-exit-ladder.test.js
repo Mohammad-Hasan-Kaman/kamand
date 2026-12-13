@@ -28,10 +28,10 @@ test('country attempts: gool GB before h3 DE, with the 2.5.0 flags', () => {
   const attempts = TunnelManager.countryAttempts();
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0].id, 'gool-gb');
-  assert.deepEqual(attempts[0].args, ['--gool', '--nat64', 'GB']);
+  assert.deepEqual(attempts[0].args, ['--gool', '--nat64', 'GB', '-4']);
   assert.equal(attempts[0].country, 'GB');
   assert.equal(attempts[1].id, 'h3-de');
-  assert.deepEqual(attempts[1].args, ['--masque', '--h3', '--handshake-via', 'DE']);
+  assert.deepEqual(attempts[1].args, ['--masque', '--h3', '--handshake-via', 'DE', '-4']);
   assert.equal(attempts[1].country, 'DE');
 });
 
