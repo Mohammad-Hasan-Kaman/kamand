@@ -1006,6 +1006,7 @@ function sessionFetch(url, opts) {
 async function streamMatchInfo(url, proxy, opts) {
   const source = streammatch.streamSource(url);
   let query = '';
+  let entKind = '';
   try {
     if (source === 'spotify') {
       const res = await sessionFetch(
@@ -1016,6 +1017,7 @@ async function streamMatchInfo(url, proxy, opts) {
       // embed page's entity carries name + subtitle; prefer the
       // longer, more specific query when it answers (6.2.10).
       const ent = streammatch.spotifyEntity(url);
+      if (ent) entKind = ent.kind;
       if (ent) {
         try {
           const eres = await sessionFetch(
@@ -1023,7 +1025,11 @@ async function streamMatchInfo(url, proxy, opts) {
             { headers: { 'User-Agent': 'Mozilla/5.0' } });
           if (eres.ok) {
             const eq = streammatch.spotifyEmbedQuery(await eres.text());
-            if (eq && eq.length > query.length) query = eq;
+            // Show/episode: the embed name+subtitle always wins;
+            // oEmbed can carry the long marketing title, and
+            // preferring the longer query searched that verbatim
+            // and found nothing (6.2.11, owner report 2026-12-14).
+            if (eq && (ent.kind === 'show' || ent.kind === 'episode' || eq.length > query.length)) query = eq;
           }
         } catch (_) { /* oEmbed query stands */ }
       }
@@ -1034,6 +1040,11 @@ async function streamMatchInfo(url, proxy, opts) {
       if (res.ok) query = streammatch.appleQuery(await res.text());
     }
   } catch (_) { query = ''; }
+  // Show/episode with only the long oEmbed marketing title left
+  // (embed read failed): search the short title, not the slogan.
+  if ((entKind === 'show' || entKind === 'episode') && query) {
+    query = streammatch.cleanShowQuery(query);
+  }
   if (!query) return null;
   const call = (fn) => (proxy === 'direct-first'
     ? withRouteFallback(fn, null, directFirstAttempts())
@@ -1044,7 +1055,7 @@ async function streamMatchInfo(url, proxy, opts) {
   // Spotify show -> raw "yt-dlp failed").
   const seen = new Set();
   const videos = [];
-  for (const q of [`${query} audio`, query]) {
+  for (const q of streammatch.searchQueries(query, entKind)) {
     let hits = [];
     try { hits = await call((p) => yt.search(q, p, opts || null)); } catch (_) { hits = []; }
     for (const h of hits || []) {
@@ -1052,7 +1063,7 @@ async function streamMatchInfo(url, proxy, opts) {
         seen.add(h.url); videos.push(h);
       }
     }
-    if (videos.length >= 5) break;
+    if (streammatch.rankHits(query, videos).length >= 5) break;
   }
   const ranked = streammatch.rankHits(query, videos).slice(0, 5);
   videos.length = 0;

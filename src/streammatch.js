@@ -55,13 +55,28 @@ function spotifyEntity(url) {
  */
 function spotifyEmbedQuery(html) {
   const m = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(String(html || ''));
-  if (!m) return '';
+  if (!m) {
+    // Region-walled embed pages can drop __NEXT_DATA__ entirely;
+    // the raw HTML still carries name/subtitle JSON fields
+    // (measured live 2026-12-14: embed query came back empty and
+    // the long oEmbed marketing title was searched verbatim).
+    const nm = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(html || ''));
+    const sb = /"subtitle"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(html || ''));
+    const un = (v) => { try { return JSON.parse('"' + v + '"'); } catch (_) { return v; } };
+    const name = nm ? un(nm[1]).trim().split(/\s*[:\u2013\u2014]\s*/)[0].trim() : '';
+    const sub = sb ? un(sb[1]).trim() : '';
+    return [name, sub].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  }
   let data = null;
   try { data = JSON.parse(m[1]); } catch (_) { return ''; }
   const entity = data && data.props && data.props.pageProps && data.props.pageProps.state
     && data.props.pageProps.state.data && data.props.pageProps.state.data.entity;
   if (!entity) return '';
-  const name = String(entity.name || entity.title || '').trim();
+  // The entity name can be the long marketing title ("Carrie: An
+  // iconic chiller from the No. 1 bestseller, now a major TV
+  // series"); searching that verbatim finds nothing (6.2.11).
+  // The part before the colon is the actual title.
+  const name = String(entity.name || entity.title || '').trim().split(/\s*[:\u2013\u2014]\s*/)[0].trim();
   const sub = String(entity.subtitle || '').trim();
   return [name, sub].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 }
@@ -144,9 +159,37 @@ function matchScore(query, title) {
   for (const w of q) if (t.has(w)) n++;
   return n;
 }
+/**
+ * Search variants for a stream-match query (6.2.11). A Spotify
+ * show/episode is a podcast or audiobook, not a song: searching
+ * "Carrie Stephen King audio" returned trailers and the Europe
+ * song, none of which is the book, so the card said "not found
+ * on YouTube" while full audiobooks exist (owner report
+ * 2026-12-14). Show/episode searches try audiobook and podcast
+ * first; tracks keep the plain audio search.
+ */
+function searchQueries(query, kind) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  if (kind === 'show' || kind === 'episode') {
+    return [`${q} audiobook`, `${q} podcast`, `${q} audio`, q];
+  }
+  return [`${q} audio`, q];
+}
+const TRAILER_RE = /\b(trailer|teaser|official video|music video|lyrics)\b/i;
 function rankHits(query, hits) {
   return (hits || [])
-    .map((h, i) => ({ h, i, score: matchScore(query, h && h.title) }))
+    .map((h, i) => {
+      let score = matchScore(query, h && h.title);
+      // A long hit is the book/episode itself; a trailer or song
+      // sharing the title word is not (6.2.11).
+      if (score > 0 && h && Number(h.duration) >= 600) score += 2;
+      // The book/episode itself says so in the title; an interview
+      // about it shares every query word and otherwise ties (6.2.11).
+      if (score > 0 && h && /\b(audiobook|podcast|full book)\b/i.test(String(h.title || ''))) score += 3;
+      if (score > 0 && h && TRAILER_RE.test(String(h.title || ''))) score -= 2;
+      return { h, i, score };
+    })
     .filter((x) => x.score > 0)
     .sort((a, b) => (b.score - a.score) || (a.i - b.i))
     .map((x) => x.h);
@@ -177,8 +220,17 @@ function noMatchInfo(source, query, url) {
   };
 }
 
+/** Short title for a show/episode query: drop the marketing
+ * suffix after the colon ("Carrie: An iconic chiller..." ->
+ * "Carrie"), keeping any author words after it out of the way.
+ * Applied when the embed read fails and only the long oEmbed
+ * title remains (6.2.11). */
+function cleanShowQuery(query) {
+  return String(query || '').trim().split(/\s*[:\u2013\u2014]\s*/)[0].trim();
+}
+
 module.exports = {
   isSpotifyUrl, isAppleMusicUrl, isStreamMatchUrl, spotifyQuery, spotifyEntity,
   spotifyEmbedQuery, appleQuery, streamSource, matchScore, rankHits,
-  noMatchInfo,
+  searchQueries, cleanShowQuery, noMatchInfo,
 };
