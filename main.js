@@ -1022,14 +1022,21 @@ async function streamMatchInfo(url, proxy, opts) {
   const call = (fn) => (proxy === 'direct-first'
     ? withRouteFallback(fn, null, directFirstAttempts())
     : (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn)));
-  const hit = await call((p) => yt.searchFirst(`${query} audio`, p, opts || null));
+  const hits = await call((p) => yt.search(`${query} audio`, p, opts || null));
+  const videos = (hits || []).filter((h) => h && h.type === 'video' && h.url).slice(0, 3);
   // Round 7, item 32: no YouTube match is a real state with a
   // next step, not a dead end - the info result carries
   // matchStatus 'none' plus the searched title.
-  if (!hit) return streammatch.noMatchInfo(source, query, url);
-  const info = await call((p) => yt.info(hit.url, p, opts || null));
-  info.streamMatch = { source, query };
-  return info;
+  if (!videos.length) return streammatch.noMatchInfo(source, query, url);
+  let lastErr = null;
+  for (const hit of videos) {
+    try {
+      const info = await call((p) => yt.info(hit.url, p, opts || null));
+      info.streamMatch = { source, query };
+      return info;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('stream-match-failed');
 }
 
 /* ------------------------------------------------ Google Play --------

@@ -106,6 +106,12 @@ const COUNTRY_ATTEMPTS = [
  * changes, the HTTP host stays cloudflareaccess.com. */
 const MASQUE_SNI_V4 = [
   'chatgpt.com',
+  // 6.2.9: chatgpt.com is filtered on the owner's ISP (2026-12-14)
+  // and grok.com passes there (measured live: connected in 4.2 s),
+  // while scopus.com is dead and burned ~80 s per try. grok.com
+  // sits second so a filtered first name falls to a name that
+  // answers, not to the dead one.
+  'grok.com',
   'scopus.com',
   'sourceforge.net',
   'speedtest.net',
@@ -861,10 +867,17 @@ class TunnelManager extends EventEmitter {
       return '';
     }
     for (const attempt of PSIPHON_ATTEMPTS) {
-      const sni = attempt.id === 'psiphon'
-        ? TunnelManager.masqueSnisFor(this.lastIp)[0]
-        : null;
-      const r = await this.runPsiphonAttempt(attempt, 120000, sni);
+      // 6.2.9: rotate server names here too - only the first name
+      // was tried, so a filtered chatgpt.com killed the chain
+      // even though the main ladder would have rotated past it.
+      const snis = attempt.id === 'psiphon'
+        ? TunnelManager.masqueSnisFor(this.lastIp).slice(0, 2)
+        : [null];
+      let r = { ok: false };
+      for (const sni of snis) {
+        r = await this.runPsiphonAttempt(attempt, 120000, sni);
+        if (r.ok) break;
+      }
       if (r.ok) {
         this._psiphonReady = true;
         this.psiphonLabel = attempt.label;
@@ -1072,12 +1085,17 @@ class TunnelManager extends EventEmitter {
       return '';
     }
     for (const attempt of COUNTRY_ATTEMPTS) {
-      const sni = TunnelManager.masqueSnisFor(this.lastIp)[0];
+      // 6.2.9: rotate the first two server names - only the first
+      // was tried, so a filtered chatgpt.com killed this leg.
       // Cold starts measured 41 s (gool GB) and 147 s (h3 DE);
       // the attempt budget covers the slower one. The caller's
       // own deadline still races the hook, so a slow bring-up
       // keeps warming in the background for the next call.
-      const r = await this.runCountryAttempt(attempt, 180000, sni);
+      let r = { ok: false };
+      for (const sni of TunnelManager.masqueSnisFor(this.lastIp).slice(0, 2)) {
+        r = await this.runCountryAttempt(attempt, 180000, sni);
+        if (r.ok) break;
+      }
       if (!r.ok) {
         this.emit('log', `${attempt.label} did not work`);
         continue;

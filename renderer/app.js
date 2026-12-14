@@ -1063,6 +1063,7 @@ function terminalErrorText(j, em) {
   }
   if (/timed out|ETIMEDOUT|\btimeout\b/i.test(em)) return T.errFetchTimeout || em.slice(0, 240);
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
+  if (/DRM protection|known to use DRM/i.test(em)) return T.streamMatchFailed || em.slice(0, 240);
   if (/^rename-failed/.test(em)) return T.renameFailedHint || em.slice(0, 240);
   // Round 25, E4: the age gate shares the "Sign in to confirm"
   // wording with the bot wall, but waiting never fixes it - only
@@ -2156,7 +2157,7 @@ function mountFile(mount, url) {
   mount.appendChild(wrap);
   wireSaveDirRow(wrap, P.detect(url) || 'web');
   qs('[data-role="download"]', wrap).addEventListener('click', () => {
-    toastEnqueued(enqueue({ url, title: name, platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' }));
+    toastEnqueued(enqueue({ url, title: name, platform: P.detect(url) || 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' }));
     go('queue');
   });
 }
@@ -2785,7 +2786,7 @@ function mountGithub(mount, info, sourceUrl) {
     armThumbTimeout(qs('img.row-thumb', row));
     qs('[data-role="dl"]', row).addEventListener('click', () => {
       toastEnqueued(enqueue({
-        url: asset.url, title: asset.name, platform: 'web',
+        url: asset.url, title: asset.name, platform: 'github',
         kind: 'file', formatId: 'file', formatLabel: T.typeFile || '',
         fileName: asset.name,
       }));
@@ -3533,7 +3534,7 @@ async function enqueueBatch(urls, onProgress) {
       if (urlBlocked(url)) { enqueueFailedRow(url, T.blockedMsg || ''); continue; }
       if (!SV.isSupportedUrl(url)) { enqueueFailedRow(url, T.serviceNotAvailable || ''); continue; }
       if (FL.classifyFileUrl(url)) {
-        enqueue({ url, title: FL.fileNameFromUrl(url), platform: 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
+        enqueue({ url, title: FL.fileNameFromUrl(url), platform: P.detect(url) || 'web', kind: 'file', formatId: 'file', formatLabel: T.typeFile || '' });
         added++;
         continue;
       }
@@ -3750,6 +3751,7 @@ function friendlyError(raw, url) {
   if (/github-rate-limited/.test(m)) return T.githubRateLimited || m;
   if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
+  if (/DRM protection|known to use DRM/i.test(m)) return T.streamMatchFailed || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
   // Reddit needs a signed-in account - the in-app login on the
   // Reddit page is the path (round 8), so say that instead of
@@ -4267,7 +4269,8 @@ function setScanRunningUi(on) {
   scanBusy = on;
   qs('#scan-go').disabled = on;
   qs('#scan-url').disabled = on;
-  qs('#scan-cancel-row').hidden = !on;
+  qs('#scan-cancel').hidden = !on;
+  qs('#scan-elapsed').hidden = !on;
   if (scanTicker) { clearInterval(scanTicker); scanTicker = null; }
   if (on) {
     const startedAt = Date.now();
@@ -4369,6 +4372,7 @@ async function runScan() {
 function mountScanResults(mount, r, pageUrl) {
   const items = r.items || [];
   const wrap = document.createElement('div');
+  wrap.className = 'card scan-results-card';
   const host = SV.svcHostOf(pageUrl) || pageUrl;
   wrap.innerHTML = `
     ${detailHeadHtml({ title: r.title || host }, P.detect(pageUrl) || 'web', {
@@ -4418,11 +4422,13 @@ function mountScanResults(mount, r, pageUrl) {
       const j = it.kind === 'stream'
         ? enqueue({
           url: it.url, title: it.name, kind: 'video',
+          platform: P.detect(pageUrl) || 'web', originUrl: pageUrl,
           formatId: 'best', formatLabel: T.qualityBest, fromScan: true,
           ownerName, ...(dir ? { subDir: dir } : {}),
         })
         : enqueue({
           url: it.url, title: it.name, kind: 'file',
+          platform: P.detect(pageUrl) || 'web', originUrl: pageUrl,
           formatId: 'file', formatLabel: kindLabel(it.kind),
           fileName: it.name, fromScan: true,
           ownerName, ...(dir ? { subDir: dir } : {}),

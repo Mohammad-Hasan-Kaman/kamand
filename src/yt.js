@@ -1568,6 +1568,11 @@ class YtdlpService extends EventEmitter {
       '--no-warnings',
       '--no-playlist',
       '--skip-download',
+      // Info/search only: a video whose formats are all SABR or
+      // storyboard-only must still return its metadata instead of
+      // failing the whole card with 'Requested format is not
+      // available' (Spotify match, 2026-12-14).
+      '--ignore-no-formats-error',
       // Fail fast on a dead route: without these, yt-dlp retries stretch
       // one extraction toward the full _exec timeout (60-120 s) before
       // the route fallback in main ever gets its turn.

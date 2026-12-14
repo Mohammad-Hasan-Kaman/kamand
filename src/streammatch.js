@@ -18,12 +18,21 @@ function hostOf(url) {
   catch (_) { return ''; }
 }
 
-/** A Spotify track URL (open.spotify.com/track/<id>, incl. /intl-xx/). */
+/** A Spotify URL the stream-match flow can read (6.2.9): track,
+ * album, playlist, episode, show and artist pages all answer
+ * oEmbed with a title (measured live 2026-12-14 for album and
+ * playlist), and spotify.link short links redirect to one of
+ * them. Before this only /track/ matched, so an album or
+ * playlist link fell through to yt-dlp and the user got its raw
+ * "[DRM] The requested site is known to use DRM protection"
+ * error (owner report 2026-12-14). */
 function isSpotifyUrl(url) {
   const h = hostOf(url);
-  if (h !== 'open.spotify.com' && h !== 'spotify.com') return false;
-  try { return /\/track\//.test(new URL(String(url)).pathname); }
-  catch (_) { return false; }
+  if (h === 'spotify.link') return true;
+  if (h !== 'open.spotify.com' && h !== 'spotify.com' && h !== 'play.spotify.com') return false;
+  try {
+    return /\/(track|album|playlist|episode|show|artist)\//.test(new URL(String(url)).pathname);
+  } catch (_) { return false; }
 }
 
 /** An Apple Music song URL (music.apple.com/.../song/... or album ?i=). */

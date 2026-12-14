@@ -12,8 +12,8 @@ const sm = require('../src/streammatch');
 test('detection: spotify track URLs only', () => {
   assert.equal(sm.isSpotifyUrl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT'), true);
   assert.equal(sm.isSpotifyUrl('https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT?si=x'), true);
-  assert.equal(sm.isSpotifyUrl('https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv'), false);
-  assert.equal(sm.isSpotifyUrl('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'), false);
+  assert.equal(sm.isSpotifyUrl('https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv'), true);
+  assert.equal(sm.isSpotifyUrl('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'), true);
   assert.equal(sm.isSpotifyUrl('https://example.com/track/4cOdK2wGLETKBW3PvgPWqT'), false);
 });
 

@@ -654,7 +654,21 @@ fieldset.card legend {
 .scan-login-other .url-input { flex: 1; }
 .scan-login-auto { margin-top: 10px; display: flex; gap: 8px; align-items: center; }
 .scan-login-auto[hidden] { display: none; }
-.scan-cancel-row { margin-top: 10px; display: flex; align-items: center; gap: 12px; }
+/* Scan page panel (6.2.9, owner order 2026-12-14): the link box,
+ * the status bar and the login offer live in one card like the
+ * connection card, and the cancel button sits IN LINE with the
+ * status bar - the same rule as the detail page - with the
+ * elapsed clock between them. No new colors or decoration: the
+ * existing card, status-line and button styles carry it, so all
+ * three themes and both directions follow automatically. */
+.scan-panel { margin-top: 16px; padding: 20px; }
+.scan-status-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.scan-status-row:not(:has(> :not([hidden]))) { display: none; }
+.scan-status-row .status-line { flex: 1; min-width: 0; margin-top: 0; }
+.scan-status-row #scan-cancel { flex: 0 0 auto; white-space: nowrap; }
+.scan-panel .scan-login-row { margin-top: 12px; }
+.scan-results-card { margin-top: 16px; padding: 20px; }
+.scan-results-card .pl-toolbar { margin-top: 14px; }
 /* Round 28 (owner order 2026-12-10): the detail fetch row -
  * the cancel button sits IN LINE with the "fetching info" bar,
  * not in its own row above it (the owner called that ugly).
@@ -665,7 +679,6 @@ fieldset.card legend {
 .detail-fetch-row:not(:has(> :not([hidden]))) { display: none; }
 .detail-fetch-row .status-line { flex: 1; min-width: 0; margin-top: 0; }
 .detail-fetch-row #detail-cancel { flex: 0 0 auto; white-space: nowrap; }
-.scan-cancel-row[hidden] { display: none; }
 .scan-elapsed { opacity: .72; font-size: 13px; }
 .opt-row[hidden] { display: none; }
 /* Library/History segmented toggle (v4.7): one section, two views. */
