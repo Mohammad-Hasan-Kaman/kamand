@@ -1011,6 +1011,22 @@ async function streamMatchInfo(url, proxy, opts) {
       const res = await sessionFetch(
         `https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`);
       if (res.ok) query = streammatch.spotifyQuery(await res.json());
+      // Shows/episodes/artists: oEmbed often has no author (bare
+      // title only), which makes the YouTube search useless. The
+      // embed page's entity carries name + subtitle; prefer the
+      // longer, more specific query when it answers (6.2.10).
+      const ent = streammatch.spotifyEntity(url);
+      if (ent) {
+        try {
+          const eres = await sessionFetch(
+            `https://open.spotify.com/embed/${ent.kind}/${ent.id}`,
+            { headers: { 'User-Agent': 'Mozilla/5.0' } });
+          if (eres.ok) {
+            const eq = streammatch.spotifyEmbedQuery(await eres.text());
+            if (eq && eq.length > query.length) query = eq;
+          }
+        } catch (_) { /* oEmbed query stands */ }
+      }
     } else if (source === 'apple') {
       const res = await sessionFetch(url, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15' },
@@ -1022,8 +1038,25 @@ async function streamMatchInfo(url, proxy, opts) {
   const call = (fn) => (proxy === 'direct-first'
     ? withRouteFallback(fn, null, directFirstAttempts())
     : (proxy ? fn(withProxy(proxy)) : withRouteFallback(fn)));
-  const hits = await call((p) => yt.search(`${query} audio`, p, opts || null));
-  const videos = (hits || []).filter((h) => h && h.type === 'video' && h.url).slice(0, 3);
+  // Search with and without the "audio" suffix and merge: for a
+  // podcast/audiobook show the suffixed search can return only
+  // hits whose info extraction fails (owner report 2026-12-14,
+  // Spotify show -> raw "yt-dlp failed").
+  const seen = new Set();
+  const videos = [];
+  for (const q of [`${query} audio`, query]) {
+    let hits = [];
+    try { hits = await call((p) => yt.search(q, p, opts || null)); } catch (_) { hits = []; }
+    for (const h of hits || []) {
+      if (h && h.type === 'video' && h.url && !seen.has(h.url)) {
+        seen.add(h.url); videos.push(h);
+      }
+    }
+    if (videos.length >= 5) break;
+  }
+  const ranked = streammatch.rankHits(query, videos).slice(0, 5);
+  videos.length = 0;
+  videos.push(...ranked);
   // Round 7, item 32: no YouTube match is a real state with a
   // next step, not a dead end - the info result carries
   // matchStatus 'none' plus the searched title.
@@ -1036,7 +1069,10 @@ async function streamMatchInfo(url, proxy, opts) {
       return info;
     } catch (e) { lastErr = e; }
   }
-  throw lastErr || new Error('stream-match-failed');
+  // Every hit failed extraction: that is the plain no-match state
+  // with the searched title, never the raw engine error.
+  void lastErr;
+  return streammatch.noMatchInfo(source, query, url);
 }
 
 /* ------------------------------------------------ Google Play --------

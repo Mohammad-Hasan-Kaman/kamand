@@ -35,6 +35,37 @@ function isSpotifyUrl(url) {
   } catch (_) { return false; }
 }
 
+
+/** Spotify entity kind + id from a URL (incl. /intl-xx/ prefix). */
+function spotifyEntity(url) {
+  try {
+    const m = /\/(track|album|playlist|episode|show|artist)\/([A-Za-z0-9]+)/.exec(new URL(String(url)).pathname);
+    return m ? { kind: m[1], id: m[2] } : null;
+  } catch (_) { return null; }
+}
+
+/**
+ * "Name Subtitle" query from a Spotify embed page's __NEXT_DATA__.
+ * oEmbed alone is not enough for shows/episodes: measured live
+ * 2026-12-14, the show 6a2iplbs7jxkMdEbUNo17H answered oEmbed with
+ * title "Carrie" and no author, so the YouTube search was the bare
+ * word "Carrie" and every hit's info failed, surfacing the raw
+ * "yt-dlp failed" error. The embed entity carries the subtitle
+ * ("Stephen King"), which makes the search specific.
+ */
+function spotifyEmbedQuery(html) {
+  const m = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(String(html || ''));
+  if (!m) return '';
+  let data = null;
+  try { data = JSON.parse(m[1]); } catch (_) { return ''; }
+  const entity = data && data.props && data.props.pageProps && data.props.pageProps.state
+    && data.props.pageProps.state.data && data.props.pageProps.state.data.entity;
+  if (!entity) return '';
+  const name = String(entity.name || entity.title || '').trim();
+  const sub = String(entity.subtitle || '').trim();
+  return [name, sub].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+}
+
 /** An Apple Music song URL (music.apple.com/.../song/... or album ?i=). */
 function isAppleMusicUrl(url) {
   if (hostOf(url) !== 'music.apple.com') return false;
@@ -92,6 +123,35 @@ function streamSource(url) {
   return null;
 }
 
+
+/**
+ * Relevance of a YouTube hit title to the searched query: shared
+ * distinctive words. Without it the first hit whose info extraction
+ * merely succeeds wins, however unrelated (measured 2026-12-14:
+ * the Carrie show card landed on an Interview with the Vampire
+ * clip). Hits sharing no distinctive word are not a match.
+ */
+const MATCH_STOP = new Set(['audio', 'official', 'video', 'the', 'and', 'feat', 'ft', 'remix', 'lyrics']);
+function matchTokens(text) {
+  return String(text || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9\u0600-\u06FF]+/).filter((w) => w.length > 2 && !MATCH_STOP.has(w));
+}
+function matchScore(query, title) {
+  const q = new Set(matchTokens(query));
+  if (!q.size) return 0;
+  const t = new Set(matchTokens(title));
+  let n = 0;
+  for (const w of q) if (t.has(w)) n++;
+  return n;
+}
+function rankHits(query, hits) {
+  return (hits || [])
+    .map((h, i) => ({ h, i, score: matchScore(query, h && h.title) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => (b.score - a.score) || (a.i - b.i))
+    .map((x) => x.h);
+}
+
 /**
  * The info result when a track's title was read but YouTube has no
  * match for it (v6.1.7, round 7, item 32 contract): the UI shows a
@@ -118,6 +178,7 @@ function noMatchInfo(source, query, url) {
 }
 
 module.exports = {
-  isSpotifyUrl, isAppleMusicUrl, isStreamMatchUrl, spotifyQuery, appleQuery, streamSource,
+  isSpotifyUrl, isAppleMusicUrl, isStreamMatchUrl, spotifyQuery, spotifyEntity,
+  spotifyEmbedQuery, appleQuery, streamSource, matchScore, rankHits,
   noMatchInfo,
 };

@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kamand",
-  "version": "6.2.9",
+  "version": "6.2.10",
   "description": "Kamand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",

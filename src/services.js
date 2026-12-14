@@ -60,6 +60,15 @@ const SERVICES = [
   { id: 'aparat', name: 'Aparat', nameKey: 'svcAparat', domain: 'aparat.com', hosts: ['aparat.com'] },
   { id: 'telegram', name: 'Telegram', nameKey: 'svcTelegram', domain: 't.me', hosts: ['t.me', 'telegram.me'] },
   { id: 'reddit', name: 'Reddit', nameKey: 'svcReddit', domain: 'reddit.com', hosts: ['reddit.com', 'redd.it'] },
+  // Added 6.2.10 at the owner's order (TubeGrab's platform list):
+  // the ones missing from the popular tiles. YouTube Shorts and
+  // Instagram Reels need no tile of their own - they are YouTube
+  // and Instagram links and already open those pages.
+  { id: 'vimeo', name: 'Vimeo', nameKey: 'svcVimeo', descKey: 'svcVimeoDesc', domain: 'vimeo.com', hosts: ['vimeo.com'] },
+  { id: 'dailymotion', name: 'Dailymotion', nameKey: 'svcDailymotion', descKey: 'svcDailymotionDesc', domain: 'dailymotion.com', hosts: ['dailymotion.com', 'dai.ly'] },
+  { id: 'bilibili', name: 'Bilibili', nameKey: 'svcBilibili', descKey: 'svcBilibiliDesc', domain: 'bilibili.com', hosts: ['bilibili.com', 'b23.tv'] },
+  { id: 'ted', name: 'TED', nameKey: 'svcTed', descKey: 'svcTedDesc', domain: 'ted.com', hosts: ['ted.com'] },
+  { id: 'archive', name: 'Archive.org', nameKey: 'svcArchive', descKey: 'svcArchiveDesc', domain: 'archive.org', hosts: ['archive.org'] },
 ];
 
 /**

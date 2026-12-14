@@ -1064,6 +1064,7 @@ function terminalErrorText(j, em) {
   if (/timed out|ETIMEDOUT|\btimeout\b/i.test(em)) return T.errFetchTimeout || em.slice(0, 240);
   if (/blocked-by-user-list/.test(em)) return T.blockedMsg || em;
   if (/DRM protection|known to use DRM/i.test(em)) return T.streamMatchFailed || em.slice(0, 240);
+  if (/HTTP Error 412|Precondition Failed/i.test(em)) return T.siteRefusedPlain || em.slice(0, 240);
   if (/^rename-failed/.test(em)) return T.renameFailedHint || em.slice(0, 240);
   // Round 25, E4: the age gate shares the "Sign in to confirm"
   // wording with the bot wall, but waiting never fixes it - only
@@ -2833,6 +2834,10 @@ function renderPopularPlatforms() {
     const b = document.createElement('button');
     b.className = 'pop-tile';
     b.dataset.serviceId = svc.id;
+    if (svc.descKey && T[svc.descKey]) {
+      b.title = T[svc.descKey];
+      b.setAttribute('aria-label', `${svcDisplayName(svc)} — ${T[svc.descKey]}`);
+    }
     if (svc.provider) {
       const p = P.getProvider(svc.provider);
       b.dataset.platformId = p.id;
@@ -3752,6 +3757,7 @@ function friendlyError(raw, url) {
   if (/ig-audio-missing/.test(m)) return T.igAudioMissing || m;
   if (/stream-match-failed/.test(m)) return T.streamMatchFailed || m;
   if (/DRM protection|known to use DRM/i.test(m)) return T.streamMatchFailed || m;
+  if (/HTTP Error 412|Precondition Failed/i.test(m)) return T.siteRefusedPlain || m;
   if (/Sign in to confirm|not a bot/i.test(m)) return T.fetchFailed + ' ' + (T.botCheckHint || '');
   // Reddit needs a signed-in account - the in-app login on the
   // Reddit page is the path (round 8), so say that instead of
