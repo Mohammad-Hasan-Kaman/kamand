@@ -1783,8 +1783,88 @@ async function githubInfo(url) {
   throw new Error('github-not-found');
 }
 
+
+/* LinkedIn short links (6.2.14): lnkd.in answers yt-dlp and curl
+ * with a bare HTTP 403 on every route (direct and tunnel both,
+ * verified 2026-12-14) while the linkedin.com post itself opens
+ * fine. The shortener only lets a real browser stack through, so
+ * resolve it on the scan session (Chromium fetch, the user's own
+ * cookies if signed in) and hand yt-dlp the final post URL. A
+ * failed resolve keeps the original URL: the 403 then maps to
+ * the plain login wording and the in-app login offer. */
+const lnkdCache = new Map();
+async function resolveLinkedInShort(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return url; }
+  if (host !== 'lnkd.in') return url;
+  if (lnkdCache.has(url)) return lnkdCache.get(url);
+  try {
+    const ses = await scanSession(lastScanMode || undefined);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let finalUrl = '';
+    try {
+      const resp = await ses.fetch(url, { redirect: 'follow', signal: ctrl.signal });
+      finalUrl = resp && resp.url ? resp.url : '';
+      try { if (resp && resp.body) await resp.body.cancel(); } catch (_) { /* ignore */ }
+    } finally { clearTimeout(timer); }
+    let finalHost = '';
+    try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
+    if (finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com')) {
+      lnkdCache.set(url, finalUrl);
+      return finalUrl;
+    }
+  } catch (_) { /* fall through to the hidden window */ }
+  // The session fetch met the same 403 (verified 2026-12-14):
+  // the shortener wants a real navigation, not a fetch. A
+  // hidden window on the same session follows the redirect
+  // like the user's own browser; only the final URL is read.
+  try {
+    const ses = await scanSession(lastScanMode || undefined);
+    const finalUrl = await new Promise((resolve) => {
+      const win = new BrowserWindow({
+        show: false,
+        webPreferences: { session: ses, sandbox: true, contextIsolation: true },
+      });
+      let done = false;
+      const finish = (u) => {
+        if (done) return;
+        done = true;
+        try { win.destroy(); } catch (_) { /* already gone */ }
+        resolve(u || '');
+      };
+      const timer = setTimeout(() => finish(''), 25000);
+      const check = (u) => {
+        let h = '';
+        try { h = new URL(String(u || '')).hostname.toLowerCase(); } catch (_) { return; }
+        if (h === 'linkedin.com' || h.endsWith('.linkedin.com')) {
+          clearTimeout(timer);
+          finish(u);
+        }
+      };
+      win.webContents.on('did-navigate', (_e, u) => check(u));
+      win.webContents.on('did-redirect-navigation', (_e, u) => check(u));
+      win.webContents.on('did-finish-load', () => {
+        clearTimeout(timer);
+        finish(win.webContents.getURL());
+      });
+      win.webContents.on('did-fail-load', () => { clearTimeout(timer); finish(''); });
+      try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
+      win.loadURL(url).catch(() => { clearTimeout(timer); finish(''); });
+    });
+    let finalHost = '';
+    try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
+    if (finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com')) {
+      lnkdCache.set(url, finalUrl);
+      return finalUrl;
+    }
+  } catch (_) { /* fall through with the original URL */ }
+  return url;
+}
+
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  url = await resolveLinkedInShort(url);
   await settleRoute(proxy);
   // Round 17, item 1a: in 'tunnel' mode with the tunnel still
   // coming up, routeOrder() is [] and withRouteFallback throws
@@ -1837,6 +1917,7 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
 });
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
+  url = await resolveLinkedInShort(url);
   await settleRoute(proxy);
   // Round 17, item 1a: same empty-route wait as yt:info above -
   // the detail page probes the playlist endpoint right after

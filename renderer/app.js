@@ -1056,6 +1056,7 @@ function terminalErrorText(j, em) {
     return T.errIgLinkExpired || em.slice(0, 240);
   }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
+  if (j && j.platform === 'linkedin' && /HTTP Error 403\b|HTTP 403\b/i.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
   if (/No video formats found/i.test(em)) {
     return ((j && j.platform === 'pinterest') || /Pinterest/i.test(em))
       ? (T.errNoVideoFormats || em.slice(0, 240))
@@ -3768,6 +3769,9 @@ function friendlyError(raw, url) {
   // fall through to the raw generic text. Gated on a Reddit
   // URL, so another host's 403 never borrows this wording.
   if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies|HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.redditLoginNeeded || m;
+  // LinkedIn (6.2.14): its bare 403 gets the plain login
+  // wording, never the raw extractor sentence.
+  if (/linkedin\.com|lnkd\.in/i.test(String(url || '')) && /HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.linkedinLoginNeeded || m;
   // Vimeo needs a signed-in account for every video now (round 8):
   // yt-dlp's "The web client only works when logged-in" maps to
   // the Vimeo login hint, same as Reddit's above.

@@ -551,6 +551,11 @@ function isLoginRequiredError(raw, url) {
     && (/reddit\.com|redd\.it/i.test(String(url || ''))
       // No URL passed: the message's own "[Reddit]" tag gates.
       || (!url && /\[Reddit\]|reddit\.com|redd\.it/i.test(m)))) return true;
+  // LinkedIn (6.2.14): a bare 403 on a linkedin.com / lnkd.in
+  // link is its anonymous wall - the in-app login is the way
+  // in, same as Reddit above. URL-gated the same way.
+  if (/HTTP Error 403\b|HTTP 403\b/i.test(m)
+    && /linkedin\.com|lnkd\.in/i.test(String(url || ''))) return true;
   return false;
 }
 
