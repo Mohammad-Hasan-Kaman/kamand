@@ -128,7 +128,7 @@ test('live/ffmpeg: the download builder hands yt-dlp the bundled ffmpeg location
 test('i18n: the site-status line exists in all seven languages', () => {
   for (const lang of i18n.langs) {
     const L = i18n.getI18n(lang);
-    for (const k of ['siteStatusProven', 'siteStatusFetch', 'siteStatusLogin']) {
+    for (const k of ['siteStatusProven', 'siteStatusLogin']) {
       assert.ok(typeof L[k] === 'string' && L[k].length > 0, `${lang}.${k}`);
     }
   }

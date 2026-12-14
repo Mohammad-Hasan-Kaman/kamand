@@ -1034,6 +1034,7 @@ async function streamMatchInfo(url, proxy, opts) {
         } catch (_) { /* oEmbed query stands */ }
       }
     } else if (source === 'apple') {
+      entKind = streammatch.appleEntity(url);
       const res = await sessionFetch(url, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15' },
       });

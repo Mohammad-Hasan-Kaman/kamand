@@ -81,13 +81,24 @@ function spotifyEmbedQuery(html) {
   return [name, sub].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 }
 
-/** An Apple Music song URL (music.apple.com/.../song/... or album ?i=). */
+/** An Apple Music URL the stream-match flow can read (6.2.13):
+ * song, album, playlist, artist, station and podcast pages.
+ * Before this only song/album?i= matched, so a playlist link
+ * fell through to yt-dlp and the user got its raw
+ * "Unsupported URL" error (owner report 2026-12-14). */
 function isAppleMusicUrl(url) {
   if (hostOf(url) !== 'music.apple.com') return false;
   try {
-    const u = new URL(String(url));
-    return /\/song\//.test(u.pathname) || (/\/album\//.test(u.pathname) && u.searchParams.has('i'));
+    return /\/(song|album|playlist|artist|station|podcast|music-video)\//.test(new URL(String(url)).pathname);
   } catch (_) { return false; }
+}
+
+/** Apple Music entity kind from a URL: 'song' | 'album' | ... */
+function appleEntity(url) {
+  try {
+    const m = /\/(song|album|playlist|artist|station|podcast|music-video)\//.exec(new URL(String(url)).pathname);
+    return m ? m[1] : '';
+  } catch (_) { return ''; }
 }
 
 function isStreamMatchUrl(url) {
@@ -117,7 +128,7 @@ function appleQuery(html) {
     const items = Array.isArray(data) ? data : [data];
     for (const it of items) {
       if (!it || typeof it !== 'object') continue;
-      if (it['@type'] !== 'MusicRecording' && it['@type'] !== 'MusicAlbum') continue;
+      if (!/MusicRecording|MusicAlbum|MusicPlaylist|MusicGroup|PodcastSeries/.test(String(it['@type'] || ''))) continue;
       const name = String(it.name || '').trim();
       const by = it.byArtist && typeof it.byArtist === 'object' ? String(it.byArtist.name || '').trim() : '';
       if (name) return [name, by].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
@@ -125,7 +136,10 @@ function appleQuery(html) {
   }
   const t = /<title>([\s\S]*?)<\/title>/.exec(s);
   if (t) {
-    const title = t[1].replace(/\s*[–—-]\s*Apple Music.*$/i, '').replace(/\s+/g, ' ').trim();
+    const title = t[1].replace(/\s*[–—-]\s*Apple Music.*$/i, '')
+      .replace(/\s*[–—-]?\s*(Playlist|Album|Single|EP)$/i, '')
+      .replace(/[\u200e\u200f]/g, '')
+      .replace(/\s+/g, ' ').trim();
     if (title) return title;
   }
   return '';
@@ -171,8 +185,11 @@ function matchScore(query, title) {
 function searchQueries(query, kind) {
   const q = String(query || '').trim();
   if (!q) return [];
-  if (kind === 'show' || kind === 'episode') {
+  if (kind === 'show' || kind === 'episode' || kind === 'podcast') {
     return [`${q} audiobook`, `${q} podcast`, `${q} audio`, q];
+  }
+  if (kind === 'playlist' || kind === 'album' || kind === 'station') {
+    return [`${q} playlist`, `${q} audio`, q];
   }
   return [`${q} audio`, q];
 }
@@ -230,7 +247,7 @@ function cleanShowQuery(query) {
 }
 
 module.exports = {
-  isSpotifyUrl, isAppleMusicUrl, isStreamMatchUrl, spotifyQuery, spotifyEntity,
+  isSpotifyUrl, isAppleMusicUrl, appleEntity, isStreamMatchUrl, spotifyQuery, spotifyEntity,
   spotifyEmbedQuery, appleQuery, streamSource, matchScore, rankHits,
   searchQueries, cleanShowQuery, noMatchInfo,
 };

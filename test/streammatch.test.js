@@ -17,11 +17,11 @@ test('detection: spotify track URLs only', () => {
   assert.equal(sm.isSpotifyUrl('https://example.com/track/4cOdK2wGLETKBW3PvgPWqT'), false);
 });
 
-test('detection: apple music song URLs only', () => {
+test('detection: apple music song/album/playlist URLs', () => {
   assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/song/never-gonna-give-you-up/1558533900'), true);
   assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/album/x/1558533899?i=1558533900'), true);
-  assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/album/x/1558533899'), false);
-  assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/playlist/pl.123'), false);
+  assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/album/x/1558533899'), true);
+  assert.equal(sm.isAppleMusicUrl('https://music.apple.com/us/playlist/pl.123'), true);
   assert.equal(sm.streamSource('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT'), 'spotify');
   assert.equal(sm.streamSource('https://music.apple.com/us/song/a/1'), 'apple');
   assert.equal(sm.streamSource('https://www.youtube.com/watch?v=1'), null);
