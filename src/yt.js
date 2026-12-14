@@ -4152,6 +4152,7 @@ class YtdlpService extends EventEmitter {
       // the reset re-arms them, and a `let` declared below the
       // reset would throw a TDZ error when the reset assigns it.
       let lastSentBucket = -1;
+      let lastSentDownKb = 0; // 6.2.12: bytes of the last sent event
       let lastSentTot = 0;
       let lastSentAt = Date.now();
       // Round 28, N25b: when the row last actually ADVANCED (pct or
@@ -4185,6 +4186,7 @@ class YtdlpService extends EventEmitter {
         lastSentAt = Date.now();
         lastSentTot = 0;
         lastSentBucket = -1;
+        lastSentDownKb = 0;
       }
       const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0);
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
@@ -4717,9 +4719,19 @@ class YtdlpService extends EventEmitter {
         // the audio joins after the video is done, so the total moves
         // ~10.7 MB to ~11.5 MB inside one bucket. A total moved >2% earns a send too.
         const bucket = Math.floor(shownPct * 10);
-        if (bucket === lastSentBucket && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
+        // 6.2.12 (owner report 2026-12-14, Spotify show download
+        // "does not start"): while the join-hold pins shownPct at
+        // the 99% peak for the whole audio part, the bucket never
+        // moves and the total never changes, so this gate swallowed
+        // EVERY progress event of the audio phase - the row sat
+        // frozen at "96.2 MB / 458.8 MB" for minutes while bytes
+        // were flowing. Downloaded bytes advancing meaningfully
+        // earn a send too, whatever the held percentage does.
+        const downMoved = down - lastSentDownKb >= Math.max(512, tot * 0.005);
+        if (bucket === lastSentBucket && !downMoved && Math.abs(tot - lastSentTot) <= Math.max(1, lastSentTot * 0.02)) return;
         lastSentBucket = bucket;
         lastSentTot = tot;
+        lastSentDownKb = down;
         progressSent = true;
         lastTotalKb = tot; anyProgressSent = true; lastSentAt = now;
         // Round 28, N25b: only a send that actually moves the row
