@@ -488,6 +488,13 @@ function scanLoginOpenUrl(url, learnedHosts) {
   let host = '';
   try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return String(url || ''); }
   if (host === 'vimeo.com' || host === 'www.vimeo.com') return 'https://vimeo.com/log_in';
+  // LinkedIn (6.2.15): the login offer used to open the pasted
+  // link itself - for an lnkd.in short link that IS the 403
+  // wall ("Your client does not have permission to get URL
+  // /p/..."), so the sign-in window showed Forbidden instead
+  // of a form. The real login page answers 200 (verified
+  // 2026-12-14); open it for linkedin.com and lnkd.in alike.
+  if (host === 'lnkd.in' || host === 'linkedin.com' || host.endsWith('.linkedin.com')) return 'https://www.linkedin.com/login';
   const learned = learnedHosts && learnedHosts[host];
   return learned ? 'https://' + learned + '/' : String(url || '');
 }
@@ -825,7 +832,13 @@ function loginVerdict(v) {
   // host (an SSO or dashboard host) has still ARRIVED - the old
   // exact-match gate stalled the whole flow there: no verdict,
   // no auto-close, no remembered pair.
-  const norm = (h) => String(h || '').toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+  // lnkd.in is LinkedIn's own shortener (6.2.15): a sign-in
+  // form on linkedin.com for an lnkd.in target is the SAME
+  // site arriving, not a cross-host handoff still in flight.
+  const norm = (h) => {
+    const bare = String(h || '').toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+    return bare === 'lnkd.in' ? 'linkedin.com' : bare;
+  };
   const sameSite = (a, b) => !!a && !!b && (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`));
   const currentHost = norm(s.currentHost);
   const targetHost = norm(s.targetHost);

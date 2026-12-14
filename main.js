@@ -2392,8 +2392,24 @@ async function scanCookiesFile(forUrl) {
   // ever scanned or signed into, session tokens included - into
   // one standing plaintext file. cookies.get({ url }) returns
   // exactly what a request to that address would carry.
-  try { cookies = await session.fromPartition('persist:pagescan').cookies.get(forUrl ? { url: forUrl } : {}); }
-  catch (_) { return null; }
+  try {
+    const ses = session.fromPartition('persist:pagescan');
+    cookies = await ses.cookies.get(forUrl ? { url: forUrl } : {});
+    // LinkedIn (6.2.15): the sign-in cookies live on
+    // linkedin.com, but the job URL may still be the lnkd.in
+    // short link - scoped to that URL alone the export carried
+    // none of them and yt-dlp met the 403 again after login.
+    let host = '';
+    try { host = new URL(String(forUrl || '')).hostname.toLowerCase(); } catch (_) { /* no host */ }
+    if (host === 'lnkd.in') {
+      const li = await ses.cookies.get({ url: 'https://www.linkedin.com/' }).catch(() => []);
+      const seen = new Set(cookies.map((c) => [c.domain, c.path, c.name].join('|')));
+      for (const c of li || []) {
+        const key = [c.domain, c.path, c.name].join('|');
+        if (!seen.has(key)) { seen.add(key); cookies.push(c); }
+      }
+    }
+  } catch (_) { return null; }
   const text = webCookiesText(cookies);
   const file = path.join(app.getPath('userData'), 'weblogin-cookies', 'pagescan.txt');
   if (!text) {
