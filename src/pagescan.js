@@ -325,25 +325,37 @@ function parsePageFiles(html, pageUrl) {
     items.push({ url, name: scanNameOf(url), kind, ext });
   };
   if (/linkedin\.com/i.test(pageUrl || '')) {
-    const renditions = [];
-    for (const m of text.matchAll(/data-sources=["']([^"']+)["']/gi)) {
-      try {
-        const list = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
-        for (const e of Array.isArray(list) ? list : []) {
-          if (e && e.src) {
-            const h = /mp4-(\d{3,4})p/i.exec(e.src);
-            renditions.push({ src: e.src, height: h ? Number(h[1]) : 0 });
-          }
-        }
-      } catch (_) { /* a malformed block proves nothing */ }
-    }
-    renditions.sort((a, b) => b.height - a.height);
-    if (renditions.length) addForced(renditions[0].src, 'video', 'mp4');
+    // 6.2.19: og:image names THIS post's kind - a videocover
+    // poster is a video post, a feedshare photo an image post.
+    // A signed-in page also carries other posts' players, so
+    // the two kinds are exclusive here: listing both (or the
+    // stray video of an image post) was the mis-detection.
     const ogImg = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(text)
       || /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(text);
-    if (ogImg && /media\.licdn\.com\/dms\/image\//i.test(ogImg[1]) && /feedshare/i.test(ogImg[1])) {
-      addForced(ogImg[1], 'image', 'jpg');
+    const ogImage = ogImg ? ogImg[1] : '';
+    const ogSaysVideo = /videocover/i.test(ogImage)
+      || /<meta[^>]+property=["']og:video(?::url)?["']/i.test(text);
+    const ogSaysImage = !ogSaysVideo
+      && /media\.licdn\.com\/dms\/image\//i.test(ogImage) && /feedshare/i.test(ogImage);
+    if (!ogSaysImage) {
+      // Only the first data-sources block is this post's player.
+      const renditions = [];
+      const firstBlock = /data-sources=["']([^"']+)["']/i.exec(text);
+      if (firstBlock) {
+        try {
+          const list = JSON.parse(firstBlock[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+          for (const e of Array.isArray(list) ? list : []) {
+            if (e && e.src) {
+              const h = /mp4-(\d{3,4})p/i.exec(e.src);
+              renditions.push({ src: e.src, height: h ? Number(h[1]) : 0 });
+            }
+          }
+        } catch (_) { /* a malformed block proves nothing */ }
+      }
+      renditions.sort((a, b) => b.height - a.height);
+      if (renditions.length) addForced(renditions[0].src, 'video', 'mp4');
     }
+    if (ogSaysImage) addForced(ogImage, 'image', 'jpg');
   }
 
   // 1) Media tags first - the page's own videos and audio, in the

@@ -2935,6 +2935,20 @@ class YtdlpService extends EventEmitter {
     let post = null;
     try {
       post = await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        // 6.2.19: read the single-post embed page first, without
+        // cookies. The signed-in post page is an app shell full
+        // of OTHER posts' media, which mis-detected an image
+        // post as a video; the embed names only this post. A
+        // restricted post that the embed cannot name falls back
+        // to the post page on the signed-in session.
+        const embedUrl = linkedin.linkedInEmbedUrl(url);
+        if (embedUrl && embedUrl !== url) {
+          const embedPage = await this._fetchPinPage(embedUrl, routeProxy, signal, remainingMs, '');
+          if (embedPage) {
+            const parsedEmbed = linkedin.parseLinkedInPost(embedPage.html, url);
+            if (parsedEmbed) return { ...parsedEmbed, pageUrl: url };
+          }
+        }
         const page = await this._fetchPinPage(url, routeProxy, signal, remainingMs, cookiesFile);
         if (!page) throw new Error('Connection timed out');
         const parsed = linkedin.parseLinkedInPost(page.html, page.finalUrl || url);

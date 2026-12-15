@@ -1,6 +1,7 @@
 'use strict';
 /**
- * KamanTube - LinkedIn post media resolver (6.2.18).
+ * KamanTube - LinkedIn post media resolver (6.2.18, kind
+ * detection fixed in 6.2.19).
  *
  * yt-dlp's LinkedIn extractor only knows video posts whose page
  * carries a <video data-sources> block, and it fails outright
@@ -43,6 +44,22 @@ function isLinkedInPostUrl(url) {
   return /^\/posts\//.test(p)
     || /^\/feed\/update\/urn:li:(activity|share|ugcPost):\d+/.test(p)
     || /^\/embed\/feed\/update\/urn:li:(activity|share|ugcPost):\d+/.test(p);
+}
+
+/**
+ * The single-post embed URL for a post link, or '' (6.2.19).
+ * The signed-in post page is an app shell whose markup carries
+ * OTHER posts' media (feed recommendations), so scanning it for
+ * data-sources carded an image post as someone else's video.
+ * The embed variant names only this post - proven live
+ * 2026-12-15 for both the owner's image post and a video post.
+ */
+function linkedInEmbedUrl(url) {
+  const s = String(url || '');
+  const m = /(?:urn:li:|-)(share|activity|ugcPost)[:-](\d{10,})/.exec(s)
+    || /\/(share|activity|ugcPost)[:-](\d{10,})/.exec(s);
+  if (!m) return '';
+  return 'https://www.linkedin.com/embed/feed/update/urn:li:' + m[1] + ':' + m[2];
 }
 
 /** The post id (share/activity number) a post URL or page names, or ''. */
@@ -94,9 +111,14 @@ function linkedInVideoRenditions(html) {
       byUrl.set(url, { url, height: heightOfVideoUrl(url), bitrate: Number(bitrate) || 0 });
     }
   };
-  for (const m of text.matchAll(/data-sources=["']([^"']+)["']/gi)) {
+  // 6.2.19: only the FIRST data-sources block is this post's
+  // player. A signed-in page carries further blocks for other
+  // posts in the feed; merging them mixed renditions from
+  // several videos into one card.
+  const firstBlock = /data-sources=["']([^"']+)["']/i.exec(text);
+  if (firstBlock) {
     try {
-      const list = JSON.parse(unescapeHtml(m[1]));
+      const list = JSON.parse(unescapeHtml(firstBlock[1]));
       for (const e of Array.isArray(list) ? list : []) {
         if (e && e.src) add(e.src, e['data-bitrate'] || e.bitrate);
       }
@@ -108,8 +130,13 @@ function linkedInVideoRenditions(html) {
   }
   if (!byUrl.size) {
     const unescaped = text.replace(/\\\//g, '/');
-    for (const m of unescaped.matchAll(/https:\/\/dms\.licdn\.com\/playlist\/vid\/[^"'\\\s<>]+/gi)) {
-      add(m[0], 0);
+    // 6.2.19: keep only the first video's renditions - the
+    // playlist/vid/<id> segment groups one video's qualities,
+    // and a feed page names several videos.
+    let firstVid = '';
+    for (const m of unescaped.matchAll(/https:\/\/dms\.licdn\.com\/playlist\/vid\/([^/"'\\\s<>]+)[^"'\\\s<>]*/gi)) {
+      if (!firstVid) firstVid = m[1];
+      if (m[1] === firstVid) add(m[0], 0);
     }
   }
   return [...byUrl.values()]
@@ -164,12 +191,27 @@ function parseLinkedInPost(html, pageUrl) {
     description: ogContent(text, 'og:description').slice(0, 1200),
     pageUrl: String(pageUrl || ''),
   };
+  // 6.2.19: the og tags name THIS post's media; the body of a
+  // signed-in page also carries other posts' players and
+  // photos. Decide the kind from og first: a videocover poster
+  // or og:video means a video post, a feedshare og:image with
+  // no og:video means an image post - stray data-sources in
+  // the feed below must not re-card it as a video (the owner's
+  // 2026-12-15 report). Only a page with no og verdict falls
+  // back to scanning the body.
+  const ogImage = ogContent(text, 'og:image');
+  const ogVideo = ogContent(text, 'og:video:url') || ogContent(text, 'og:video');
+  const imageUrl = linkedInPostImage(text);
+  const ogSaysVideo = !!ogVideo || /videocover/i.test(ogImage);
+  const ogSaysImage = !ogSaysVideo && !!imageUrl;
+  if (ogSaysImage) {
+    return { ...base, kind: 'image', imageUrl, thumb: imageUrl };
+  }
   const videos = linkedInVideoRenditions(text);
   if (videos.length) {
-    const thumb = ogContent(text, 'og:image');
-    return { ...base, kind: 'video', videos, thumb: /licdn\.com/i.test(thumb) ? thumb : '' };
+    return { ...base, kind: 'video', videos, thumb: /licdn\.com/i.test(ogImage) ? ogImage : '' };
   }
-  const imageUrl = linkedInPostImage(text);
+  if (ogSaysVideo) return null; // a video post whose renditions we cannot read
   if (imageUrl) {
     return { ...base, kind: 'image', imageUrl, thumb: imageUrl };
   }
@@ -178,6 +220,7 @@ function parseLinkedInPost(html, pageUrl) {
 
 module.exports = {
   isLinkedInPostUrl,
+  linkedInEmbedUrl,
   linkedInPostId,
   linkedInVideoRenditions,
   linkedInPostImage,
