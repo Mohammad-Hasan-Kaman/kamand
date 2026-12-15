@@ -336,7 +336,9 @@ function parsePageFiles(html, pageUrl) {
     const ogSaysVideo = /videocover/i.test(ogImage)
       || /<meta[^>]+property=["']og:video(?::url)?["']/i.test(text);
     const ogSaysImage = !ogSaysVideo
-      && /media\.licdn\.com\/dms\/image\//i.test(ogImage) && /feedshare/i.test(ogImage);
+      && /media\.licdn\.com\/dms\/image\//i.test(ogImage)
+      && /feedshare|image-shrink|article-cover|document|carousel/i.test(ogImage)
+      && !/profile-displayphoto|company-logo|ghost|background/i.test(ogImage);
     if (!ogSaysImage) {
       // Only the first data-sources block is this post's player.
       const renditions = [];
@@ -605,6 +607,7 @@ function isLoginRequiredError(raw, url) {
   // cookie. The user IS signed in - offering the login window
   // again is the exact bug he reported twice, so this tag
   // never earns the login offer.
+  if (/linkedin-login-needed/.test(m)) return true;
   if (/linkedin-signed-in-refused/.test(m)) return false;
   if (/Sign in to confirm|not a bot/i.test(m)) return false;
   if (/only works when logged-in|account authentication is required|login required|sign in|cookies/i.test(m)) return true;
@@ -911,14 +914,17 @@ function linkedinRedirectTarget(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || '')); } catch (_) { return ''; }
   if (!isLinkedInHost(u.hostname) || u.hostname.toLowerCase() === 'lnkd.in') return '';
-  if (!/\/(uas\/)?(login|signin)\b/i.test(u.pathname)) return '';
+  // 6.2.22: authwall/signup/checkpoint landings carry the same
+  // session_redirect naming the post; only login/signin were
+  // unwrapped, so those landings handed over the wall itself.
+  if (!/\/(uas\/)?(login|signin|authwall|signup|checkpoint)\b/i.test(u.pathname)) return '';
   const target = u.searchParams.get('session_redirect')
     || u.searchParams.get('redirect') || '';
   if (!target) return '';
   try {
     const t = new URL(target, 'https://www.linkedin.com/');
     if (!isLinkedInHost(t.hostname) || t.hostname.toLowerCase() === 'lnkd.in') return '';
-    if (/\/(uas\/)?(login|signin)\b/i.test(t.pathname)) return '';
+    if (/\/(uas\/)?(login|signin|authwall|signup|checkpoint)\b/i.test(t.pathname)) return '';
     return t.toString();
   } catch (_) { return ''; }
 }

@@ -1056,6 +1056,7 @@ function terminalErrorText(j, em) {
     return T.errIgLinkExpired || em.slice(0, 240);
   }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
+  if (/linkedin-login-needed/.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
   if (/linkedin-signed-in-refused/.test(em)) return T.noMediaFound || em.slice(0, 240);
   if (j && j.platform === 'linkedin' && /HTTP Error 403\b|HTTP 403\b/i.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
   // LinkedIn (6.2.16): a post with no extractable video (image
@@ -3775,6 +3776,7 @@ function friendlyError(raw, url) {
   if (/reddit\.com|redd\.it/i.test(String(url || '')) && /Account authentication is required|login required|sign in|cookies|HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.redditLoginNeeded || m;
   // LinkedIn (6.2.14): its bare 403 gets the plain login
   // wording, never the raw extractor sentence.
+  if (/linkedin-login-needed/.test(m)) return T.linkedinLoginNeeded || m;
   if (/linkedin-signed-in-refused/.test(m)) return T.noMediaFound || m;
   if (/linkedin\.com|lnkd\.in/i.test(String(url || '')) && /HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.linkedinLoginNeeded || m;
   if (/linkedin\.com|lnkd\.in/i.test(String(url || '')) && /Unable to extract video/i.test(m)) return T.noMediaFound || m;

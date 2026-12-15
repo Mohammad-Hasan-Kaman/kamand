@@ -1793,13 +1793,13 @@ async function githubInfo(url) {
  * failed resolve keeps the original URL: the 403 then maps to
  * the plain login wording and the in-app login offer. */
 const lnkdCache = new Map();
-async function resolveLinkedInShort(url) {
+async function resolveLinkedInShortOnMode(url, mode) {
   let host = '';
   try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return url; }
   if (host !== 'lnkd.in') return url;
   if (lnkdCache.has(url)) return lnkdCache.get(url);
   try {
-    const ses = await scanSession(lastScanMode || undefined);
+    const ses = await scanSession(mode);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 20000);
     let finalUrl = '';
@@ -1815,7 +1815,7 @@ async function resolveLinkedInShort(url) {
     try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
     if ((finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com'))
       && !pagescan.linkedinRedirectTarget(finalUrl)
-      && !/\/(uas\/)?(login|signin)\b/i.test(new URL(finalUrl).pathname)) {
+      && !/\/(uas\/)?(login|signin|authwall|signup|checkpoint)\b/i.test(new URL(finalUrl).pathname)) {
       lnkdCache.set(url, finalUrl);
       return finalUrl;
     }
@@ -1825,8 +1825,12 @@ async function resolveLinkedInShort(url) {
   // hidden window on the same session follows the redirect
   // like the user's own browser; only the final URL is read.
   try {
-    const ses = await scanSession(lastScanMode || undefined);
-    const finalUrl = await new Promise((resolve) => {
+    const ses = await scanSession(mode);
+    // 6.2.22: this was const, and the reassignment below threw
+    // into the catch - every short link whose session fetch met
+    // the 403 stayed lnkd.in, never became a post URL, and the
+    // native resolver never ran ("no photo or video").
+    let finalUrl = await new Promise((resolve) => {
       const win = new BrowserWindow({
         show: false,
         webPreferences: { session: ses, sandbox: true, contextIsolation: true },
@@ -1849,7 +1853,8 @@ async function resolveLinkedInShort(url) {
           // media was then never identified.
           let p = '';
           try { p = new URL(String(u || '')).pathname; } catch (_) { /* keep waiting */ }
-          if (/^\/posts\//.test(p) || /^\/feed\/update\//.test(p)) {
+          if (/^\/(posts|pulse|video|events)\//.test(p) || /^\/feed\/update\//.test(p)
+            || /^\/(company|school|showcase)\/[^/]+\/posts\//.test(p)) {
             clearTimeout(timer);
             finish(u);
           }
@@ -1869,11 +1874,36 @@ async function resolveLinkedInShort(url) {
     let finalHost = '';
     try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
     if ((finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com'))
-      && !/\/(uas\/)?(login|signin)\b/i.test(new URL(finalUrl).pathname)) {
+      && !/\/(uas\/)?(login|signin|authwall|signup|checkpoint)\b/i.test(new URL(finalUrl).pathname)) {
       lnkdCache.set(url, finalUrl);
       return finalUrl;
     }
   } catch (_) { /* fall through with the original URL */ }
+  return url;
+}
+
+
+/* LinkedIn short-link route ladder (6.2.22): the resolve used
+ * to ride only the last scan mode - direct on an Iranian IP -
+ * and lnkd.in 403s some links there while the post itself
+ * opens through the tunnel. Try the current mode first, then
+ * bring the tunnel up (never in 'direct' connection mode) and
+ * resolve again on it, like every other route ladder. */
+async function resolveLinkedInShort(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return url; }
+  if (host !== 'lnkd.in') return url;
+  if (lnkdCache.has(url)) return lnkdCache.get(url);
+  const first = await resolveLinkedInShortOnMode(url, lastScanMode || undefined);
+  if (first !== url) return first;
+  try {
+    if (state.get('tunnelMode', 'auto') !== 'direct' && tunnel && tunnel.ensureForced) {
+      if (await tunnel.ensureForced()) {
+        const second = await resolveLinkedInShortOnMode(url, 'tunnel');
+        if (second !== url) return second;
+      }
+    }
+  } catch (_) { /* keep the original URL */ }
   return url;
 }
 
@@ -1913,6 +1943,31 @@ async function linkedinSessionCookiesFile(url) {
   return scanCookiesFile(url).catch(() => null);
 }
 
+/* LinkedIn session liveness (6.2.22): li_at can sit in the
+ * partition long after LinkedIn invalidated it server-side
+ * (proven 2026-12-15 - a probe with a copied session killed
+ * it). Presence then read as "signed in", every refusal was
+ * tagged signed-in-refused, and the UI answered "this post
+ * has no photo or video" for a post that has media. Ask the
+ * session itself: a live one opens /feed/, a dead one lands
+ * on login/authwall. Only names/paths are read, never values. */
+async function linkedinSessionAlive() {
+  try {
+    const ses = await scanSession(lastScanMode || undefined);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const resp = await ses.fetch('https://www.linkedin.com/feed/', { redirect: 'follow', signal: ctrl.signal });
+      const finalUrl = resp && resp.url ? resp.url : '';
+      try { if (resp && resp.body) await resp.body.cancel(); } catch (_) { /* ignore */ }
+      let p = '';
+      try { p = new URL(finalUrl).pathname; } catch (_) { return false; }
+      if (/\/(uas\/)?(login|signin|authwall|signup|checkpoint)\b/i.test(p)) return false;
+      return !resp || resp.status < 400;
+    } finally { clearTimeout(timer); }
+  } catch (_) { return false; }
+}
+
 async function attachLinkedInSession(opts, url) {
   if (opts && opts.cookiesFile) return opts;
   const f = await linkedinSessionCookiesFile(url);
@@ -1946,9 +2001,13 @@ async function withLinkedInSessionFallback(url, opts, attempt) {
     if (!/403|login|sign in|cookies|unable to extract/i.test(m)) throw e;
     const withSession = await attachLinkedInSession(opts || {}, url);
     if (!withSession || !withSession.cookiesFile) {
-      // Signed in, yet refused (6.2.17): tag it so the UI
-      // never answers "sign in first" to a signed-in user.
-      if (await linkedinSignedIn()) throw new Error('linkedin-signed-in-refused');
+      if (await linkedinSignedIn()) {
+        // 6.2.22: a dead session (cookie present, invalidated
+        // server-side) earns the login offer again; only a
+        // live session's refusal means restricted/no media.
+        if (!(await linkedinSessionAlive())) throw new Error('linkedin-login-needed');
+        throw new Error('linkedin-signed-in-refused');
+      }
       throw e;
     }
     try {
@@ -1956,6 +2015,7 @@ async function withLinkedInSessionFallback(url, opts, attempt) {
     } catch (e2) {
       const m2 = String(e2 && e2.message || e2 || '');
       if (/403|login|sign in|cookies/i.test(m2) && (await linkedinSignedIn())) {
+        if (!(await linkedinSessionAlive())) throw new Error('linkedin-login-needed');
         throw new Error('linkedin-signed-in-refused');
       }
       throw e2;

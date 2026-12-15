@@ -41,9 +41,17 @@ function isLinkedInPostUrl(url) {
   const host = hostOf(url);
   if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) return false;
   const p = pathOf(url);
+  // 6.2.22: every shape that carries one post's media - plain
+  // posts, feed/embed updates, company/school posts, articles
+  // (pulse, cover image), video and event pages. Missing a
+  // shape here silently skipped the native resolver entirely.
   return /^\/posts\//.test(p)
+    || /^\/(company|school|showcase)\/[^/]+\/posts\//.test(p)
     || /^\/feed\/update\/urn:li:(activity|share|ugcPost):\d+/.test(p)
-    || /^\/embed\/feed\/update\/urn:li:(activity|share|ugcPost):\d+/.test(p);
+    || /^\/embed\/feed\/update\/urn:li:(activity|share|ugcPost):\d+/.test(p)
+    || /^\/pulse\//.test(p)
+    || /^\/video\//.test(p)
+    || /^\/events\//.test(p);
 }
 
 /**
@@ -125,7 +133,7 @@ function linkedInVideoRenditions(html) {
     } catch (_) { /* a malformed block proves nothing; fall through */ }
   }
   if (!byUrl.size) {
-    const ogVideo = ogContent(text, 'og:video:url') || ogContent(text, 'og:video');
+    const ogVideo = ogContent(text, 'og:video:secure_url') || ogContent(text, 'og:video:url') || ogContent(text, 'og:video');
     if (ogVideo) add(ogVideo, 0);
   }
   if (!byUrl.size) {
@@ -150,11 +158,22 @@ function linkedInVideoRenditions(html) {
  * are page chrome, never the post's content.
  */
 function linkedInPostImage(html) {
-  const img = ogContent(html, 'og:image');
-  if (!img) return '';
-  if (!/media\.licdn\.com\/dms\/image\//i.test(img)) return '';
-  if (!/feedshare/i.test(img)) return '';
-  return img;
+  // 6.2.22: scan EVERY og:image (multi-image posts list several,
+  // sometimes after a chrome asset) plus twitter:image, and
+  // accept every post-content asset kind - feedshare photos,
+  // image-shrink document/carousel pages, article covers -
+  // while still refusing avatars, logos and video posters.
+  const text = String(html || '');
+  const candidates = [];
+  for (const m of text.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']/gi)) candidates.push(m[1]);
+  for (const m of text.matchAll(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']/gi)) candidates.push(m[1]);
+  for (const raw of candidates) {
+    const img = unescapeHtml(raw).trim();
+    if (!/media\.licdn\.com\/dms\/image\//i.test(img)) continue;
+    if (/profile-displayphoto|company-logo|videocover|ghost|background/i.test(img)) continue;
+    if (/feedshare|image-shrink|article-cover|document|carousel/i.test(img)) return img;
+  }
+  return '';
 }
 
 function cleanTitle(raw) {
@@ -200,7 +219,7 @@ function parseLinkedInPost(html, pageUrl) {
   // 2026-12-15 report). Only a page with no og verdict falls
   // back to scanning the body.
   const ogImage = ogContent(text, 'og:image');
-  const ogVideo = ogContent(text, 'og:video:url') || ogContent(text, 'og:video');
+  const ogVideo = ogContent(text, 'og:video:secure_url') || ogContent(text, 'og:video:url') || ogContent(text, 'og:video');
   const imageUrl = linkedInPostImage(text);
   const ogSaysVideo = !!ogVideo || /videocover/i.test(ogImage);
   const ogSaysImage = !ogSaysVideo && !!imageUrl;
