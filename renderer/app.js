@@ -3425,16 +3425,10 @@ function openSite(name, domainOverride, displayName) {
   // at all on any other site (see paintSiteLoginBtn).
   curSiteMajor = majorOf || '';
   paintSiteLoginBtn();
-  // 6.2.26 (owner's order): no "open the dedicated platform
-  // section" button on the Reddit page - a leftover he called
-  // out by name. The login button above stays.
-  if (majorOf && majorOf !== 'reddit') {
-    const b = document.createElement('button');
-    b.className = 'btn';
-    b.textContent = T.openPlatformSection || '';
-    b.addEventListener('click', () => openPlatform(P.getProvider(majorOf)));
-    extra.appendChild(b);
-  }
+  // 6.2.27 (owner's order): no "open the dedicated platform
+  // section" button on any major platform page (Reddit in
+  // 6.2.26, now Vimeo and every other major platform too).
+  // The login button above and everything else stay.
   if (name === 'youtube') {
     // YouTube is the one platform with real in-app search - offer it
     // here too, running the YouTube page's own search section.

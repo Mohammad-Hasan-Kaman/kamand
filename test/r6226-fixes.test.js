@@ -37,9 +37,9 @@ test('every login window presents as Chrome, popups included', () => {
   assert.doesNotMatch(main, /userAgent: spec\.userAgent/);
 });
 
-test('no dedicated-section button on the Reddit page', () => {
+test('no dedicated-section button on any major platform page', () => {
   const app = read('renderer/app.js');
-  assert.match(app, /majorOf && majorOf !== 'reddit'/);
+  assert.doesNotMatch(app, /openPlatformSection/);
 });
 
 test('watchdog heartbeat carries visibility and hidden quiet is not a freeze', () => {
