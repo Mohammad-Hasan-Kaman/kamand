@@ -4860,10 +4860,13 @@ let updaterBusy = false;
 let updaterRows = null; // last updater:status payload (+ latest check rows)
 let updaterProgress = {}; // engineId -> {phase, detail}: live install state, painted by every render (6.2.5)
 function mountUpdaterCard() {
+  // 6.2.21: core updates live inside the About card (owner:
+  // merge the two settings sections; the reset-all button
+  // stays, last in the merged card).
+  const aboutCard = qs('#about-card');
   const grid = qs('.settings-grid');
-  if (!grid || qs('#upd-card')) return;
+  if ((!aboutCard && !grid) || qs('#upd-card')) return;
   const card = document.createElement('div');
-  card.className = 'card set-card';
   card.id = 'upd-card';
   card.innerHTML = `
     <h3 class="set-title" data-i18n="updTitle"></h3>
@@ -4877,7 +4880,14 @@ function mountUpdaterCard() {
       <div class="set-text"><span id="upd-status" class="note"></span></div>
       <div class="set-control"><button class="btn btn-small" id="upd-check" data-i18n="updCheck"></button></div>
     </div>`;
-  grid.appendChild(card);
+  if (aboutCard) {
+    const foot = qs('.set-foot', aboutCard);
+    if (foot) aboutCard.insertBefore(card, foot);
+    else aboutCard.appendChild(card);
+  } else {
+    card.className = 'card set-card';
+    grid.appendChild(card);
+  }
   qs('#upd-fail-dismiss', card).addEventListener('click', async () => {
     await K.updaterDismissFailure().catch(() => {});
     refreshUpdaterCard();

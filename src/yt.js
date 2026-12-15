@@ -1695,6 +1695,24 @@ class YtdlpService extends EventEmitter {
     // time left as its budget, so the second route is cut short
     // once the budget is gone.
     const deadline = Date.now() + INFO_TIMEOUT_MS;
+    // LinkedIn posts (6.2.21): resolve natively FIRST. The stock
+    // extractor answers a video post with height-less formats
+    // (qualities [0,0,0] live 2026-12-15) and fails outright on
+    // image posts and the signed-in variant, so the owner saw
+    // neither video nor photo identified. The post page names
+    // its own media (src/linkedin.js); a resolver miss still
+    // falls through to the stock extractor below.
+    if (linkedin.isLinkedInPostUrl(url)) {
+      try {
+        const resolved = await this._linkedinInfo(url, proxy, resolverSignal, opts);
+        if (resolved) { this._infoCtls.delete(resolverCtl); return resolved; }
+      } catch (e) {
+        if (e && e.message === 'info-cancelled') {
+          this._infoCtls.delete(resolverCtl); throw e;
+        }
+        /* fall through to the stock extractor */
+      }
+    }
     if (aparat.isAparatUrl(url)) {
       try {
         const resolved = await this._aparatInfo(url, resolverSignal, deadline);

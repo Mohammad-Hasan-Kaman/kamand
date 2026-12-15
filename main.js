@@ -1843,8 +1843,16 @@ async function resolveLinkedInShort(url) {
         let h = '';
         try { h = new URL(String(u || '')).hostname.toLowerCase(); } catch (_) { return; }
         if (h === 'linkedin.com' || h.endsWith('.linkedin.com')) {
-          clearTimeout(timer);
-          finish(u);
+          // 6.2.21: only a post-shaped landing finishes early.
+          // An intermediate authwall/login navigation used to
+          // end the resolve with a non-post URL, and the post
+          // media was then never identified.
+          let p = '';
+          try { p = new URL(String(u || '')).pathname; } catch (_) { /* keep waiting */ }
+          if (/^\/posts\//.test(p) || /^\/feed\/update\//.test(p)) {
+            clearTimeout(timer);
+            finish(u);
+          }
         }
       };
       win.webContents.on('did-navigate', (_e, u) => check(u));
@@ -2732,7 +2740,19 @@ async function attemptScan(url, mode, ctl, attemptDeadline) {
   // before its files are listed.
   if (providers.isBlocked(finalUrl)) throw new Error('blocked-by-user-list');
   if (!html) throw new Error('page-scan-failed');
-  const parsed = pagescan.parsePageFiles(html, finalUrl);
+  let parsed = pagescan.parsePageFiles(html, finalUrl);
+  // LinkedIn (6.2.21): the rendered signed-in page is an app
+  // shell that may carry no og tags naming this post's media,
+  // while the anonymous probe HTML does. Parse both and put
+  // the probe's forced media items first, de-duplicated.
+  if (/linkedin\.com/i.test(finalUrl || '') && probeHtml && probeHtml !== html) {
+    const probeParsed = pagescan.parsePageFiles(probeHtml, finalUrl);
+    const seenUrls = new Set(probeParsed.items.map((i) => i.url));
+    parsed = {
+      title: parsed.title || probeParsed.title,
+      items: [...probeParsed.items, ...parsed.items.filter((i) => !seenUrls.has(i.url))],
+    };
+  }
   // Follow activity links one level: the activity page names the
   // file, or itself redirects to it (the fetch follows redirects,
   // so res.url is the real file address then). The loop stops
