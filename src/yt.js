@@ -20,6 +20,7 @@ const { isBlocked } = require('./providers');
 const files = require('./files');
 const apks = require('./apks');
 const routes = require('./routes');
+const { startHttpSocksBridge, ffmpegProxyArgs } = require('./http-socks-bridge');
 const { isIntermediateMedia } = files;
 
 /* ------------------------------------------- YouTube bot-wall rotation
@@ -316,6 +317,46 @@ function isPinterestUrl(url) {
   const h = hostOf(url);
   return /(^|\.)pinterest\.[a-z.]+$/.test(h) || h === 'pinimg.com' || h.endsWith('.pinimg.com');
 }
+/**
+ * 6.2.24: which HLS downloader a run may use. yt-dlp hands a live
+ * HLS stream to ffmpeg by default, and ffmpeg never receives the
+ * --proxy yt-dlp was given (it cannot speak SOCKS at all - probed
+ * live 2026-12-15: -http_proxy socks5h://... is "Invalid
+ * argument"). On a tunnel route the live download therefore left
+ * through the direct connection, bypassing the tunnel: the Twitch
+ * live row sat at "starting download" for 7+ minutes while ffmpeg
+ * trickled ~42 KB/s direct (427 MB recorded, none of it shown).
+ * The native HLS downloader rides yt-dlp's own proxy, so any
+ * proxied run prefers it; direct runs keep yt-dlp's default, and
+ * the Pinterest range-conflict retry still forces ffmpeg.
+ */
+function hlsDownloaderArgs(proxy, preferFfmpegHls) {
+  if (preferFfmpegHls) return ['--hls-prefer-ffmpeg'];
+  return proxy ? ['--hls-prefer-native'] : [];
+}
+
+/**
+ * 6.2.24: one ffmpeg stats line ("frame= 26381 fps= 56 q=-1.0
+ * size= 427264KiB time=00:07:19.59 bitrate=7962.2kbits/s ...").
+ * A live download prints no [download] % lines at all - these
+ * stats are its only progress signal, and without parsing them
+ * the row read "starting download" for the whole recording.
+ * Returns { sizeKb, timeSec, speedKb } or null.
+ */
+function parseFfmpegStats(line) {
+  const t = String(line || '');
+  const sm = /\bsize=\s*([\d.]+)\s*(KiB|MiB|GiB|B)\b/.exec(t);
+  const tm = /\btime=(\d+):(\d+):([\d.]+)/.exec(t);
+  if (!sm || !tm) return null;
+  const units = { B: 1 / 1024, KiB: 1, MiB: 1024, GiB: 1024 * 1024 };
+  const bm = /\bbitrate=\s*([\d.]+)\s*kbits\/s/.exec(t);
+  return {
+    sizeKb: (parseFloat(sm[1]) || 0) * units[sm[2]],
+    timeSec: (+tm[1]) * 3600 + (+tm[2]) * 60 + parseFloat(tm[3]),
+    speedKb: bm ? (parseFloat(bm[1]) || 0) / 8 : 0,
+  };
+}
+
 function shouldOmitHttpChunkSize(job, dlUrl) {
   if (!job) return false;
   if (isPinterestUrl(job.url) || isPinterestUrl(dlUrl)) return true;
@@ -3260,7 +3301,7 @@ class YtdlpService extends EventEmitter {
    * --concurrent-fragments 12 instead, which speeds up DASH/HLS
    * fragment downloads on both routes.
    */
-  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant, omitChunkSize) {
+  _downloadArgs(job, proxy, useAria, dlUrl, client, relaxedFormat, preferFfmpegHls, forceOverwrite, skipThumbnail, qualityVariant, omitChunkSize, bridgeUrl) {
     const outDir = job.outDir || process.env.USERPROFILE;
     const isAudio = job.kind === 'audio';
     const isVideoOnly = job.kind === 'video' && !!job.videoOnly;
@@ -3364,7 +3405,11 @@ class YtdlpService extends EventEmitter {
     // every fragment with "Conflicting range" and the merge ends
     // empty. ffmpeg fetches the stream without byte-range fragment
     // requests, so it is the retry downloader for that error only.
-    if (preferFfmpegHls) args.push('--hls-prefer-ffmpeg');
+    args.push(...hlsDownloaderArgs(proxy, preferFfmpegHls));
+    // 6.2.24: ffmpeg (live HLS, ffmpeg-HLS retry) must ride the
+    // same route as yt-dlp - via the local HTTP->SOCKS bridge on
+    // a tunnel route, never direct (see http-socks-bridge.js).
+    if (!useAria) args.push(...ffmpegProxyArgs(proxy, bridgeUrl));
 
     // Bot-wall rotation (info/download): a non-default player client
     // for this attempt. Null/absent means yt-dlp's default client.
@@ -4340,8 +4385,17 @@ class YtdlpService extends EventEmitter {
         lastSentBucket = -1;
         lastSentDownKb = 0;
       }
-      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0);
+      // 6.2.24: one HTTP->SOCKS bridge per run on a SOCKS route,
+      // so the ffmpeg yt-dlp spawns for live HLS rides the tunnel
+      // instead of leaving direct. Closed with the child.
+      let bridge = null;
+      try { bridge = await startHttpSocksBridge(routeProxy); } catch (_) { bridge = null; }
+      const args = this._downloadArgs(job, routeProxy, useAria, dlUrl, activeClient, formatRelaxed, ffmpegHls, forceOverwrite, skipThumbnail, qualityVariant, resumeStateFilesAny().length > 0, bridge ? bridge.url : '');
       const child = spawn(this.binPath(), args, { windowsHide: true, env: this._spawnEnv(routeProxy) });
+      if (bridge) {
+        child.once('exit', () => bridge.close());
+        child.once('error', () => bridge.close());
+      }
       this._jobs.set(id, child);
       let settled = false;
       // Stall watchdog measures PROGRESS, not output: yt-dlp retry warnings
@@ -4620,6 +4674,8 @@ class YtdlpService extends EventEmitter {
       let joinPartIdx = -1;
       let joinAnchored = false;
       let progressSent = false;
+      let liveStatsSizeKb = 0;
+      let liveStatsSentAt = 0;
       let pctPeakBeforeJoin = 0;
       // Round 20, item 6: the values the row shows, and when
       // they last changed - see pushProgress below.
@@ -5082,6 +5138,36 @@ class YtdlpService extends EventEmitter {
         // 99% as time advances over the duration. Only in the retry
         // (ffmpegHls) - the merge phase of a normal attempt already
         // sits at 99% and must not be re-driven.
+        // 6.2.24: a live/stream download (no known total) prints
+        // no [download] % lines - ffmpeg's stats are the only
+        // signal bytes are moving. Parse them into a real
+        // progress event (downloaded + speed, total unknown,
+        // phase 'live') so the row stops reading "starting
+        // download" for the whole recording, and refresh the
+        // stall watchdog on growth. Gated on lastTotalKb === 0:
+        // a merge / audio-extract after a normal download has a
+        // total and must not be re-driven by its stats. Throttled
+        // to one event per 2 s; stats arrive every ~0.5 s.
+        if (!ffmpegHls && lastTotalKb === 0) {
+          for (const seg of t.split(/[\r\n]+/)) {
+            const st = parseFfmpegStats(seg);
+            if (!st || !(st.sizeKb > 0)) continue;
+            if (st.sizeKb > liveStatsSizeKb) {
+              liveStatsSizeKb = st.sizeKb;
+              lastRealProgress = Date.now();
+              const nowMs = Date.now();
+              if (nowMs - liveStatsSentAt >= 2000) {
+                liveStatsSentAt = nowMs;
+                progressSent = true;
+                anyProgressSent = true;
+                lastSentAt = nowMs;
+                lastRowAdvanceAt = nowMs;
+                noteShown(0, st.sizeKb);
+                send({ type: 'progress', pct: 0, downloaded: st.sizeKb, total: 0, speed: st.speedKb, eta: '', phase: 'live' });
+              }
+            }
+          }
+        }
         if (ffmpegHls && isRetryAttempt) {
           for (const seg of t.split(/[\r\n]+/)) {
             const dm = seg.match(/Duration: (\d+):(\d+):([\d.]+)/);
@@ -7626,4 +7712,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, hlsDownloaderArgs, parseFfmpegStats, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };

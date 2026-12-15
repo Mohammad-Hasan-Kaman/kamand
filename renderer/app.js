@@ -1487,7 +1487,13 @@ function paintJobProgress(j) {
   // rates go at once instead of waiting out the 15 s above.
   const stale = j.status === 'downloading' && j.lastProgressAt && (Date.now() - j.lastProgressAt > 15000);
   const frozen = j.status === 'downloading' && j.frozen;
-  qs('[data-f="pct"]', el).textContent = running ? Math.floor(j.pct || 0) + '%' : '';
+  // 6.2.24: a live recording has no total and no honest pct -
+  // the row names the recording and shows bytes + speed instead
+  // of a bare 0% (before, it read "starting download" for the
+  // whole live download because no progress event ever came).
+  qs('[data-f="pct"]', el).textContent = running && j.phase === 'live' && !(j.totalKb > 0)
+    ? (T.downloadingLive || 'در حال ضبط پخش زنده…')
+    : (running ? Math.floor(j.pct || 0) + '%' : '');
   // Round 21, N1 (b): while the audio part downloads after a
   // late join, the row names the phase instead of a bare pct -
   // the number just dropped honestly off its old peak, and a
@@ -1495,7 +1501,7 @@ function paintJobProgress(j) {
   // backwards. The sizes beside it keep updating, so the
   // download is visibly moving.
   if (running && j.phase === 'audio') qs('[data-f="pct"]', el).textContent = (T.downloadingAudio || 'در حال دریافت صدا…');
-  qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : '';
+  qs('[data-f="sizes"]', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : (j.downloadedKb > 0 ? fmtBytes(j.downloadedKb) : '');
   qs('[data-f="speed"]', el).textContent = running && !stale && !frozen && j.speedKb ? `${fmtBytes(j.speedKb)}/s` : '';
   qs('[data-f="eta"]', el).textContent = running && !stale && !frozen && j.eta ? `${T.eta}: ${j.eta}` : '';
 }
