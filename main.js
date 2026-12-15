@@ -1808,9 +1808,14 @@ async function resolveLinkedInShort(url) {
       finalUrl = resp && resp.url ? resp.url : '';
       try { if (resp && resp.body) await resp.body.cancel(); } catch (_) { /* ignore */ }
     } finally { clearTimeout(timer); }
+    // A sign-in redirect still names the post (6.2.17):
+    // unwrap it instead of handing yt-dlp the login page.
+    finalUrl = pagescan.linkedinRedirectTarget(finalUrl) || finalUrl;
     let finalHost = '';
     try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
-    if (finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com')) {
+    if ((finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com'))
+      && !pagescan.linkedinRedirectTarget(finalUrl)
+      && !/\/(uas\/)?(login|signin)\b/i.test(new URL(finalUrl).pathname)) {
       lnkdCache.set(url, finalUrl);
       return finalUrl;
     }
@@ -1852,9 +1857,11 @@ async function resolveLinkedInShort(url) {
       try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
       win.loadURL(url).catch(() => { clearTimeout(timer); finish(''); });
     });
+    finalUrl = pagescan.linkedinRedirectTarget(finalUrl) || finalUrl;
     let finalHost = '';
     try { finalHost = new URL(finalUrl).hostname.toLowerCase(); } catch (_) { /* keep original */ }
-    if (finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com')) {
+    if ((finalHost === 'linkedin.com' || finalHost.endsWith('.linkedin.com'))
+      && !/\/(uas\/)?(login|signin)\b/i.test(new URL(finalUrl).pathname)) {
       lnkdCache.set(url, finalUrl);
       return finalUrl;
     }
@@ -1878,10 +1885,7 @@ async function resolveLinkedInShort(url) {
  * were. Cookie values never leave the session store - only
  * names are read here, and the export is the same scoped
  * Netscape file the fromScan path already writes. */
-async function linkedinSessionCookiesFile(url) {
-  let host = '';
-  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return null; }
-  if (!pagescan.isLinkedInHost(host)) return null;
+async function linkedinSignedIn() {
   try {
     const ses = session.fromPartition('persist:pagescan');
     const cookies = await ses.cookies.get({ url: 'https://www.linkedin.com/' });
@@ -1889,8 +1893,15 @@ async function linkedinSessionCookiesFile(url) {
     const names = (cookies || [])
       .filter((c) => c && (!c.expirationDate || c.expirationDate > nowSec))
       .map((c) => c.name);
-    if (!pagescan.hasLinkedInAuthCookie(names)) return null;
-  } catch (_) { return null; }
+    return pagescan.hasLinkedInAuthCookie(names);
+  } catch (_) { return false; }
+}
+
+async function linkedinSessionCookiesFile(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return null; }
+  if (!pagescan.isLinkedInHost(host)) return null;
+  if (!(await linkedinSignedIn())) return null;
   return scanCookiesFile(url).catch(() => null);
 }
 
@@ -1926,8 +1937,21 @@ async function withLinkedInSessionFallback(url, opts, attempt) {
     const m = String(e && e.message || e || '');
     if (!/403|login|sign in|cookies|unable to extract/i.test(m)) throw e;
     const withSession = await attachLinkedInSession(opts || {}, url);
-    if (!withSession || !withSession.cookiesFile) throw e;
-    return attempt(withSession);
+    if (!withSession || !withSession.cookiesFile) {
+      // Signed in, yet refused (6.2.17): tag it so the UI
+      // never answers "sign in first" to a signed-in user.
+      if (await linkedinSignedIn()) throw new Error('linkedin-signed-in-refused');
+      throw e;
+    }
+    try {
+      return await attempt(withSession);
+    } catch (e2) {
+      const m2 = String(e2 && e2.message || e2 || '');
+      if (/403|login|sign in|cookies/i.test(m2) && (await linkedinSignedIn())) {
+        throw new Error('linkedin-signed-in-refused');
+      }
+      throw e2;
+    }
   }
 }
 
@@ -2783,7 +2807,15 @@ async function attemptScan(url, mode, ctl, attemptDeadline) {
     htmlHasPassword: /type\s*=\s*["']password["']/i.test(html),
     hasLoginLink: pagescan.hasLoginLink(html, finalUrl),
   });
-  return { title: parsed.title, items: outcome.items, needsLogin: outcome.needsLogin };
+  // LinkedIn (6.2.17): a scan that lands on a sign-in-shaped
+  // page while the session already holds the auth cookie must
+  // not ask the user to sign in again - the plain empty
+  // answer stands instead.
+  let needsLogin = outcome.needsLogin;
+  if (needsLogin && pagescan.isLinkedInHost((() => {
+    try { return new URL(finalUrl).hostname; } catch (_) { return ''; }
+  })()) && (await linkedinSignedIn())) needsLogin = false;
+  return { title: parsed.title, items: outcome.items, needsLogin };
 }
 
 ipcMain.handle('page:scan', async (_e, url, proxy) => {

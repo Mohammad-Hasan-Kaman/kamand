@@ -552,6 +552,12 @@ function hasLoginLink(html, pageUrl) {
  */
 function isLoginRequiredError(raw, url) {
   const m = String(raw || '');
+  // LinkedIn (6.2.17): the main process tags a refusal that
+  // arrived while the scan session already held the auth
+  // cookie. The user IS signed in - offering the login window
+  // again is the exact bug he reported twice, so this tag
+  // never earns the login offer.
+  if (/linkedin-signed-in-refused/.test(m)) return false;
   if (/Sign in to confirm|not a bot/i.test(m)) return false;
   if (/only works when logged-in|account authentication is required|login required|sign in|cookies/i.test(m)) return true;
   if (/HTTP Error 403\b|HTTP 403\b/i.test(m)
@@ -840,6 +846,33 @@ function isLinkedInHost(host) {
  */
 function hasLinkedInAuthCookie(cookieNames) {
   return (cookieNames || []).some((n) => String(n || '') === 'li_at');
+}
+
+/**
+ * The post a LinkedIn sign-in redirect is carrying (6.2.17).
+ * A short link resolved on a session LinkedIn decides to
+ * re-challenge lands on /login?session_redirect=<post> (or
+ * /uas/login?session_redirect=...): the final host IS
+ * linkedin.com, so the resolver used to hand yt-dlp the login
+ * page itself, which answered 403 and read as "sign in first"
+ * to a user who was already signed in. The redirect parameter
+ * names the real post - hand that over instead. Only a
+ * linkedin.com target is accepted; anything else is ''.
+ */
+function linkedinRedirectTarget(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '')); } catch (_) { return ''; }
+  if (!isLinkedInHost(u.hostname) || u.hostname.toLowerCase() === 'lnkd.in') return '';
+  if (!/\/(uas\/)?(login|signin)\b/i.test(u.pathname)) return '';
+  const target = u.searchParams.get('session_redirect')
+    || u.searchParams.get('redirect') || '';
+  if (!target) return '';
+  try {
+    const t = new URL(target, 'https://www.linkedin.com/');
+    if (!isLinkedInHost(t.hostname) || t.hostname.toLowerCase() === 'lnkd.in') return '';
+    if (/\/(uas\/)?(login|signin)\b/i.test(t.pathname)) return '';
+    return t.toString();
+  } catch (_) { return ''; }
 }
 
 function loginVerdict(v) {
@@ -1137,7 +1170,7 @@ const pageScanApi = {
   hasLoginLink, isLoginRequiredError, isTransferPage, scanOutcome, scanLoginOpenUrl,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
-  isLinkedInHost, hasLinkedInAuthCookie,
+  isLinkedInHost, hasLinkedInAuthCookie, linkedinRedirectTarget,
   probeSignInForm, updateCredBuffer,
   buildAutoFillScript, buildAutoSubmitScript, shouldAutoSubmit,
 };
