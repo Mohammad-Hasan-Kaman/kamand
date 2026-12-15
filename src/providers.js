@@ -239,6 +239,51 @@ const PROVIDERS = [
       loginMayBeRequired: true,
     },
   },
+  {
+    // Dailymotion, Bilibili, TED, Archive.org (6.2.28): tiles since
+    // 6.2.10 but no provider entry, so detect() fell back to 'web'
+    // and every tag read "other sites" in the queue, on link entry
+    // and on the site page. Entries give them their own identity
+    // everywhere detect() is consulted.
+    id: 'dailymotion',
+    nameKey: 'svcDailymotion',
+    hosts: ['dailymotion.com', 'dai.ly'],
+    features: ['featAudio', 'featVideoOnly'],
+    capabilities: {
+      search: false, playlists: true, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
+    },
+  },
+  {
+    id: 'bilibili',
+    nameKey: 'svcBilibili',
+    hosts: ['bilibili.com', 'b23.tv'],
+    features: ['featAudio', 'featVideoOnly'],
+    capabilities: {
+      search: false, playlists: true, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
+    },
+  },
+  {
+    id: 'ted',
+    nameKey: 'svcTed',
+    hosts: ['ted.com'],
+    features: ['featAudio', 'featVideoOnly'],
+    capabilities: {
+      search: false, playlists: false, subtitles: true, thumbnail: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: false,
+    },
+  },
+  {
+    id: 'archive',
+    nameKey: 'svcArchive',
+    hosts: ['archive.org'],
+    features: ['featAudio', 'featVideoOnly'],
+    capabilities: {
+      search: false, playlists: true, subtitles: false, thumbnail: true,
+      qualities: true, audioExtract: true, videoOnly: true, collections: true,
+    },
+  },
 ];
 
 const FALLBACK = {

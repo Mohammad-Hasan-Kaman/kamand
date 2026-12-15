@@ -89,10 +89,12 @@ test('item 9: a timeout maps to the slow-fetch wording', () => {
     T.errFetchTimeout);
 });
 
-test('item 9: an unknown error still keeps its capped raw wording', () => {
+test('item 9: an unknown error maps to plain words (6.2.28)', () => {
   const out = terminalErrorText({ platform: 'youtube' }, 'ERROR: something nobody mapped ' + 'x'.repeat(500));
-  assert.ok(out.startsWith('ERROR: something nobody mapped'), 'unknown errors fall back to the raw text');
-  assert.ok(out.length <= 240, 'the fallback stays capped at 240 chars');
+  assert.equal(out, T.downloadFailed, 'raw engine text never stays the answer');
+  assert.equal(
+    terminalErrorText({ platform: 'dailymotion' }, 'ERROR: [dailymotion] xbt11zm: Not found.'),
+    T.errNotFound);
 });
 
 test('item 9: the detail page maps the same failures', () => {
@@ -102,9 +104,11 @@ test('item 9: the detail page maps the same failures', () => {
   assert.equal(pin, T.errNoVideoFormats);
   assert.ok(!/github\.com/.test(pin), 'no GitHub ask on the detail page either');
   assert.equal(friendlyError('ERROR: timed out'), T.errFetchTimeout);
-  // The generic unknown-error shape is preserved.
-  assert.ok(friendlyError('ERROR: something odd').startsWith(T.fetchFailed + ' — '),
-    'unknown detail errors still lead with the generic fetch-failed text');
+  // 6.2.28: unknown errors are plain words, no raw tail.
+  assert.equal(friendlyError('ERROR: something odd'), T.fetchFailed);
+  assert.equal(
+    friendlyError('ERROR: [dailymotion] xbt11zm: Not found.', 'https://www.dailymotion.com/video/xbt11zm'),
+    T.errNotFound);
 });
 
 test('item 9: the pump invoke rejection goes through the same mapping', () => {

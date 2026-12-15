@@ -50,7 +50,7 @@ test('r6223: Twitch rides auto - tunnel first, ladder behind it', () => {
     assert.equal(R.routeArg(R.effectivePolicy('auto', policy(u)), ''), '', u);
   }
   // Other measured-direct sites keep the direct-first ladder.
-  assert.equal(policy('https://www.dailymotion.com/video/x1'), 'measured-direct');
+  assert.equal(policy('https://www.dailymotion.com/video/x1'), 'auto'); // 6.2.28: direct leg times out live
   assert.equal(R.effectivePolicy('auto', 'measured-direct'), 'direct-first');
 });
 

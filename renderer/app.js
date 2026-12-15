@@ -1103,7 +1103,11 @@ function terminalErrorText(j, em) {
   if (/login required|sign in|cookies|only works when logged-in|members-only|join this channel/i.test(em) && !j.cookiesBrowser && !j.cookiesFile) {
     return T.loginNeededHint || em.slice(0, 240);
   }
-  return em.slice(0, 240);
+  // 6.2.28: a removed/private item ("[dailymotion] xbt11zm: Not
+  // found") says so plainly, and no unknown engine sentence stays
+  // the queue row's answer either.
+  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b/i.test(em)) return T.errNotFound || T.downloadFailed;
+  return T.downloadFailed;
 }
 
 K.onYtEvent((e) => {
@@ -3816,8 +3820,10 @@ function friendlyError(raw, url) {
   // A raw internal error (a TypeError from our own code, say) is
   // never the user's answer: collapse it to the plain message
   // instead of leaking engine wording into the UI.
+  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b/i.test(m)) return T.errNotFound || T.fetchFailed;
   if (/Cannot read properties|is not a function|is not defined|undefined is not an object/.test(m)) return T.fetchFailed;
-  return T.fetchFailed + ' — ' + m.slice(0, 500);
+  // 6.2.28: the raw extractor sentence never stays the answer.
+  return T.fetchFailed;
 }
 
 /* Hosts whose detail fetch already went through the in-app
@@ -5244,6 +5250,13 @@ async function loadVersions() {
     let skippedQ = restored.skipped;
     for (const j of restored.jobs) {
       try {
+        // 6.2.28: rows saved before Dailymotion/Bilibili/TED/
+        // Archive.org had provider entries carry platform 'web';
+        // re-stamp from the URL so their tag reads the real site.
+        if (!j.platform || j.platform === 'web') {
+          const detected = P.detect(j.originUrl || j.url || '');
+          if (detected && detected !== 'web') j.platform = detected;
+        }
         jobs.set(j.id, j);
         renderQueueItem(j);
       } catch (_) { jobs.delete(j.id); skippedQ++; }
@@ -5256,7 +5269,15 @@ async function loadVersions() {
   // whole-file settings rewrite. The store migrates any legacy
   // historyV3 array out of settings.json on first read.
   const savedH = await K.historyGet().catch(() => null);
-  if (Array.isArray(savedH)) { history.push(...savedH); renderHistory(); }
+  if (Array.isArray(savedH)) {
+    for (const h of savedH) {
+      if (h && (!h.platform || h.platform === 'web')) {
+        const detected = P.detect(h.url || '');
+        if (detected && detected !== 'web') h.platform = detected;
+      }
+    }
+    history.push(...savedH); renderHistory();
+  }
   updateQueueChrome();
   // Start whatever the restore brought back: without this, jobs persisted
   // as 'queued' sat in the queue forever after a restart - every other

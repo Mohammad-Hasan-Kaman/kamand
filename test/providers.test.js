@@ -68,11 +68,12 @@ test('detect: Vimeo is its own provider (round 8 login platform)', () => {
   assert.equal(P.detect('https://notvimeo.com/76979871'), 'web');
 });
 
-test('registry: exactly the seventeen platforms plus the web fallback', () => {
+test('registry: exactly the twenty-one platforms plus the web fallback', () => {
   assert.deepEqual(P.PROVIDERS.map((p) => p.id),
     ['youtube', 'pinterest', 'instagram', 'tiktok', 'x', 'play',
      'github', 'spotify', 'applemusic', 'linkedin', 'facebook',
-     'twitch', 'soundcloud', 'aparat', 'telegram', 'reddit', 'vimeo']);
+     'twitch', 'soundcloud', 'aparat', 'telegram', 'reddit', 'vimeo',
+     'dailymotion', 'bilibili', 'ted', 'archive']);
   assert.equal(P.FALLBACK.id, 'web');
   assert.equal(P.getProvider('nope').id, 'web');
   assert.equal(P.getProvider('youtube').id, 'youtube');

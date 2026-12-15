@@ -48,6 +48,11 @@ const ROUTE_DEFAULTS = {
   // direct leg through the engine ladder (src/yt.js
   // isEgressRejection, Twitch arm).
   twitch: 'auto',
+  // Dailymotion (6.2.28): the measured table calls it direct, but
+  // live on the owner's connection the direct leg times out
+  // (graphql.api.dailymotion.com) while the tunnel answers in
+  // seconds - same call as Twitch above, platform default wins.
+  dailymotion: 'auto',
   aparat: 'direct',
 };
 
