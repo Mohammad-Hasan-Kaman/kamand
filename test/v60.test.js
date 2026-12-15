@@ -26,9 +26,9 @@ const policy = (u) => R.policyForUrl(u, Prov.detect, routeOf);
 
 test('routing: a site proven direct stays direct', () => {
   assert.equal(SD.routeForDomain('www.twitch.tv'), 'direct');
-  assert.equal(policy('https://www.twitch.tv/videos/1'), 'direct');
+  assert.equal(policy('https://www.twitch.tv/videos/1'), 'auto');
   assert.equal(SD.routeForDomain('dailymotion.com'), 'direct');
-  assert.equal(policy('https://www.dailymotion.com/video/x1'), 'direct');
+  assert.equal(policy('https://www.dailymotion.com/video/x1'), 'measured-direct');
 });
 
 test('routing: a tunnel-only site is pinned to the tunnel', () => {

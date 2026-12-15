@@ -48,10 +48,10 @@ test('detect: lookalikes and aggregators still fall back to web', () => {
 
 test('routes: a service id without a platform default keeps its measured route', () => {
   const routeOf = (u) => SD.routeForUrl(u);
-  assert.equal(R.policyForUrl('https://www.facebook.com/watch/?v=267770804789936', P.detect, routeOf), 'direct');
-  assert.equal(R.policyForUrl('https://clips.twitch.tv/OpenFitFlyAliens-LmKLK5nXO3J6kLFp', P.detect, routeOf), 'direct');
-  assert.equal(R.policyForUrl('https://t.me/telegram/451', P.detect, routeOf), 'direct');
-  assert.equal(R.policyForUrl('https://soundcloud.com/marshmellomusic/alone', P.detect, routeOf), 'direct');
+  assert.equal(R.policyForUrl('https://www.facebook.com/watch/?v=267770804789936', P.detect, routeOf), 'measured-direct');
+  assert.equal(R.policyForUrl('https://clips.twitch.tv/OpenFitFlyAliens-LmKLK5nXO3J6kLFp', P.detect, routeOf), 'auto');
+  assert.equal(R.policyForUrl('https://t.me/telegram/451', P.detect, routeOf), 'measured-direct');
+  assert.equal(R.policyForUrl('https://soundcloud.com/marshmellomusic/alone', P.detect, routeOf), 'measured-direct');
   assert.equal(R.policyForUrl('https://www.aparat.com/v/j96oqjv', P.detect, routeOf), 'direct-first');
   // Platforms with their own default keep it, whatever the table says.
   assert.equal(R.policyForUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', P.detect, routeOf), 'auto');

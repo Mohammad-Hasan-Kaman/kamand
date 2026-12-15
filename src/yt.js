@@ -236,6 +236,13 @@ function isEgressRejection(msg, url) {
   // the rest of the ladder (system proxy, direct, Psiphon).
   if (host === 'x.com' || host === 'twitter.com'
     || host.endsWith('.x.com') || host.endsWith('.twitter.com')) return true;
+  // 6.2.23: Twitch's metadata endpoint (gql.twitch.tv) answers
+  // a bare 403 to egresses it refuses, the same shape as X
+  // above; the bare 403 was terminal in the ladder, so the
+  // working route behind it was never tried and the card and
+  // the download both died on it. It earns the rest of the
+  // ladder (system proxy, direct, country exit, Psiphon).
+  if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) return true;
   // Round 29 (6.1.42): Mixcloud, Streamable and Audius 403 the
   // WARP-IR egress as a class (probed live 2026-12-11: 403 under
   // every impersonation; an alternate egress downloaded all

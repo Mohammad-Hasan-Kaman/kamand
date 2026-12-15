@@ -40,6 +40,14 @@ const ROUTE_DEFAULTS = {
   tiktok: 'auto',
   x: 'auto',
   play: 'auto',
+  // Twitch (6.2.23): the measured table calls it direct, but
+  // live on the owner's connection direct extraction takes
+  // ~20 s while the tunnel answers in ~3 s (2026-12-15) - the
+  // platform default wins over the measured entry, like
+  // YouTube's, and a tunnel-egress refusal still earns the
+  // direct leg through the engine ladder (src/yt.js
+  // isEgressRejection, Twitch arm).
+  twitch: 'auto',
   aparat: 'direct',
 };
 
@@ -153,7 +161,14 @@ function policyForUrl(url, detect, routeOf) {
   if (isIranianHost(url)) return 'direct-first';
   let measured = null;
   try { measured = typeof routeOf === 'function' ? routeOf(url) : null; } catch (_) { measured = null; }
-  if (measured === 'direct') return 'direct';
+  // 6.2.23: a measured-direct site (Twitch is the reported
+  // case) is 'measured-direct', not plain 'direct': direct was
+  // proven first, so it goes first, but a direct failure must
+  // still earn the rest of the ladder (the tunnel, then the
+  // engine's alternate egress) instead of dying on the one
+  // route. effectivePolicy below turns it into 'direct-first'
+  // in auto mode and honours an explicit tunnel/direct mode.
+  if (measured === 'direct') return 'measured-direct';
   if (measured === 'tunnel') return 'tunnel';
   return 'auto';
 }
@@ -178,6 +193,17 @@ function policyForUrl(url, detect, routeOf) {
  */
 function effectivePolicy(connMode, sitePolicy) {
   if (sitePolicy === 'direct-first') return 'direct-first';
+  // 6.2.23: measured-direct keeps the user's explicit mode -
+  // 'tunnel' means everything rides the app's connection and
+  // 'direct' means nothing does - and only in auto does it
+  // become the direct-first ladder shape. (The Iranian-host
+  // 'direct-first' above is the owner's every-mode exception;
+  // a measured site is not.)
+  if (sitePolicy === 'measured-direct') {
+    if (connMode === 'tunnel') return 'tunnel';
+    if (connMode === 'direct') return 'direct';
+    return 'direct-first';
+  }
   if (connMode === 'direct') return 'direct';
   if (connMode === 'tunnel') return 'tunnel';
   return sitePolicy || 'auto';
@@ -202,7 +228,7 @@ function effectivePolicy(connMode, sitePolicy) {
  */
 function routeArg(policy, tunnelProxy) {
   if (policy === 'direct') return 'direct';
-  if (policy === 'direct-first') return 'direct-first';
+  if (policy === 'direct-first' || policy === 'measured-direct') return 'direct-first';
   return tunnelProxy || '';
 }
 

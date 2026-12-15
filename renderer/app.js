@@ -364,7 +364,14 @@ function accountOpts(url) {
  * connection.
  */
 function sitePolicyFor(url) {
-  return R.policyForUrl(url, P.detect, (u) => SD.routeForUrl(u));
+  // 6.2.23: this read a bare `SD` that no script defines (the
+  // table is window.KamanSiteData), so the lookup threw, the
+  // policy module swallowed it as "no measurement", and every
+  // measured site - Twitch included - silently fell back to
+  // 'auto': pinned to the tunnel snapshot with no direct leg
+  // when that egress refused it. Name the table properly.
+  const SD = (typeof window !== 'undefined') ? window.KamanSiteData : null;
+  return R.policyForUrl(url, P.detect, (u) => (SD ? SD.routeForUrl(u) : null));
 }
 function routeArgFor(url) {
   return R.routeArg(R.effectivePolicy(cfg.connMode, sitePolicyFor(url)), proxy);
@@ -1056,6 +1063,10 @@ function terminalErrorText(j, em) {
     return T.errIgLinkExpired || em.slice(0, 240);
   }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
+  // Twitch (6.2.23): the offline-channel sentence in the user's
+  // words, never the raw extractor line on the queue row.
+  if (/not currently live/i.test(em)) return T.errTwitchOffline || em.slice(0, 240);
+  if (/only available to subscribers|subscribers only|subscriber-only/i.test(em)) return T.errTwitchSubOnly || em.slice(0, 240);
   if (/linkedin-login-needed/.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
   if (/linkedin-signed-in-refused/.test(em)) return T.noMediaFound || em.slice(0, 240);
   if (j && j.platform === 'linkedin' && /HTTP Error 403\b|HTTP 403\b/i.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
@@ -2950,8 +2961,9 @@ function pfRouteIsTunnel() {
   if (!curPlatform) return !!net.usingTunnel;
   const hosts = (P.getProvider(curPlatform.id) || {}).hosts || [];
   const sample = hosts.length ? `https://www.${hosts[0]}/` : '';
+  const SD = (typeof window !== 'undefined') ? window.KamanSiteData : null;
   const policy = R.effectivePolicy(cfg.connMode,
-    sample ? R.policyForUrl(sample, P.detect, (u) => SD.routeForUrl(u)) : 'auto');
+    sample ? R.policyForUrl(sample, P.detect, (u) => (SD ? SD.routeForUrl(u) : null)) : 'auto');
   if (policy === 'direct' || policy === 'direct-first') return false;
   if (policy === 'tunnel') return true;
   return !!net.usingTunnel;
@@ -3785,6 +3797,12 @@ function friendlyError(raw, url) {
   // the Vimeo login hint, same as Reddit's above.
   if (/vimeo\.com/i.test(String(url || '')) && /only works when logged-in|login required|sign in|cookies/i.test(m)) return T.vimeoLoginNeeded || m;
   if (/aparat-channel-not-found/.test(m)) return T.aparatChannelNotFound || m;
+  // Twitch (6.2.23): an offline channel is a plain state, not a
+  // fetch failure - the raw extractor sentence ("The channel is
+  // not currently live") never stays the answer. A
+  // subscriber-only VOD says what it needs the same way.
+  if (/not currently live/i.test(m) && /twitch/i.test(String(url || '') + m)) return T.errTwitchOffline || m;
+  if (/only available to subscribers|subscribers only|subscriber-only/i.test(m) && /twitch/i.test(String(url || '') + m)) return T.errTwitchSubOnly || m;
   if (/login required|sign in|cookies/i.test(m) && !accountOpts(url)) return T.fetchFailed + ' ' + (T.loginNeededHint || '');
   // A raw internal error (a TypeError from our own code, say) is
   // never the user's answer: collapse it to the plain message
