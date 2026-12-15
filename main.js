@@ -50,6 +50,52 @@ const { CoreUpdater } = require('./src/updater');
 const pagescan = require('./src/pagescan');
 const state = require('./src/state');
 
+/* Login-window browser identity (6.2.26): Google rejected the
+ * in-app "Continue with Google" (owner's Vimeo login) as an
+ * insecure browser. Measured live in that window: the UA said
+ * Chrome/130 (a static string) while the client hints said
+ * Chromium 144 with no Google Chrome brand - the mismatch is
+ * the tell, and any popup the login page opens fell back to
+ * the default Electron UA on top of it. Every login window now
+ * presents as the Chrome this app actually ships: UA, session
+ * UA and client-hints metadata all derived from
+ * process.versions.chrome, popups included. */
+const LOGIN_CHROME_UA = weblogin.chromeUaFor(process.versions.chrome);
+try { app.userAgentFallback = LOGIN_CHROME_UA; } catch (_) { /* cosmetic */ }
+function presentAsChrome(wc, ses) {
+  try { if (ses && ses.setUserAgent) ses.setUserAgent(LOGIN_CHROME_UA); } catch (_) { /* cosmetic */ }
+  try { wc.setUserAgent(LOGIN_CHROME_UA); } catch (_) { /* cosmetic */ }
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+    wc.debugger.sendCommand('Emulation.setUserAgentOverride', {
+      userAgent: LOGIN_CHROME_UA,
+      acceptLanguage: 'en-US,en',
+      platform: 'Win32',
+      userAgentMetadata: weblogin.userAgentMetadataFor(process.versions.chrome),
+    }).catch(() => {});
+  } catch (_) { /* UA alone still beats the Electron default */ }
+}
+/* A login page's own popup (Google OAuth above all) must stay
+ * in the same session and carry the same identity - the default
+ * popup window is a fresh Electron window and Google refuses
+ * it. Recurses so a popup's popup is covered too. */
+function hookLoginWindow(w, ses) {
+  presentAsChrome(w.webContents, ses);
+  try {
+    w.webContents.setWindowOpenHandler(() => ({
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        autoHideMenuBar: true,
+        webPreferences: {
+          session: ses, sandbox: true,
+          contextIsolation: true, nodeIntegration: false,
+        },
+      },
+    }));
+    w.webContents.on('did-create-window', (child) => hookLoginWindow(child, ses));
+  } catch (_) { /* the window itself still works */ }
+}
+
 let win = null;
 let tunnel = null;
 let yt = null;
@@ -518,6 +564,7 @@ function createWindow(isDev) {
  * best-effort and must never disturb the app. */
 let hangWatchdogStarted = false;
 let hangLastPingAt = 0;
+let hangRendererHidden = false;
 function hangLog(line) {
   try {
     const logPath = path.join(app.getPath('userData'), 'hang.log');
@@ -535,7 +582,17 @@ function startHangWatchdog() {
   } catch (_) { /* rotation is best-effort */ }
   hangLog(`watchdog-start version=${app.getVersion()}`);
   hangLastPingAt = Date.now();
-  ipcMain.on('hang:ping', () => { hangLastPingAt = Date.now(); });
+  const hangStartedAt = Date.now();
+  ipcMain.on('hang:ping', (_e, payload) => {
+    hangLastPingAt = Date.now();
+    // 6.2.26: the heartbeat carries document visibility. An
+    // occluded window's timers are intensively throttled by
+    // Chromium (the 2 s ping wakes ~once a minute), which the
+    // watchdog logged as renderer-quiet every minute - a false
+    // positive that buried real freezes. A hidden renderer
+    // going quiet is expected, not a hang.
+    hangRendererHidden = !!(payload && payload.hidden);
+  });
   let expectedAt = Date.now() + 500;
   let rendererQuietLogged = false;
   const timer = setInterval(() => {
@@ -550,7 +607,11 @@ function startHangWatchdog() {
         + ` jobs=${yt && yt._jobs ? yt._jobs.size : 0}`);
     }
     const pingAgeMs = now - hangLastPingAt;
-    const visible = !!(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+    // Boot grace: the renderer's first heartbeat lands after
+    // its boot, so quiet in the first seconds is startup, not
+    // a freeze (measured: renderer-quiet 5.2 s after start).
+    const visible = !!(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      && !hangRendererHidden && now - hangStartedAt > 15000;
     if (visible && pingAgeMs > 5000 && !rendererQuietLogged) {
       rendererQuietLogged = true;
       hangLog(`renderer-quiet pingAgeMs=${pingAgeMs}`);
@@ -1383,7 +1444,8 @@ ipcMain.handle('ig:login', async () => {
     autoHideMenuBar: true,
     webPreferences: { partition: IG_PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  igLoginWin.loadURL('https://www.instagram.com/accounts/login/');
+  hookLoginWindow(igLoginWin, ses);
+  igLoginWin.loadURL('https://www.instagram.com/accounts/login/', { userAgent: LOGIN_CHROME_UA });
   const onNav = (_e, url) => {
     if (/\/(challenge|checkpoint|two_factor|accounts\/suspended)/.test(String(url || ''))) {
       igSessionEvent({ loggedIn: false, challenge: true });
@@ -1514,7 +1576,8 @@ ipcMain.handle('wl:login', async (_e, id) => {
     webPreferences: { partition: weblogin.partitionFor(id), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   wlWins.set(id, w);
-  w.loadURL(spec.loginUrl, { userAgent: spec.userAgent });
+  hookLoginWindow(w, ses);
+  w.loadURL(spec.loginUrl, { userAgent: LOGIN_CHROME_UA });
   const onNav = (_ev, url) => {
     if (spec.challengePattern.test(String(url || ''))) {
       wlSessionEvent({ platform: id, loggedIn: false, challenge: true });
@@ -3411,7 +3474,7 @@ ipcMain.handle('page:scan-login', async (_e, payload) => {
     wc.on('responsive', () => slog('responsive'));
     win.on('close', () => slog('window close event'));
   }
-  try { win.webContents.setUserAgent(SCAN_UA['User-Agent']); } catch (_) { /* cosmetic */ }
+  hookLoginWindow(win, scanSes);
   const watch = watchScanLogin(win, targetUrl);
   // The promise resolves when the window closes, reporting
   // what the watcher learned: { loggedIn, formHost }. The

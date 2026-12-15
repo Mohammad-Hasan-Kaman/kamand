@@ -3425,7 +3425,10 @@ function openSite(name, domainOverride, displayName) {
   // at all on any other site (see paintSiteLoginBtn).
   curSiteMajor = majorOf || '';
   paintSiteLoginBtn();
-  if (majorOf) {
+  // 6.2.26 (owner's order): no "open the dedicated platform
+  // section" button on the Reddit page - a leftover he called
+  // out by name. The login button above stays.
+  if (majorOf && majorOf !== 'reddit') {
     const b = document.createElement('button');
     b.className = 'btn';
     b.textContent = T.openPlatformSection || '';
@@ -5287,7 +5290,17 @@ async function loadVersions() {
   try { if (K.rendererReady) K.rendererReady(); } catch (_) { /* the safety timeout shows the window instead */ }
   // Hang watchdog heartbeat (6.2.0): ping the main process
   // every 2 s so a frozen renderer leaves a timed trace.
-  if (K.hangPing) setInterval(() => { try { K.hangPing(); } catch (_) { /* ignore */ } }, 2000);
+  if (K.hangPing) {
+    // 6.2.26: carry document visibility - an occluded window's
+    // timers are throttled to ~once a minute and the watchdog
+    // must not log that expected quiet as a renderer freeze.
+    const ping = () => {
+      try { K.hangPing({ hidden: !!document.hidden }); } catch (_) { /* ignore */ }
+    };
+    setInterval(ping, 2000);
+    document.addEventListener('visibilitychange', ping);
+    ping();
+  }
 })().catch((e) => {
   // A boot that throws must still release the splash: the window
   // shows (possibly half-built) instead of hanging on loading.

@@ -43,6 +43,50 @@
  */
 const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
+/**
+ * 6.2.26: a STATIC UA is itself the tell. The login window said
+ * Chrome/130 in navigator.userAgent while its client hints
+ * (navigator.userAgentData / Sec-CH-UA) said Chromium 144 with
+ * no Google Chrome brand - measured live on the owner's Vimeo
+ * "Continue with Google" window, which Google rejected with
+ * "this browser or app may not be secure". The UA must name the
+ * Chromium the app actually ships (process.versions.chrome in
+ * the main process) and the client-hints metadata must agree
+ * with it, Google Chrome brand included.
+ */
+function chromeMajor(chromeVersion) {
+  const m = String(chromeVersion || '').match(/^(\d+)/);
+  return m ? m[1] : '130';
+}
+function chromeUaFor(chromeVersion) {
+  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    + ` (KHTML, like Gecko) Chrome/${chromeMajor(chromeVersion)}.0.0.0 Safari/537.36`;
+}
+function userAgentMetadataFor(chromeVersion) {
+  const major = chromeMajor(chromeVersion);
+  const full = /^\d+\.\d+\.\d+\.\d+$/.test(String(chromeVersion || ''))
+    ? String(chromeVersion) : `${major}.0.0.0`;
+  return {
+    brands: [
+      { brand: 'Not(A:Brand', version: '8' },
+      { brand: 'Chromium', version: major },
+      { brand: 'Google Chrome', version: major },
+    ],
+    fullVersionList: [
+      { brand: 'Not(A:Brand', version: '8.0.0.0' },
+      { brand: 'Chromium', version: full },
+      { brand: 'Google Chrome', version: full },
+    ],
+    platform: 'Windows',
+    platformVersion: '15.0.0',
+    architecture: 'x86',
+    model: '',
+    mobile: false,
+    bitness: '64',
+    wow64: false,
+  };
+}
+
 const PLATFORMS = {
   youtube: {
     title: 'YouTube',
@@ -203,7 +247,7 @@ function sessionFileText(list, spec, nowSec) {
 }
 
 const api = {
-  CHROME_UA, PLATFORMS, PLATFORM_IDS, specFor, partitionFor,
+  CHROME_UA, chromeUaFor, userAgentMetadataFor, PLATFORMS, PLATFORM_IDS, specFor, partitionFor,
   cookieMatches, filterCookies, hasSession, cookiesToNetscape, sessionFileText,
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
