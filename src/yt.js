@@ -3192,6 +3192,92 @@ class YtdlpService extends EventEmitter {
 
   /* ------------------------------------------------------------ download */
 
+
+  /**
+   * 6.2.25: the thumbnail sidecar for a resolved direct-file
+   * job (Aparat, Reddit manifest, LinkedIn). yt-dlp receives
+   * the direct media URL, so its generic extractor has no
+   * thumbnail metadata and --write-thumbnail writes nothing
+   * ("There are no video thumbnails to download" - owner
+   * report 2026-12-15: Aparat folder held the mp4 and no
+   * image, with the thumbnail setting on). The job already
+   * carries the poster's URL (info.thumb), so fetch that file
+   * and land it next to the media under the media's own stem,
+   * exactly where --write-thumbnail would have put it.
+   * Route: an Iranian thumbnail host (Aparat's CDN) is fetched
+   * DIRECT in every mode - the direct-first rule for Iranian
+   * sites; any other host rides the job's own route (curl
+   * speaks the SOCKS proxy, node https does not). Best-effort:
+   * a failed fetch never fails the finished download, and an
+   * existing sidecar is never rewritten. Returns the landed
+   * path or ''.
+   */
+  async _fetchThumbnailSidecar(job, mediaFile, proxy) {
+    try {
+      const thumbUrl = job && typeof job.thumb === 'string' ? job.thumb.trim() : '';
+      if (!thumbUrl || !/^https?:\/\//i.test(thumbUrl) || !mediaFile) return '';
+      const dir = path.dirname(mediaFile);
+      const stem = path.basename(mediaFile).replace(/\.[^.]+$/, '');
+      for (const ext of ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']) {
+        const cand = path.join(dir, `${stem}.${ext}`);
+        try { if (fs.statSync(cand).size > 0) return cand; } catch (_) { /* not there */ }
+      }
+      const iranian = routes.isIranianHost(thumbUrl);
+      let buf = null;
+      if (proxy && !iranian) {
+        buf = await new Promise((resolve) => {
+          const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
+          const args = ['-sS', '-L', '--max-time', '20', '--max-filesize', '10485760',
+            '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            '-x', String(proxy), String(thumbUrl)];
+          execFile(exe, args, { windowsHide: true, timeout: 30000, maxBuffer: 12 * 1024 * 1024, encoding: 'buffer' },
+            (err, stdout) => resolve(!err && stdout && stdout.length ? stdout : null));
+        });
+      } else {
+        buf = await new Promise((resolve) => {
+          const get = (u, hops) => {
+            if (hops > 3) { resolve(null); return; }
+            let parsed;
+            try { parsed = new URL(u); } catch (_) { resolve(null); return; }
+            const lib = parsed.protocol === 'http:' ? http : https;
+            const req = lib.get(u, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }, (res) => {
+              if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+                res.resume();
+                get(new URL(res.headers.location, u).toString(), hops + 1);
+                return;
+              }
+              if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
+              const chunks = [];
+              let n = 0;
+              res.on('data', (c) => {
+                n += c.length;
+                if (n > 10 * 1024 * 1024) { req.destroy(); resolve(null); return; }
+                chunks.push(c);
+              });
+              res.on('end', () => resolve(Buffer.concat(chunks)));
+              res.on('error', () => resolve(null));
+            });
+            req.on('error', () => resolve(null));
+            req.setTimeout(20000, () => { req.destroy(); resolve(null); });
+          };
+          get(thumbUrl, 0);
+        });
+      }
+      if (!buf || !buf.length) return '';
+      const ext = sniffImageExt(buf.subarray(0, 16));
+      if (!ext) return ''; // not an image - never land a fake sidecar
+      const target = path.join(dir, `${stem}.${ext}`);
+      const tmp = `${target}.thumb-tmp`;
+      fs.writeFileSync(tmp, buf);
+      try { fs.renameSync(tmp, target); }
+      catch (_) {
+        try { fs.copyFileSync(tmp, target); fs.rmSync(tmp, { force: true }); }
+        catch (_) { try { fs.rmSync(tmp, { force: true }); } catch (_) { /* gone */ } return ''; }
+      }
+      return target;
+    } catch (_) { return ''; }
+  }
+
   /**
    * The direct file URL for a resolved download (Aparat, Reddit
    * manifest): the info step resolved the page into a { height:
@@ -3932,18 +4018,37 @@ class YtdlpService extends EventEmitter {
     // inflate the shown bytes, never freeze the row.
     const runFolderMediaFiles = () => {
       const vid = resumeVid();
-      if (!vid || !runFolder) return [];
+      if (!vid) return [];
+      // 6.2.25: runFolder is computed once, before the spawn,
+      // and only counts when it already exists - a fresh
+      // download's folder is created BY the run, so the ticker
+      // was blind for the whole first download of a video
+      // (live: diskKb=0 grew=false while aria2c moved bytes,
+      // the Destination path's Persian title mangled to spaces
+      // in yt-dlp's console output). Discover the folder by
+      // its [vid] tail on every tick instead; the id is ASCII
+      // and survives any title mangling.
+      let folders = runFolder ? [runFolder] : [];
+      if (!folders.length) {
+        try {
+          folders = fs.readdirSync(outDir, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && e.name.includes(`[${vid}]`))
+            .map((e) => path.join(outDir, e.name));
+        } catch (_) { return []; }
+      }
+      const out = [];
+      for (const folder of folders) {
       let names = [];
-      try { names = fs.readdirSync(runFolder); } catch (_) { return []; }
-      const files = [];
+      try { names = fs.readdirSync(folder); } catch (_) { continue; }
       for (const name of names) {
         if (!name.includes(`[${vid}]`)) continue;
         if (/\.resume-bak\.(part|ytdl)$/i.test(name)) continue;
         if (isFragmentPartName(name)) continue;
         if (/\.ytdl$/i.test(name)) continue;
-        files.push(path.join(runFolder, name));
+        out.push(path.join(folder, name));
       }
-      return files;
+      }
+      return out;
     };
     // The old all-folders glob, kept for ONE decision only: whether
     // the run has anything to resume at all (the --http-chunk-size
@@ -4102,7 +4207,13 @@ class YtdlpService extends EventEmitter {
     // run of this job, like sawWall - never reset inside run().
     // The done event's skipped flag is gated on it below.
     let jobMovedMedia = false;
-    let lastTotalKb = 0;
+    // 6.2.25: seed the ticker's denominator from the promised
+    // total when the renderer knew it, so a silent phase (aria2c
+    // readout buffering) still moves the row off disk bytes
+    // instead of waiting for the first progress line to name a
+    // total. 0 stays 0 - no invented denominator.
+    let lastTotalKb = (job && job.expectedTotal ? Number(job.expectedTotal) / 1024 : 0)
+      || (job && job.sizeCap ? Number(job.sizeCap) / 1024 : 0) || 0;
     let anyProgressSent = false;
     // Mid-download wall memory (v6.1.3 fix, run C): YouTube walls
     // the egress IP mid-download - the run already saw the wall
@@ -4956,7 +5067,11 @@ class YtdlpService extends EventEmitter {
         // blinded by it. The value-change refresh lives in
         // pushProgress; stderr never refreshes it.
         if (!progressSent) lastRealProgress = Date.now();
-        const lines = (stdoutTail + decodeConsoleText(chunk)).split('\n');
+        // 6.2.25: aria2c readouts are \r-separated, not
+        // \n-separated - splitting on \n alone left every
+        // readout sitting in the tail buffer until a newline
+        // finally arrived (the Aparat timeline bug above).
+        const lines = (stdoutTail + decodeConsoleText(chunk)).split(/\r\n|\r|\n/);
         stdoutTail = lines.pop() || '';
         for (const line of lines) {
           // An HLS range conflict can surface on either stream (see
@@ -5769,6 +5884,18 @@ class YtdlpService extends EventEmitter {
         // Round 22, N8: the job landed - its resume snapshots are
         // stale, delete them instead of leaving orphaned copies.
         clearResumeSnapshot();
+        // 6.2.25: direct-file jobs fetch their thumbnail
+        // sidecar here (see _fetchThumbnailSidecar) - yt-dlp's
+        // --write-thumbnail had nothing to write for them.
+        // The landed file's final name (variant tag applied
+        // above) names the sidecar's stem.
+        if (dlUrl && thumbMode === 'separate' && job.kind !== 'image' && !skipThumbnail) {
+          const mediaFile = doneEv.file ? path.join(doneEv.dir, doneEv.file) : '';
+          if (mediaFile) {
+            const landed = await this._fetchThumbnailSidecar(job, mediaFile, routeProxy).catch(() => '');
+            if (landed) send({ type: 'log', message: `thumbnail sidecar saved: ${path.basename(landed)}` });
+          }
+        }
         if (!subArgs.length) { this._ctls.delete(id); send(doneEv); return; }
         // The media is complete; subtitles follow as their own step. A
         // rate-limited (429) pass is retried once after a pause; any other
@@ -5790,7 +5917,22 @@ class YtdlpService extends EventEmitter {
       });
     };
 
-    run(!proxy && !!this.aria2Path(), null);
+    // 6.2.25: a resolved direct file (Aparat, Reddit manifest,
+    // LinkedIn) never rides aria2c. yt-dlp buffers the external
+    // downloader's console readout (aria2c separates readouts
+    // with \r, and its stdout is fully buffered through the
+    // pipe), so the whole readout blob arrived in one chunk at
+    // the END of the transfer: the row sat at 0% for the entire
+    // Aparat download and jumped straight to done (owner report
+    // 2026-12-15, reproduced live: 42 MB, pct 0 -> merging 0 ->
+    // 100). The native downloader prints a [download] % line
+    // every fraction of a second on the same direct route at
+    // the same speed (measured 3.3 vs 3.6 MiB/s on the owner's
+    // Aparat file), so the timeline moves live and the stall
+    // watchdog sees real value changes. Ordinary direct-route
+    // jobs keep aria2c; the \r split and the disk ticker below
+    // cover their readout shape.
+    run(!proxy && !!this.aria2Path() && !dlUrl, null);
     return id;
   }
 

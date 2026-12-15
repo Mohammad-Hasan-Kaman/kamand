@@ -864,6 +864,12 @@ async function pump() {
             // fix): without this the map dies in the renderer even
             // though the job carries it.
             directMap: j.directMap || undefined,
+            // 6.2.25: the poster URL rides too - a direct-file
+            // job's thumbnail sidecar is fetched by the engine
+            // from it (yt-dlp's generic extractor has no
+            // thumbnail for a direct media URL), and without
+            // this line the URL died in the renderer.
+            thumb: j.thumb || undefined,
             // The resolved page's own id (v6.1.2): the engine pins
             // the output filename to it instead of "[aparat]".
             sourceId: j.sourceId || undefined,
