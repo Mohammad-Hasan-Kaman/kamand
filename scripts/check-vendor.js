@@ -50,6 +50,14 @@ const REQUIRED_TEXT = [
   ['aether/LICENSES/THIRD-PARTY-NOTICES.txt', 1000],
 ];
 
+/* Built locally by scripts/build-guardian.js (predist), not
+ * fetched, so it is required here but never listed in the
+ * fetch manifest. 6.2.20: without it Aether's children can
+ * outlive the app as orphans. */
+const REQUIRED_LOCAL = [
+  ['guardian/kamand-guardian.exe', 5000],
+];
+
 function checkVendor(vendorDir, opts = {}) {
   const problems = [];
   for (const [rel, minSize] of REQUIRED_TEXT) {
@@ -66,6 +74,27 @@ function checkVendor(vendorDir, opts = {}) {
     let st = null;
     try { st = fs.statSync(full); } catch (_) { /* missing */ }
     if (!st || !st.isFile()) { problems.push(`${rel}: missing`); continue; }
+    if (st.size < minSize) {
+      problems.push(`${rel}: only ${st.size} bytes (expected at least ${minSize})`);
+      continue;
+    }
+    try {
+      const fd = fs.openSync(full, 'r');
+      const buf = Buffer.alloc(2);
+      fs.readSync(fd, buf, 0, 2, 0);
+      fs.closeSync(fd);
+      if (buf[0] !== 0x4d || buf[1] !== 0x5a) {
+        problems.push(`${rel}: not a Windows executable (no MZ header)`);
+      }
+    } catch (e) {
+      problems.push(`${rel}: unreadable (${e.message})`);
+    }
+  }
+  for (const [rel, minSize] of REQUIRED_LOCAL) {
+    const full = path.join(vendorDir, rel);
+    let st = null;
+    try { st = fs.statSync(full); } catch (_) { /* missing */ }
+    if (!st || !st.isFile()) { problems.push(`${rel}: missing (run: node scripts/build-guardian.js)`); continue; }
     if (st.size < minSize) {
       problems.push(`${rel}: only ${st.size} bytes (expected at least ${minSize})`);
       continue;
@@ -168,4 +197,4 @@ if (require.main === module) {
   console.log('vendor ok: all runtime binaries present and sane');
 }
 
-module.exports = { checkVendor, checkManifest, checkPsiphonList, REQUIRED, REQUIRED_TEXT };
+module.exports = { checkVendor, checkManifest, checkPsiphonList, REQUIRED, REQUIRED_TEXT, REQUIRED_LOCAL };

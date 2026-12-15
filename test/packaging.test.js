@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const { checkVendor, REQUIRED, REQUIRED_TEXT } = require('../scripts/check-vendor');
+const { checkVendor, REQUIRED, REQUIRED_TEXT, REQUIRED_LOCAL } = require('../scripts/check-vendor');
 
 const _vendorDirs = [];
 function fakeVendor(files) {
@@ -36,7 +36,9 @@ function fakeVendor(files) {
     appVersion: '6.1.28',
     generatedBy: 'scripts/fetch-binaries.js',
     fetchedAt: '2026-12-09T00:00:00.000Z',
-    engines: Object.entries(files).map(([rel, body]) => ({
+    // 6.2.20: locally built files (the guardian) are never in
+    // the fetch manifest.
+    engines: Object.entries(files).filter(([rel]) => !REQUIRED_LOCAL.some(([r]) => r === rel)).map(([rel, body]) => ({
       name: rel.split('/')[0],
       repo: 'x/y',
       tag: 'v0',
@@ -87,6 +89,8 @@ function fakePsiphonList() {
 function fullSet() {
   const files = {};
   for (const [rel, min] of REQUIRED) files[rel] = mzFile(min + 16);
+  // 6.2.20: the locally built guardian is required too.
+  for (const [rel, min] of REQUIRED_LOCAL) files[rel] = mzFile(min + 16);
   // Round 25: the license texts are required too (plain text, not MZ).
   for (const [rel, min] of REQUIRED_TEXT) files[rel] = Buffer.alloc(min + 16, 'x');
   files['psiphon_servers.dat'] = fakePsiphonList();
@@ -152,7 +156,9 @@ test('packaging: the window/splash icon lives inside the shipped file set', () =
   assert.ok(pkg.build.files.some((f) => f.startsWith('renderer/')), 'renderer tree is shipped');
   assert.ok(pkg.build.files.includes('!renderer/assets/site-icons/harvest-report.json'),
     'harvest bookkeeping must not ship');
-  assert.equal(pkg.scripts.predist, 'node scripts/check-vendor.js');
+  // 6.2.20: the guardian is built first, then the vendor guard
+  // verifies it shipped-ready.
+  assert.equal(pkg.scripts.predist, 'node scripts/build-guardian.js && node scripts/check-vendor.js');
 });
 test('packaging: license and notice files ship inside the packaged app', () => {
   // MAJOR-2 (round 25): AGPL/GPL binaries ship in the installer, so the

@@ -1,7 +1,7 @@
 {
   "name": "kamantube",
   "productName": "Kamand",
-  "version": "6.2.19",
+  "version": "6.2.20",
   "description": "Kamand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
   "main": "main.js",
   "author": "MohammadHasan Kaman",
@@ -12,7 +12,7 @@
     "test": "node --test \"test/**/*.test.js\"",
     "dist": "electron-builder --win",
     "fetch:binaries": "node scripts/fetch-binaries.js",
-    "predist": "node scripts/check-vendor.js"
+    "predist": "node scripts/build-guardian.js && node scripts/check-vendor.js"
   },
   "build": {
     "appId": "org.kamantube.app",

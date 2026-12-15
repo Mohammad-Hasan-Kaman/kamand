@@ -668,12 +668,42 @@ class TunnelManager extends EventEmitter {
     ];
   }
 
+  /** The guardian binary that binds Aether's tree to this process. */
+  guardianPath() {
+    return path.join(this.vendorDir, 'guardian', 'kamand-guardian.exe');
+  }
+
+  /**
+   * 6.2.20: every Aether core (main, Psiphon chain, country exit)
+   * starts through the guardian, never directly. Measured on the
+   * owner's PC (2026-12-15): Aether itself exits ~0.5 s after its
+   * parent dies, but its own children do not - killing Kamand left
+   * psiphon-tunnel-core.exe orphaned, holding its port. The
+   * guardian (native/kamand-guardian.cs) puts the core in a Job
+   * Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE before it runs,
+   * so normal quit, crash, and kill all end the whole tree. The
+   * returned process is the guardian: it forwards the core's
+   * stdout/stderr and exit code, and taskkill /T on it ends the
+   * tree the same way. A missing guardian (dev run before
+   * predist) falls back to a direct spawn rather than no tunnel.
+   */
+  _spawnAether(args, cwd) {
+    const guardian = os.platform() === 'win32' ? this.guardianPath() : null;
+    if (guardian && fs.existsSync(guardian)) {
+      return spawn(guardian,
+        ['--parent', String(process.pid), '--cwd', cwd, '--', this.binPath, ...args],
+        { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    }
+    if (guardian) this.emit('log', 'connection guardian missing - core runs unguarded');
+    return spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
   _spawnAttempt(attempt, extra, sni) {
     fs.mkdirSync(this.dataDir(), { recursive: true });
     const args = this.buildArgs(attempt, extra, sni);
     const cwd = this.dataDir();
     this._rejecting = false;
-    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = this._spawnAether(args, cwd);
     // A spawn failure (binary present but unexecutable) emits an
     // 'error' event; unhandled, it surfaced only as a global
     // uncaught-exception log line (v5.0.4, team review). The
@@ -1028,7 +1058,7 @@ class TunnelManager extends EventEmitter {
       }
     } catch (_) { /* a list problem must never block the chain */ }
     const cwd = this.dataDir();
-    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = this._spawnAether(args, cwd);
     proc.on('error', (e) => this.emit('log', `alternate egress failed to start: ${(e && e.message) || e}`));
     return proc;
   }
@@ -1184,7 +1214,7 @@ class TunnelManager extends EventEmitter {
       '--wg-config', this._configPath('aether.toml'),
     ];
     const cwd = this.dataDir();
-    const proc = spawn(this.binPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = this._spawnAether(args, cwd);
     proc.on('error', (e) => this.emit('log', `country exit failed to start: ${(e && e.message) || e}`));
     return proc;
   }
