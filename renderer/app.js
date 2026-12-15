@@ -1106,7 +1106,7 @@ function terminalErrorText(j, em) {
   // 6.2.28: a removed/private item ("[dailymotion] xbt11zm: Not
   // found") says so plainly, and no unknown engine sentence stays
   // the queue row's answer either.
-  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b/i.test(em)) return T.errNotFound || T.downloadFailed;
+  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b|video unavailable|private video|has been removed/i.test(em)) return T.errNotFound || T.downloadFailed;
   return T.downloadFailed;
 }
 
@@ -3752,7 +3752,7 @@ function friendlyError(raw, url) {
   // first, then match and cut on the real message. The cap is
   // 500 chars now, not 160: a raw extractor error needs its
   // reason and its URL/host to be identifiable.
-  const m = String(raw || '').replace(/^Error invoking remote method '[^']+':\s*/, '');
+  const m = String(raw || '').replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, '');
   if (/blocked-by-user-list/.test(m)) return T.blockedMsg || m;
   if (/ig-account-needed/.test(m)) return T.igAccountNeeded || m;
   // Round 25, F1: a non-account api/v1 failure is terminal - the
@@ -3820,7 +3820,7 @@ function friendlyError(raw, url) {
   // A raw internal error (a TypeError from our own code, say) is
   // never the user's answer: collapse it to the plain message
   // instead of leaking engine wording into the UI.
-  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b/i.test(m)) return T.errNotFound || T.fetchFailed;
+  if (/\bnot found\b|HTTP Error 404\b|HTTP 404\b|video unavailable|private video|has been removed/i.test(m)) return T.errNotFound || T.fetchFailed;
   if (/Cannot read properties|is not a function|is not defined|undefined is not an object/.test(m)) return T.fetchFailed;
   // 6.2.28: the raw extractor sentence never stays the answer.
   return T.fetchFailed;
@@ -4074,7 +4074,7 @@ async function startFetch(raw, dest, from) {
         // main process already tells it apart from a missing
         // release, and swallowing it here showed the generic
         // fetch-failed text instead of the rate-limit message.
-        if (e && /ig-account-needed|ig-api-error|github-not-found|github-rate-limited|play-paid|github-no-releases|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot/.test(String(e.message || e))) throw e;
+        if (e && /ig-account-needed|ig-api-error|github-not-found|github-rate-limited|play-paid|github-no-releases|play-not-found|play-not-supported|play-service-down|aparat-channel-not-found|no-media-found|info-timeout|info-cancelled|Sign in to confirm|not a bot|:\s*not found\b|video unavailable|private video|has been removed/i.test(String(e.message || e))) throw e;
         return null;
       }
     };

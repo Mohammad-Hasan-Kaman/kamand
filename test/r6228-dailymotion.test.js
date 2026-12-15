@@ -14,6 +14,7 @@ const P = require('../src/providers');
 const S = require('../src/services');
 const R = require('../src/routes');
 const SD = require('../src/sitedata');
+const Q = require('../src/queue');
 const app = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
 const i18n = fs.readFileSync(path.join(root, 'src', 'i18n.js'), 'utf8');
 
@@ -40,4 +41,8 @@ test('not-found errors map to the plain message, raw never stays', () => {
   assert.match(app, /not found[^]*?errNotFound/);
   assert.doesNotMatch(app, /fetchFailed \+ '[^']*' \+ m\.slice/);
   assert.equal((i18n.match(/errNotFound:/g) || []).length, 7);
+});
+
+test('a dead link never re-queues forever', () => {
+  assert.equal(Q.isRetryableFailure('ERROR: [dailymotion] xbt11zm: Not found.', 'dailymotion'), false);
 });

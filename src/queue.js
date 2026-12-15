@@ -174,7 +174,7 @@ function retryPlan(job, maxRetries) {
  * real fix; this arm is the backstop for any path that still
  * overflows (a deep user folder, a long id).
  */
-const HARD_FAILURE = /\bHTTP (401|404|410)\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url|only works when logged-in|confirm your age|age[- ]restricted|not made this video available in your country|not available in your (country|region)|geo[- ]restricted|members-only|join this channel to get access|repeated verification failure|unable to open for writing|\[Errno 22\]|not currently live|only available to subscribers|subscriber-only/i;
+const HARD_FAILURE = /\bHTTP (401|404|410)\b|:\s*not found\b|video unavailable|private video|has been removed|not a bot|blocked by the built-in filter|unsupported url|only works when logged-in|confirm your age|age[- ]restricted|not made this video available in your country|not available in your (country|region)|geo[- ]restricted|members-only|join this channel to get access|repeated verification failure|unable to open for writing|\[Errno 22\]|not currently live|only available to subscribers|subscriber-only/i;
 function isRetryableFailure(message, jobOrPlatform) {
   if (HARD_FAILURE.test(String(message || ''))) return false;
   const platform = typeof jobOrPlatform === 'string' ? jobOrPlatform
