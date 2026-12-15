@@ -1057,6 +1057,9 @@ function terminalErrorText(j, em) {
   }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
   if (j && j.platform === 'linkedin' && /HTTP Error 403\b|HTTP 403\b/i.test(em)) return T.linkedinLoginNeeded || em.slice(0, 240);
+  // LinkedIn (6.2.16): a post with no extractable video (image
+  // or text post, or a restricted one) says so plainly.
+  if (j && j.platform === 'linkedin' && /Unable to extract video/i.test(em)) return T.noMediaFound || em.slice(0, 240);
   if (/No video formats found/i.test(em)) {
     return ((j && j.platform === 'pinterest') || /Pinterest/i.test(em))
       ? (T.errNoVideoFormats || em.slice(0, 240))
@@ -3772,6 +3775,7 @@ function friendlyError(raw, url) {
   // LinkedIn (6.2.14): its bare 403 gets the plain login
   // wording, never the raw extractor sentence.
   if (/linkedin\.com|lnkd\.in/i.test(String(url || '')) && /HTTP Error 403\b|HTTP 403\b/i.test(m)) return T.linkedinLoginNeeded || m;
+  if (/linkedin\.com|lnkd\.in/i.test(String(url || '')) && /Unable to extract video/i.test(m)) return T.noMediaFound || m;
   // Vimeo needs a signed-in account for every video now (round 8):
   // yt-dlp's "The web client only works when logged-in" maps to
   // the Vimeo login hint, same as Reddit's above.

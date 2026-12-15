@@ -1862,6 +1862,75 @@ async function resolveLinkedInShort(url) {
   return url;
 }
 
+
+/* LinkedIn signed-in session (6.2.16): the sign-in lives in the
+ * scan partition (persist:pagescan), but it only ever rode a
+ * fetch when the renderer remembered the login in THIS run
+ * (detailScanHosts, an in-memory set filled only when the login
+ * watcher counted a verdict). The owner's sign-in landed, the
+ * watcher never counted it, and every later fetch - same run or
+ * after a restart - met the anonymous 403 again while a valid
+ * session sat unused in the partition. Now a LinkedIn fetch or
+ * download attaches the scan session's cookies whenever that
+ * session actually holds the auth cookie, whoever asks and
+ * whenever the sign-in happened. No auth cookie, no attach:
+ * the anonymous path and its login offer stay exactly as they
+ * were. Cookie values never leave the session store - only
+ * names are read here, and the export is the same scoped
+ * Netscape file the fromScan path already writes. */
+async function linkedinSessionCookiesFile(url) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { return null; }
+  if (!pagescan.isLinkedInHost(host)) return null;
+  try {
+    const ses = session.fromPartition('persist:pagescan');
+    const cookies = await ses.cookies.get({ url: 'https://www.linkedin.com/' });
+    const nowSec = Date.now() / 1000;
+    const names = (cookies || [])
+      .filter((c) => c && (!c.expirationDate || c.expirationDate > nowSec))
+      .map((c) => c.name);
+    if (!pagescan.hasLinkedInAuthCookie(names)) return null;
+  } catch (_) { return null; }
+  return scanCookiesFile(url).catch(() => null);
+}
+
+async function attachLinkedInSession(opts, url) {
+  if (opts && opts.cookiesFile) return opts;
+  const f = await linkedinSessionCookiesFile(url);
+  if (!f) return opts;
+  const out = { ...(opts || {}) };
+  out.cookiesFile = f;
+  return out;
+}
+
+/* LinkedIn extraction order (6.2.16, proven live on the
+ * owner's session): a public post extracts ANONYMOUSLY, and
+ * attaching the signed-in cookies makes yt-dlp's LinkedIn
+ * extractor fail ("Unable to extract video") on the logged-in
+ * page variant. So a LinkedIn fetch runs anonymous first -
+ * the short link itself already resolved on the signed-in
+ * session above - and only a login-wall answer (403 / sign-in
+ * wording, or the extractor finding no video on the anonymous
+ * variant of a restricted post) retries with the session
+ * attached, which is the private-post path. Any other failure
+ * is the answer. */
+async function withLinkedInSessionFallback(url, opts, attempt) {
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch (_) { /* not LinkedIn */ }
+  if (!pagescan.isLinkedInHost(host)) return attempt(opts);
+  const anonOpts = opts && opts.cookiesFile ? { ...opts } : opts;
+  if (anonOpts && anonOpts.cookiesFile) delete anonOpts.cookiesFile;
+  try {
+    return await attempt(anonOpts);
+  } catch (e) {
+    const m = String(e && e.message || e || '');
+    if (!/403|login|sign in|cookies|unable to extract/i.test(m)) throw e;
+    const withSession = await attachLinkedInSession(opts || {}, url);
+    if (!withSession || !withSession.cookiesFile) throw e;
+    return attempt(withSession);
+  }
+}
+
 ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
   url = await resolveLinkedInShort(url);
@@ -1911,9 +1980,12 @@ ipcMain.handle('yt:info', async (_e, url, proxy, opts) => {
     if (matched) return matched;
     throw new Error('stream-match-failed');
   }
-  if (proxy === 'direct-first') return withRouteFallback((p) => yt.info(url, p, opts || null), { stopOnBotWall: true }, directFirstAttempts());
-  if (proxy) return yt.info(url, withProxy(proxy), opts || null);
-  return withRouteFallback((p) => yt.info(url, p, opts || null), { stopOnBotWall: true });
+  const infoAttempt = (o) => {
+    if (proxy === 'direct-first') return withRouteFallback((p) => yt.info(url, p, o || null), { stopOnBotWall: true }, directFirstAttempts());
+    if (proxy) return yt.info(url, withProxy(proxy), o || null);
+    return withRouteFallback((p) => yt.info(url, p, o || null), { stopOnBotWall: true });
+  };
+  return withLinkedInSessionFallback(url, opts, infoAttempt);
 });
 ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
   assertNotBlocked(url);
@@ -1936,9 +2008,12 @@ ipcMain.handle('yt:playlist', async (_e, url, proxy, opts) => {
     }
     delete opts.fromScan;
   }
-  if (proxy === 'direct-first') return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true }, directFirstAttempts());
-  if (proxy) return yt.playlist(url, withProxy(proxy), opts);
-  return withRouteFallback((p) => yt.playlist(url, p, opts), { stopOnBotWall: true });
+  const playlistAttempt = (o) => {
+    if (proxy === 'direct-first') return withRouteFallback((p) => yt.playlist(url, p, o), { stopOnBotWall: true }, directFirstAttempts());
+    if (proxy) return yt.playlist(url, withProxy(proxy), o);
+    return withRouteFallback((p) => yt.playlist(url, p, o), { stopOnBotWall: true });
+  };
+  return withLinkedInSessionFallback(url, opts, playlistAttempt);
 });
 // 6.1.41: background title fill for SoundCloud sets (see
 // yt.playlistTitles) - same route handling as yt:playlist but
@@ -2009,6 +2084,15 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
     const f = await scanCookiesFile(job.url).catch(() => null);
     if (f) job.cookiesFile = f;
   }
+  // LinkedIn (6.2.16): a queued short link resolves on the
+  // signed-in scan session first. The session cookies are NOT
+  // attached to the job itself: a public post extracts
+  // anonymously and the logged-in page variant breaks yt-dlp's
+  // LinkedIn extractor (proven live); the fromScan attach above
+  // remains for scan picks.
+  if (job && job.url) {
+    job.url = await resolveLinkedInShort(job.url);
+  }
   // Plain site files (no API headers) ride the web session first,
   // with the plain downloaders as fallback (decided in yt.js).
   // A route pinned direct (the user's own-connection mode) or
@@ -2055,11 +2139,15 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
 });
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId, height) => {
   assertNotBlocked(url);
+  url = await resolveLinkedInShort(url);
   await settleRoute(proxy);
   opts = await resolveSessionOpts(opts || null);
-  if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId, height), null, directFirstAttempts());
-  if (proxy) return yt.directUrl(url, withProxy(proxy), opts, formatId, height);
-  return withRouteFallback((p) => yt.directUrl(url, p, opts, formatId, height));
+  const urlAttempt = (o) => {
+    if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, o, formatId, height), null, directFirstAttempts());
+    if (proxy) return yt.directUrl(url, withProxy(proxy), o, formatId, height);
+    return withRouteFallback((p) => yt.directUrl(url, p, o, formatId, height));
+  };
+  return withLinkedInSessionFallback(url, opts, urlAttempt);
 });
 ipcMain.handle('yt:extractors', async () => yt.extractors());
 ipcMain.handle('yt:cancel', (_e, id) => yt.cancel(id));
@@ -3090,6 +3178,36 @@ function watchScanLogin(win, targetUrl) {
     if (probe.hasPassword && !state.formHost) state.formHost = currentHost;
     if (probe.hasPassword) noteSignInForm(probe, currentHost);
     if (probe.hasPassword) { sawPassword = true; state.verdict = false; streak = 0; return; }
+    // LinkedIn (6.2.16): the auth cookie in the window's own
+    // session is definitive proof of sign-in, where the page
+    // shape below only approximates it - the owner's landing
+    // page never counted, so the window never closed as logged
+    // in and no re-fetch ever ran. Two consecutive polls with
+    // the cookie present (and no form on screen, checked above)
+    // close the window as signed in, form seen or not: an
+    // already-signed-in session opening the login page lands on
+    // the feed and should finish the same way.
+    if (pagescan.isLinkedInHost(targetHost) && pagescan.isLinkedInHost(currentHost)
+      && !/\/login|\/signin|\/auth\b/i.test(path)) {
+      try {
+        const cookies = await win.webContents.session.cookies.get({ url: 'https://www.linkedin.com/' });
+        const nowSec = Date.now() / 1000;
+        const names = (cookies || [])
+          .filter((c) => c && (!c.expirationDate || c.expirationDate > nowSec))
+          .map((c) => c.name);
+        if (pagescan.hasLinkedInAuthCookie(names)) {
+          streak += 1;
+          state.verdict = true;
+          slog('watch poll: linkedin auth cookie present, streak=' + streak);
+          if (streak >= 2) {
+            stop();
+            try { win.close(); } catch (_) { /* already gone */ }
+            slog('watcher closing window (linkedin session)');
+          }
+          return;
+        }
+      } catch (_) { /* cookie read failed: the page-shape rule below still decides */ }
+    }
     // No form on screen: until one has been seen, this page -
     // a transfer shell, a landing redirect - proves nothing,
     // and the window simply stays open for the user.

@@ -820,6 +820,28 @@ function normalizeSignInUrl(raw) {
  * unknown target host disables the gate (the same-host rule
  * then governs, as before this rule existed).
  */
+/** Is this host LinkedIn itself or its shortener? (6.2.16) */
+function isLinkedInHost(host) {
+  const h = String(host || '').toLowerCase().replace(/\.+$/, '');
+  return h === 'lnkd.in' || h === 'linkedin.com' || h.endsWith('.linkedin.com');
+}
+
+/**
+ * Does a cookie-name list prove a LinkedIn sign-in? (6.2.16)
+ * The owner's report: he signed in inside the app, yet the app
+ * kept saying sign-in was needed. The page-shape verdict never
+ * counted his landing page, so the window never closed as
+ * "logged in", no re-fetch ran, and the session cookies the
+ * sign-in had just planted in the scan partition were never
+ * attached to a fetch. The auth cookie's presence is the
+ * definitive signal the page shape only approximates: li_at
+ * exists only on a signed-in LinkedIn session. Names only -
+ * values never leave the session store.
+ */
+function hasLinkedInAuthCookie(cookieNames) {
+  return (cookieNames || []).some((n) => String(n || '') === 'li_at');
+}
+
 function loginVerdict(v) {
   const s = v || {};
   if (s.hasPassword) return false;
@@ -1115,6 +1137,7 @@ const pageScanApi = {
   hasLoginLink, isLoginRequiredError, isTransferPage, scanOutcome, scanLoginOpenUrl,
   isChromeImage, isChromeName, cleanAnchorText, isGenericAnchor, anchorNameFor,
   normalizeSignInUrl, loginVerdict, isLeafActivityPage,
+  isLinkedInHost, hasLinkedInAuthCookie,
   probeSignInForm, updateCredBuffer,
   buildAutoFillScript, buildAutoSubmitScript, shouldAutoSubmit,
 };
