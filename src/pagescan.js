@@ -310,6 +310,42 @@ function parsePageFiles(html, pageUrl) {
     items.push({ url, name, kind, ext: scanExtOf(url) });
   };
 
+  // 0) LinkedIn post media (6.2.18): the player's renditions live
+  //    in data-sources (dms.licdn.com mp4 URLs with no file
+  //    extension for scanKindOf to read) and an image post's photo
+  //    only in og:image (a feedshare picture, likewise
+  //    extensionless) - the sweep below missed both, so a scan of
+  //    the owner's post listed only an emoji-picker JSON. The
+  //    best rendition and the feedshare photo join first, with
+  //    their kind stated outright.
+  const addForced = (raw, kind, ext) => {
+    const url = scanResolve(String(raw || '').replace(/&amp;/g, '&'), pageUrl);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    items.push({ url, name: scanNameOf(url), kind, ext });
+  };
+  if (/linkedin\.com/i.test(pageUrl || '')) {
+    const renditions = [];
+    for (const m of text.matchAll(/data-sources=["']([^"']+)["']/gi)) {
+      try {
+        const list = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+        for (const e of Array.isArray(list) ? list : []) {
+          if (e && e.src) {
+            const h = /mp4-(\d{3,4})p/i.exec(e.src);
+            renditions.push({ src: e.src, height: h ? Number(h[1]) : 0 });
+          }
+        }
+      } catch (_) { /* a malformed block proves nothing */ }
+    }
+    renditions.sort((a, b) => b.height - a.height);
+    if (renditions.length) addForced(renditions[0].src, 'video', 'mp4');
+    const ogImg = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(text)
+      || /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(text);
+    if (ogImg && /media\.licdn\.com\/dms\/image\//i.test(ogImg[1]) && /feedshare/i.test(ogImg[1])) {
+      addForced(ogImg[1], 'image', 'jpg');
+    }
+  }
+
   // 1) Media tags first - the page's own videos and audio, in the
   //    order the page presents them.
   for (const m of text.matchAll(/<(?:video|audio|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) add(m[1]);

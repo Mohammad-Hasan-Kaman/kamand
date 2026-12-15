@@ -15,6 +15,7 @@ const aparat = require('./aparat');
 const pinterest = require('./pinterest');
 const reddit = require('./reddit');
 const x = require('./x');
+const linkedin = require('./linkedin');
 const { isBlocked } = require('./providers');
 const files = require('./files');
 const apks = require('./apks');
@@ -1972,6 +1973,27 @@ class YtdlpService extends EventEmitter {
             /* fall through to the original error */
           }
         }
+        // LinkedIn posts (6.2.18): yt-dlp only knows video posts
+        // whose page carries data-sources, and it fails on the
+        // logged-in variant and on every image post ("Unable to
+        // extract video") - the owner's quote-image post answered
+        // "no video or photo" while its feedshare photo sat in
+        // og:image. Resolve the post page itself instead
+        // (src/linkedin.js): data-sources renditions for a video
+        // post, the feedshare photo for an image post. The
+        // signed-in cookies file rides along when the main
+        // process attached one, so a restricted post resolves on
+        // the same session yt-dlp just tried. A resolver miss
+        // rethrows the original error.
+        if (linkedin.isLinkedInPostUrl(url)) {
+          try {
+            const resolved = await this._linkedinInfo(url, proxy, resolverSignal, opts);
+            if (resolved) return resolved;
+          } catch (err) {
+            if (err && err.message === 'info-cancelled') throw err;
+            /* fall through to the original error */
+          }
+        }
         throw e;
       }
     })();
@@ -2900,6 +2922,93 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * Resolve a LinkedIn post through its own page (6.2.18, see
+   * src/linkedin.js). The page fetch rides the route ladder like
+   * the Pinterest pin page, with the signed-in cookies file when
+   * one is attached. Returns the video shape (qualities +
+   * directMap of the dms.licdn renditions) or the plain image
+   * shape (directMap { 0: photo }), or null on a miss.
+   */
+  async _linkedinInfo(url, proxy, signal, opts) {
+    if (!linkedin.isLinkedInPostUrl(url)) return null;
+    const cookiesFile = opts && opts.cookiesFile ? String(opts.cookiesFile) : '';
+    let post = null;
+    try {
+      post = await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const page = await this._fetchPinPage(url, routeProxy, signal, remainingMs, cookiesFile);
+        if (!page) throw new Error('Connection timed out');
+        const parsed = linkedin.parseLinkedInPost(page.html, page.finalUrl || url);
+        if (!parsed) throw new Error('Connection timed out');
+        return { ...parsed, pageUrl: page.finalUrl || url };
+      }, proxy, false, url, Date.now() + 45000);
+    } catch (e) {
+      if (e && e.message === 'info-cancelled') throw e;
+      post = null;
+    }
+    if (!post) return null;
+    if (post.kind === 'image') {
+      return {
+        type: 'image',
+        id: post.id,
+        url: post.pageUrl,
+        title: post.title,
+        uploader: post.uploader,
+        views: 0,
+        duration: 0,
+        thumb: post.thumb,
+        uploadDate: '',
+        description: post.description || '',
+        subtitles: [],
+        autoSubtitles: [],
+        qualities: [],
+        audio: null,
+        image: { formatId: 'linkedin-0', ext: 'jpg', width: 0, height: 0, size: 0 },
+        resolvedFrom: 'linkedin',
+        directMap: { 0: post.imageUrl },
+      };
+    }
+    const directMap = {};
+    const qualities = [];
+    for (const v of post.videos) {
+      const h = v.height || 0;
+      if (h && !directMap[h]) directMap[h] = v.url;
+      qualities.push({
+        formatId: h ? `linkedin-${h}` : 'linkedin-best',
+        height: h,
+        fps: 30,
+        ext: 'mp4',
+        size: 0,
+        sizeEstimated: false,
+        hdr: false,
+        codec: '',
+        muxed: true,
+      });
+    }
+    if (!Object.keys(directMap).length && post.videos.length) {
+      directMap[0] = post.videos[0].url;
+    }
+    return {
+      type: 'video',
+      id: post.id,
+      url: post.pageUrl,
+      title: post.title,
+      uploader: post.uploader,
+      views: 0,
+      likes: 0,
+      duration: 0,
+      thumb: post.thumb || '',
+      uploadDate: '',
+      description: post.description || '',
+      subtitles: [],
+      autoSubtitles: [],
+      qualities,
+      audio: null,
+      resolvedFrom: 'linkedin',
+      directMap,
+    };
+  }
+
+  /**
    * Fetch a pin page's HTML with system curl (the same transport
    * ig.js uses for Instagram's api: curl speaks the SOCKS tunnel
    * natively, node https does not). A browser User-Agent is required
@@ -2908,7 +3017,7 @@ class YtdlpService extends EventEmitter {
    * redirects, so pin.it short links resolve to the pin page) or
    * null on any fetch failure.
    */
-  _fetchPinPage(url, proxy, signal, maxTimeMs) {
+  _fetchPinPage(url, proxy, signal, maxTimeMs, cookiesFile) {
     const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
     // Round 22, pin 244: the fetch honours the caller's remaining
     // budget instead of a fixed 20 s - the page ladder's 45 s
@@ -2921,6 +3030,10 @@ class YtdlpService extends EventEmitter {
     const args = ['-sS', '-L', '--max-time', String(maxTime),
       '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
     if (proxy) args.push('-x', String(proxy));
+    // 6.2.18: a signed-in page fetch (LinkedIn) rides the same
+    // cookies file yt-dlp was handed; absent, the fetch is
+    // anonymous exactly as before.
+    if (cookiesFile) args.push('-b', String(cookiesFile));
     args.push('-w', '\n%{url_effective}', String(url));
     return new Promise((resolve, reject) => {
       // Round 16, item 7: same cancel contract as
@@ -3011,7 +3124,7 @@ class YtdlpService extends EventEmitter {
     if (!map || typeof map !== 'object') return null;
     const heights = Object.keys(map).map(Number).filter((n) => Number.isFinite(n)).sort((a, b) => b - a);
     if (!heights.length) return null;
-    const m = /^(?:aparat|reddit-mpd)-(\d+)$/.exec(String(job.formatId || ''));
+    const m = /^(?:aparat|reddit-mpd|linkedin)-(\d+)$/.exec(String(job.formatId || ''));
     if (m && map[m[1]]) return map[m[1]];
     // A quality cap (the playlist pick-list's selector) takes the
     // highest height at or under it; without one, the highest.
