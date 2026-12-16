@@ -1886,6 +1886,25 @@ function mountPreview(mount, info, sourceUrl) {
     mount.appendChild(wrap);
     return;
   }
+  // 6.2.33: a video shape with no qualities, no duration and
+  // no audio track is not downloadable content - an invalid
+  // YouTube id answered exactly that (title "youtube video
+  // #...", measured live 2026-12-16) and the card offered
+  // Download for a video that does not exist. Audio-only
+  // tracks carry a duration and an audio row, live streams
+  // carry qualities, so neither is caught here.
+  if (info.type === 'video' && !(info.qualities || []).length
+    && !info.duration && !info.audio) {
+    const wrap = document.createElement('div');
+    wrap.className = 'preview card';
+    wrap.innerHTML = `
+    <div class="preview-main">
+      <h3 class="preview-title bidi">${esc(info.title || '')}</h3>
+      <p class="page-sub">${esc(T.errNotFound || T.fetchFailed || '')}</p>
+    </div>`;
+    mount.appendChild(wrap);
+    return;
+  }
   if (info.type === 'playlist') { mountPlaylist(mount, info, sourceUrl); return; }
   if (info.type === 'image') { mountImage(mount, info, sourceUrl); return; }
   if (info.type === 'play') { mountPlay(mount, info, sourceUrl); return; }
@@ -1934,7 +1953,12 @@ function mountPreview(mount, info, sourceUrl) {
   // playlist says so on the card, not just in the queue.
   const scKind = FL.soundCloudKind(sourceUrl || '', info.type);
   const scLabel = scKind === 'playlist' ? (T.scPlaylist || '') : (scKind === 'track' ? (T.scTrack || '') : '');
-  const quals = (info.qualities || []).slice();
+  // 6.2.32: height-less rows never render as duplicate "Best
+  // quality" buttons next to real heights (the engine drops
+  // them too; this keeps older cached shapes honest).
+  const qualsAll = (info.qualities || []).slice();
+  const quals = qualsAll.some((q) => (q.height || 0) > 0)
+    ? qualsAll.filter((q) => (q.height || 0) > 0) : qualsAll.slice(0, 1);
   const hasQualityChoice = quals.some((q) => (q.height || 0) > 0);
   // 6.1.49/6.1.50: «only picture» joins «only audio» on every
   // popular platform's detail page (owner's order: all 16
@@ -2235,6 +2259,42 @@ function mountFile(mount, url) {
   });
 }
 
+/**
+ * Copy-direct-link wiring shared by the cards that are not the
+ * plain video preview (6.2.32): the image card (a Pinterest
+ * image pin had no copy button at all, measured live
+ * 2026-12-16), pin pick-list rows and Instagram slide rows.
+ * resolve() returns the direct address; the button says it is
+ * fetching while that takes seconds, a failure leaves the
+ * clipboard alone and says so plainly in the UI language.
+ */
+function wireCopyDirect(btn, resolve) {
+  if (!btn) return;
+  btn.addEventListener('click', async (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = T.fetchingInfo || '';
+    try {
+      const link = await resolve();
+      if (!link || !/^https?:\/\//.test(String(link))) throw new Error('no direct URL');
+      if (K.copyText) await K.copyText(String(link));
+      else await navigator.clipboard.writeText(String(link));
+      toast(T.streamUrlCopied || '');
+    } catch (e) {
+      const m = String((e && e.message) || e || '');
+      if (/login required|sign in|cookies|only works when logged-in/i.test(m)) {
+        toast(T.loginNeededHint || T.streamUrlFailed || '');
+      } else {
+        toast(T.streamUrlFailed || '');
+      }
+    } finally {
+      btn.textContent = oldLabel;
+      btn.disabled = false;
+    }
+  });
+}
+
 function mountImage(mount, info, sourceUrl) {
   const platform = P.detect(sourceUrl) || 'web';
   const wrap = document.createElement('div');
@@ -2257,6 +2317,7 @@ function mountImage(mount, info, sourceUrl) {
       ${saveDirRowHtml()}
       <div class="preview-actions">
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.imgDownload)}</span></button>
+        <button class="btn" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button>
       </div>
     </div>`;
   mount.appendChild(wrap);
@@ -2270,6 +2331,20 @@ function mountImage(mount, info, sourceUrl) {
       ...(info.directMap ? { directMap: info.directMap } : {}),
     }));
     go('queue');
+  });
+  // 6.2.32: the picture's own direct address - the resolver map
+  // already holds it (Pinterest originals, X/LinkedIn photo);
+  // a shape without a map resolves through the engine like the
+  // video preview's button.
+  wireCopyDirect(qs('[data-role="copyurl"]', wrap), async () => {
+    if (info.directMap) {
+      const keys = Object.keys(info.directMap);
+      const pick = info.directMap[keys.sort((a, b) => Number(b) - Number(a))[0]];
+      const link = typeof pick === 'string' ? pick : (pick && pick.url) || '';
+      if (link) return link;
+    }
+    return K.getStreamUrl(info.url || sourceUrl, routeArgFor(sourceUrl),
+      accountOpts(sourceUrl) || {}, info.image ? info.image.formatId : 'best', 0);
   });
 }
 
@@ -2522,7 +2597,7 @@ function mountIg(mount, info, sourceUrl) {
           <select data-role="quality">
             ${vers.map((v, vi) => `<option value="${vi}">${esc(`${v.width}×${v.height}`)}</option>`).join('')}
           </select></label></span>` : ''}
-        ${item.kind === 'video' ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button></span>` : ''}
+        <span class="row-meta">${item.kind === 'video' ? `<button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button>` : ''}<button type="button" class="btn btn-small" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button></span>
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2530,6 +2605,19 @@ function mountIg(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  // 6.2.32: copy the slide's own direct address (the chosen
+  // version's URL - the same file the download would take).
+  qsAll('[data-role="copyurl"]', list).forEach((btn) => {
+    wireCopyDirect(btn, async () => {
+      const rowEl = btn.closest('.row-item');
+      const box = rowEl ? qs('input[type="checkbox"]', rowEl) : null;
+      const item = box ? info.items[Number(box.dataset.i)] : null;
+      if (!item) return '';
+      const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+      const ver = sel && item.versions ? item.versions[Number(sel.value)] : null;
+      return (ver && ver.url) || item.url || '';
+    });
+  });
   // 6.1.48: audio-only for a video slide, same as the pin card -
   // Instagram serves video+audio muxed in one file, so the audio
   // job rides that direct file URL and the engine's extract-audio
@@ -2684,7 +2772,9 @@ function mountPin(mount, info, sourceUrl) {
     row.className = 'row-item check-line';
     const isVideo = item.kind === 'video';
     const kindLabel = isVideo ? T.typeVideo : T.typeImage;
-    const quals = (item.qualities || []).slice();
+    const qualsAll = (item.qualities || []).slice();
+    const quals = qualsAll.some((q) => (q.height || 0) > 0)
+      ? qualsAll.filter((q) => (q.height || 0) > 0) : qualsAll.slice(0, 1);
     const topHeight = quals.reduce((m, q) => Math.max(m, q.height || 0), 0);
     const bestLabel = topHeight ? `${T.qualityBest} (${topHeight}p)` : T.qualityBest;
     row.innerHTML = `
@@ -2698,7 +2788,7 @@ function mountPin(mount, info, sourceUrl) {
             <option value="best">${esc(bestLabel)}</option>
             ${quals.map((q) => `<option value="${esc(q.formatId)}">${esc((q.height || 0) > 0 ? q.height + 'p' : (T.qualityBest || '')) + (q.size ? ' \u00b7 ' + esc(fmtBytes(q.size / 1024)) : '')}</option>`).join('')}
           </select></label></span>` : ''}
-        ${isVideo ? `<span class="row-meta"><button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}${item.audio && item.audio.size ? ' \u00b7 ' + esc(fmtBytes(item.audio.size / 1024)) : ''}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button></span>` : ''}
+        <span class="row-meta">${isVideo ? `<button type="button" class="btn btn-small" data-role="audio">${esc(T.audioOnly)}${item.audio && item.audio.size ? ' \u00b7 ' + esc(fmtBytes(item.audio.size / 1024)) : ''}</button><button type="button" class="btn btn-small" data-role="video">${esc(T.videoOnly)}</button>` : ''}<button type="button" class="btn btn-small" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button></span>
       </span>`;
     list.appendChild(row);
     armThumbTimeout(qs('img.row-thumb', row));
@@ -2706,6 +2796,26 @@ function mountPin(mount, info, sourceUrl) {
   const boxes = () => qsAll('input[type="checkbox"]', list);
   qs('[data-role="all"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = true; }));
   qs('[data-role="none"]', wrap).addEventListener('click', () => boxes().forEach((b) => { b.checked = false; }));
+  // 6.2.32: copy direct link per row - the picture row copies
+  // its own original address; the video row resolves the
+  // chosen quality through the engine, like the plain preview.
+  qsAll('[data-role="copyurl"]', list).forEach((btn) => {
+    wireCopyDirect(btn, async () => {
+      const rowEl = btn.closest('.row-item');
+      const box = rowEl ? qs('input[type="checkbox"]', rowEl) : null;
+      const item = box ? info.items[Number(box.dataset.i)] : null;
+      if (!item) return '';
+      if (item.kind !== 'video') return item.url || '';
+      const sel = rowEl ? qs('select[data-role="quality"]', rowEl) : null;
+      const formatId = sel ? sel.value : 'best';
+      const pQuals = item.qualities || [];
+      const picked = formatId === 'best' ? null : pQuals.find((q) => q.formatId === formatId);
+      const height = picked ? (picked.height || 0)
+        : pQuals.reduce((m, q) => Math.max(m, q.height || 0), 0);
+      return K.getStreamUrl(info.url || sourceUrl, routeArgFor(sourceUrl),
+        accountOpts(sourceUrl) || {}, formatId, height);
+    });
+  });
   // 6.1.48: audio-only for the pin's video (owner asked - the pin
   // card was the one preview with no way to take just the sound).
   // Same job shape as the plain preview's audio button; the engine

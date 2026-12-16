@@ -4,6 +4,32 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.33] - 2026-12-16
+
+- Telegram photo posts download again: the post's embed page
+  is resolved for its photo (or album), instead of the card
+  claiming the post has no video or photo.
+- A dead Bilibili link answers at once instead of "checking"
+  for minutes, and an invalid YouTube id no longer renders
+  as a downloadable card.
+
+## [6.2.32] - 2026-12-16
+
+- YouTube cards show their quality picker again. A player
+  client YouTube served no video formats could answer with
+  metadata only and win the extraction race, leaving the card
+  with no qualities at all; an empty list now retries the
+  other clients until a real height lands.
+- No more duplicate "Best quality" buttons with no height:
+  height-less renditions (Instagram, TED, TikTok) no longer
+  render next to the real heights.
+- An Apple Music album link that names one song (?i=...) is
+  read as that song, not as a playlist search, and a long
+  playlist hit no longer outranks the chosen track.
+- "Copy direct link" also lives on image cards (a Pinterest
+  image pin had none), on pin pick-list rows and on Instagram
+  slide rows.
+
 ## [6.2.31] - 2026-12-16
 
 - "Copy direct link" works on the popular platforms again. On

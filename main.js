@@ -1040,6 +1040,10 @@ async function withRouteFallback(fn, opts, attempts) {
       // budget on the same dead network, so the wait ends here.
       // Round 15, item 1: a cancelled check is over too.
       if (/info-timeout|info-cancelled/.test(String(e && e.message || ''))) throw e;
+      // 6.2.33: a definitive not-found verdict (dead link) is
+      // terminal the same way - retrying it on the other
+      // route burned minutes on a dead Bilibili id.
+      if (/video unavailable|no-media-found|aparat-channel-not-found|github-not-found|play-not-found/.test(String(e && e.message || ''))) throw e;
     }
   }
   throw lastErr || new Error('request failed');
@@ -1134,9 +1138,9 @@ async function streamMatchInfo(url, proxy, opts) {
         seen.add(h.url); videos.push(h);
       }
     }
-    if (streammatch.rankHits(query, videos).length >= 5) break;
+    if (streammatch.rankHits(query, videos, entKind).length >= 5) break;
   }
-  const ranked = streammatch.rankHits(query, videos).slice(0, 5);
+  const ranked = streammatch.rankHits(query, videos, entKind).slice(0, 5);
   videos.length = 0;
   videos.push(...ranked);
   // Round 7, item 32: no YouTube match is a real state with a

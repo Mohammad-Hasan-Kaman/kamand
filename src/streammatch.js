@@ -96,7 +96,15 @@ function isAppleMusicUrl(url) {
 /** Apple Music entity kind from a URL: 'song' | 'album' | ... */
 function appleEntity(url) {
   try {
-    const m = /\/(song|album|playlist|artist|station|podcast|music-video)\//.exec(new URL(String(url)).pathname);
+    const u = new URL(String(url));
+    // 6.2.32: an album address carrying ?i=<song id> IS that
+    // song's page (Apple's own title says "Song ... by ...").
+    // Reading it as 'album' searched "<title> <artist>
+    // playlist" and the card landed on an unrelated playlist
+    // (measured live 2026-12-16: the chosen Rick Astley track
+    // came back as a 15:47 pop-song playlist).
+    if (u.searchParams.get('i')) return 'song';
+    const m = /\/(song|album|playlist|artist|station|podcast|music-video)\//.exec(u.pathname);
     return m ? m[1] : '';
   } catch (_) { return ''; }
 }
@@ -194,13 +202,21 @@ function searchQueries(query, kind) {
   return [`${q} audio`, q];
 }
 const TRAILER_RE = /\b(trailer|teaser|official video|music video|lyrics)\b/i;
-function rankHits(query, hits) {
+function rankHits(query, hits, kind) {
+  // 6.2.32: the kind decides what a long hit means. For a
+  // show/episode/album/playlist the long hit IS the content;
+  // for one chosen track/song a 15-minute "playlist" hit that
+  // merely shares the title words is the wrong content, and
+  // the old unconditional long-hit bonus crowned it over the
+  // track itself (measured live 2026-12-16, Apple Music).
+  const single = kind === 'track' || kind === 'song';
   return (hits || [])
     .map((h, i) => {
       let score = matchScore(query, h && h.title);
       // A long hit is the book/episode itself; a trailer or song
       // sharing the title word is not (6.2.11).
-      if (score > 0 && h && Number(h.duration) >= 600) score += 2;
+      if (score > 0 && h && Number(h.duration) >= 600) score += single ? -3 : 2;
+      if (single && score > 0 && h && /\bplaylist\b/i.test(String(h.title || ''))) score -= 3;
       // The book/episode itself says so in the title; an interview
       // about it shares every query word and otherwise ties (6.2.11).
       if (score > 0 && h && /\b(audiobook|podcast|full book)\b/i.test(String(h.title || ''))) score += 3;

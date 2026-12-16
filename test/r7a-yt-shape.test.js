@@ -66,7 +66,7 @@ test('video shape: an audio-only format never becomes a quality row', () => {
   assert.equal(shape.audio.formatId, 'a1');
 });
 
-test('video shape: TikTok download format (no height, no vcodec) is kept, not dropped', () => {
+test('video shape: TikTok download format (no height) is not a duplicate Best row (6.2.32)', () => {
   const shape = svc._videoShape({
     id: '7610531417658871070', title: 'T', webpage_url: 'https://www.tiktok.com/@x/video/1',
     formats: [
@@ -76,7 +76,11 @@ test('video shape: TikTok download format (no height, no vcodec) is kept, not dr
     subtitles: {},
   });
   assert.ok(shape.qualities.some((q) => q.formatId === 'bytevc1_1080p_1674770-0'));
-  assert.ok(shape.qualities.some((q) => q.formatId === 'download'));
+  // 6.2.32: next to a real height the height-less 'download'
+  // rendition rendered as an extra "Best quality" button with
+  // no height (live TikTok/Instagram/TED cards, 2026-12-16);
+  // the download itself still resolves 'best' in the engine.
+  assert.ok(!shape.qualities.some((q) => q.formatId === 'download'));
 });
 
 /* ------------------------------------------------- streamscharts + heights */

@@ -16,6 +16,7 @@ const pinterest = require('./pinterest');
 const reddit = require('./reddit');
 const x = require('./x');
 const linkedin = require('./linkedin');
+const telegram = require('./telegram');
 const { isBlocked } = require('./providers');
 const files = require('./files');
 const apks = require('./apks');
@@ -1884,9 +1885,14 @@ class YtdlpService extends EventEmitter {
     if (bilibiliVideoId(url)) {
       try {
         const resolved = await this._bilibiliApiInfo(url, proxy, resolverSignal, deadline);
+        if (resolved && resolved.notFound) {
+          this._infoCtls.delete(resolverCtl);
+          throw new Error('video unavailable');
+        }
         if (resolved) { this._infoCtls.delete(resolverCtl); return resolved; }
       } catch (e) {
-        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) {
+        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled'
+          || e.message === 'video unavailable')) {
           this._infoCtls.delete(resolverCtl); throw e;
         }
         if (isEgressRejection(e && e.message, url)) {
@@ -2050,12 +2056,22 @@ class YtdlpService extends EventEmitter {
           // the full list never got to finish. Retry the other
           // clients one by one (default first - it is the client
           // likeliest to serve the full list), each inside the
-          // remaining budget. A list with no qualities at all
-          // earns no retry: there is nothing to uncap.
-          if (top > 0 && top <= 1080) {
+          // remaining budget.
+          // 6.2.32: a list with NO qualities earns the retry too.
+          // --ignore-no-formats-error lets a client that YouTube
+          // served no video formats (ios/tv, measured live
+          // 2026-12-16: 4 storyboard formats, no heights) answer
+          // successfully with metadata only, so that empty shape
+          // can WIN the race and the card showed no quality
+          // picker at all for every YouTube video tried, while
+          // the default client held the full list. An empty win
+          // stops as soon as any real height lands - the goal
+          // was a picker, not the tallest possible list.
+          const wasEmpty = top === 0;
+          if (top <= 1080) {
             const others = [null, ...PLAYER_CLIENTS].filter((c) => c !== winnerClient);
             for (const client of others) {
-              if (top > 1080) break;
+              if (top > 1080 || (wasEmpty && top > 0)) break;
               const left = budget - (Date.now() - started);
               if (left <= 5000) break;
               try {
@@ -2195,6 +2211,21 @@ class YtdlpService extends EventEmitter {
             /* fall through to the original error */
           }
         }
+        // Telegram photo posts (6.2.33): yt-dlp only knows video
+        // posts, so a photo post answered "this post has no
+        // video or photo" while its photo sat in the embed page
+        // (measured live 2026-12-16 on the owner's channel posts
+        // 352/353). Resolve the embed page itself
+        // (src/telegram.js); a miss rethrows the original error.
+        if (telegram.isTelegramPostUrl(url)) {
+          try {
+            const resolved = await this._telegramInfo(url, proxy, resolverSignal);
+            if (resolved) return resolved;
+          } catch (err) {
+            if (err && err.message === 'info-cancelled') throw err;
+            /* fall through to the original error */
+          }
+        }
         throw e;
       }
     })();
@@ -2212,7 +2243,9 @@ class YtdlpService extends EventEmitter {
       // lists are stable and keep the 5-minute cache.
       if (c && c.p === p && shape && shape.type === 'video' && isYouTubeHost(url)) {
         const top = (shape.qualities || []).reduce((m, q) => Math.max(m, q.height || 0), 0);
-        if (top > 0 && top <= 1080) c.capped = true;
+        // 6.2.32: an empty list is capped too (see the retry
+        // above) - it must not sit in the cache for 5 minutes.
+        if (top <= 1080) c.capped = true;
       }
     }).catch(() => {});
     // The finally chain rejects with the same reason as p -
@@ -2503,7 +2536,19 @@ class YtdlpService extends EventEmitter {
       // A codec-less format sorts on its capped height (see N24
       // above), never on the height it merely declares.
       .sort((a, b) => ((b._capH || guessedHeightFor(b.format_id) || 0) - (a._capH || guessedHeightFor(a.format_id) || 0)));
-    const qualities = rows.slice(0, 8).map((f) => {
+    // 6.2.32: a format with no height at all (Instagram's extra
+    // renditions, TED's combined file, TikTok's 'download'
+    // fallback next to real heights) is not another quality the
+    // user can tell apart - the picker rendered each one as a
+    // duplicate "Best quality" button with no height (measured
+    // live 2026-12-16: Instagram showed three, TED and TikTok
+    // one extra each). When real heights exist, height-less
+    // rows drop out; when none do, the single best row stands
+    // alone as the fixed stream it is.
+    const rowHeight = (f) => f._capH || guessedHeightFor(f.format_id) || 0;
+    const realRows = rows.filter((f) => rowHeight(f) > 0);
+    const pickedRows = realRows.length ? realRows : rows.slice(0, 1);
+    const qualities = pickedRows.slice(0, 8).map((f) => {
       // A size for every row: real filesize, yt-dlp's approximation,
       // or a bitrate x duration estimate shown with a '~' prefix.
       const sz = estimateFormatSize(f, o.duration);
@@ -2607,7 +2652,7 @@ class YtdlpService extends EventEmitter {
     if (!job || !aparat.isAparatUrl(job.url)) return false;
     try {
       const info = await this._aparatInfo(job.url);
-      if (!info || !info.directMap) return false;
+      if (!info || info.notFound || !info.directMap) return false;
       job.directMap = info.directMap;
       if (!job.title && info.title) job.title = info.title;
       if (!job.duration && info.duration) job.duration = info.duration;
@@ -2818,7 +2863,13 @@ class YtdlpService extends EventEmitter {
     if (viewRes.status !== 200) return null;
     let view = null;
     try { view = JSON.parse(viewRes.body); } catch (_) { return null; }
-    if (!view || view.code !== 0 || !view.data || !view.data.cid) return null;
+    // 6.2.33: the API answered and the video is not there
+    // (code -404 and friends) - a verdict, not a route miss.
+    // Returning null here made the ladder retry every route
+    // and then the stock extractor too, minutes of "checking"
+    // for a link that is simply dead.
+    if (view && view.code !== 0) return { notFound: true };
+    if (!view || !view.data || !view.data.cid) return null;
     const d = view.data;
     let pageNo = 1;
     try { pageNo = parseInt(new URL(url).searchParams.get('p'), 10) || 1; } catch (_) { pageNo = 1; }
@@ -3346,6 +3397,75 @@ class YtdlpService extends EventEmitter {
       audio: null,
       resolvedFrom: 'linkedin',
       directMap,
+    };
+  }
+
+  /**
+   * Resolve a Telegram photo post through its embed page
+   * (6.2.33, see src/telegram.js). The page fetch rides the
+   * route ladder like the Pinterest pin page. One photo is the
+   * plain image shape; a grouped album is the pick-list shape
+   * the pin card already renders. Null on a miss.
+   */
+  async _telegramInfo(url, proxy, signal) {
+    if (!telegram.isTelegramPostUrl(url)) return null;
+    let post = null;
+    try {
+      post = await this._withTunnelFallback(async (routeProxy, remainingMs) => {
+        const page = await this._fetchPinPage(
+          telegram.telegramEmbedUrl(url), routeProxy, signal, remainingMs, '');
+        if (!page) throw new Error('Connection timed out');
+        const parsed = telegram.parseTelegramEmbed(page.html, url);
+        if (!parsed) throw new Error('Connection timed out');
+        return parsed;
+      }, proxy, false, url, Date.now() + 45000);
+    } catch (e) {
+      if (e && e.message === 'info-cancelled') throw e;
+      post = null;
+    }
+    if (!post) return null;
+    if (post.photos.length === 1) {
+      return {
+        type: 'image',
+        id: post.id,
+        url,
+        title: post.title,
+        uploader: post.channel,
+        views: 0,
+        duration: 0,
+        thumb: post.photos[0].thumb,
+        uploadDate: '',
+        description: post.description || '',
+        subtitles: [],
+        autoSubtitles: [],
+        qualities: [],
+        audio: null,
+        image: { formatId: 'telegram-0', ext: 'jpg', width: 0, height: 0, size: 0 },
+        resolvedFrom: 'telegram',
+        directMap: { 0: post.photos[0].url },
+      };
+    }
+    return {
+      type: 'pin',
+      platform: 'telegram',
+      id: post.id,
+      url,
+      title: post.title,
+      uploader: post.channel,
+      thumb: post.photos[0].thumb,
+      duration: 0,
+      views: 0,
+      description: post.description || '',
+      uploadDate: '',
+      items: post.photos.map((p, i) => ({
+        kind: 'image',
+        title: post.title,
+        thumb: p.thumb,
+        url: p.url,
+        ext: 'jpg',
+        formatId: `telegram-${i}`,
+        sourceId: `${post.id}-${i + 1}`,
+      })),
     };
   }
 
