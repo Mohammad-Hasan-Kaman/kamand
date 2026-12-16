@@ -617,17 +617,32 @@ test('Pinterest 498: an exit-1 HLS range-conflict run recovers the file from its
     }
     // The ffmpeg shim: real binaries the recovery and the probe
     // can run (ffmpegDir answers only when ffmpeg.exe sits beside
-    // them, as on Windows).
-    const shim = path.join(vendor, 'ffmpeg');
-    fs.mkdirSync(shim, { recursive: true });
-    try {
-      fs.symlinkSync('/usr/bin/ffmpeg', path.join(shim, 'ffmpeg'));
-      fs.symlinkSync('/usr/bin/ffprobe', path.join(shim, 'ffprobe'));
-    } catch (_) {
-      t.skip('no system ffmpeg/ffprobe to shim');
-      return;
+    // them, as on Windows). On Windows there is no /usr/bin to
+    // symlink and an empty ffmpeg.exe cannot run, so point the
+    // service at the repo's bundled vendor/ffmpeg instead.
+    let ffmpegShimDir = null;
+    if (process.platform === 'win32') {
+      const bundled = path.join(root, 'vendor', 'ffmpeg');
+      if (fs.existsSync(path.join(bundled, 'ffmpeg.exe'))
+        && fs.existsSync(path.join(bundled, 'ffprobe.exe'))) {
+        ffmpegShimDir = bundled;
+      } else {
+        t.skip('no bundled vendor/ffmpeg on this Windows machine');
+        return;
+      }
+    } else {
+      const shim = path.join(vendor, 'ffmpeg');
+      fs.mkdirSync(shim, { recursive: true });
+      try {
+        fs.symlinkSync('/usr/bin/ffmpeg', path.join(shim, 'ffmpeg'));
+        fs.symlinkSync('/usr/bin/ffprobe', path.join(shim, 'ffprobe'));
+      } catch (_) {
+        t.skip('no system ffmpeg/ffprobe to shim');
+        return;
+      }
+      fs.writeFileSync(path.join(shim, 'ffmpeg.exe'), '');
+      ffmpegShimDir = shim;
     }
-    fs.writeFileSync(path.join(shim, 'ffmpeg.exe'), '');
     // The pin-498 leftovers, rebuilt small: the 2 s fixture split
     // into 3 fragments per track (a byte split concats back to the
     // whole file, exactly like the real HLS fragments).
@@ -663,6 +678,7 @@ test('Pinterest 498: an exit-1 HLS range-conflict run recovers the file from its
       code: 1,
     });
     const svc = new YtdlpService(vendor, { jsRuntime: '' });
+    if (ffmpegShimDir) svc.ffmpegDir = () => ffmpegShimDir;
     const events = collectEvents(svc);
     const doneP = waitForEvent(svc, (e) => e.type === 'done', 30000);
     svc.download({

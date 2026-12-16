@@ -21,16 +21,24 @@ function mountIgBlock() {
   return app.slice(start, app.indexOf('\n/**', start));
 }
 
+// 6.1.48: one detail head for every platform - mountIg renders
+// through detailHeadHtml, which owns the views/comments columns.
+function detailHeadBlock() {
+  const start = app.indexOf('function detailHeadHtml(');
+  assert.ok(start >= 0, 'detailHeadHtml missing');
+  return app.slice(start, app.indexOf('\n/**', start));
+}
+
 test('F4: mountIg renders a views column from info.views', () => {
-  const block = mountIgBlock();
-  assert.ok(block.includes("${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}"),
-    'mountIg has no views column');
+  assert.ok(mountIgBlock().includes("detailHeadHtml(info, 'instagram'"),
+    'mountIg renders through the shared detail head');
+  assert.ok(detailHeadBlock().includes("${info.views ? `<span>${esc(T.views)}: ${fmtViews(info.views)}</span>` : ''}"),
+    'the detail head has no views column');
 });
 
 test('F4: mountIg renders a comments column from info.comments', () => {
-  const block = mountIgBlock();
-  assert.ok(block.includes("${info.comments ? `<span>${esc(T.comments)}: ${fmtViews(info.comments)}</span>` : ''}"),
-    'mountIg has no comments column');
+  assert.ok(detailHeadBlock().includes("${info.comments ? `<span>${esc(T.comments)}: ${fmtViews(info.comments)}</span>` : ''}"),
+    'the detail head has no comments column');
 });
 
 test('F4: comments label in fa/en (symmetry test covers the other five)', () => {

@@ -18,6 +18,7 @@ const TunnelManager = require('../src/tunnel');
 
 const EXPECTED_V4 = [
   'chatgpt.com',
+  'grok.com', // second since 6.2.9 (ab54ce0)
   'scopus.com',
   'sourceforge.net',
   'speedtest.net',
@@ -40,7 +41,7 @@ test('r11 sni: the IPv4 list is exactly the healthy names, chatgpt.com first', (
 
 test('r11 sni: IPv4 tries chatgpt.com first, then two fallbacks', () => {
   assert.deepEqual(TunnelManager.masqueSnisFor('203.0.113.7'),
-    ['chatgpt.com', 'scopus.com', 'sourceforge.net']);
+    ['chatgpt.com', 'grok.com', 'scopus.com']);
 });
 
 test('r11 sni: IPv6 tries once with the Aether default (null, no flag)', () => {
@@ -50,9 +51,9 @@ test('r11 sni: IPv6 tries once with the Aether default (null, no flag)', () => {
 
 test('r11 sni: an unknown address is treated as IPv4', () => {
   assert.deepEqual(TunnelManager.masqueSnisFor(null),
-    ['chatgpt.com', 'scopus.com', 'sourceforge.net']);
+    ['chatgpt.com', 'grok.com', 'scopus.com']);
   assert.deepEqual(TunnelManager.masqueSnisFor(undefined),
-    ['chatgpt.com', 'scopus.com', 'sourceforge.net']);
+    ['chatgpt.com', 'grok.com', 'scopus.com']);
 });
 
 function argsManager() {
@@ -145,13 +146,14 @@ test('r11 sni: ensure() rotates names on IPv4 until one connects', async () => {
   });
   t.on('log', (m) => logs.push(m));
   await t.ensure();
+  // h3 leads the ladder since 6.2.7 (0814ae2, "h3 first").
   assert.deepEqual(seen, [
-    ['masque-h2', 'chatgpt.com'],
-    ['masque-h2', 'scopus.com'],
+    ['masque-h3', 'chatgpt.com'],
+    ['masque-h3', 'grok.com'],
   ], 'the second name is tried only after the first fails');
   assert.equal(t.usingTunnel, true);
-  assert.equal(t.recipeKey, 'masque-h2');
-  assert.ok(logs.some((m) => m.includes('scopus.com')), 'the rotation is logged');
+  assert.equal(t.recipeKey, 'masque-h3');
+  assert.ok(logs.some((m) => m.includes('grok.com')), 'the rotation is logged');
 });
 
 test('r11 sni: ensure() on IPv6 tries once with no name flag', async () => {
@@ -163,7 +165,7 @@ test('r11 sni: ensure() on IPv6 tries once with no name flag', async () => {
     return { ok: true, proc: {}, attempt };
   });
   await t.ensure();
-  assert.deepEqual(seen, [['masque-h2', null]]);
+  assert.deepEqual(seen, [['masque-h3', null]]);
 });
 
 test('r11 sni: a dead network tries 3 names per MASQUE attempt, then gives up', async () => {
@@ -173,17 +175,18 @@ test('r11 sni: a dead network tries 3 names per MASQUE attempt, then gives up', 
     return { ok: false, error: 'timeout' };
   });
   await t.ensure();
+  // Protocol order since 6.2.7: h3, gool, wg, h2 last.
   assert.deepEqual(seen, [
-    ['masque-h2', 'chatgpt.com'],
-    ['masque-h2', 'scopus.com'],
-    ['masque-h2', 'sourceforge.net'],
     ['masque-h3', 'chatgpt.com'],
+    ['masque-h3', 'grok.com'],
     ['masque-h3', 'scopus.com'],
-    ['masque-h3', 'sourceforge.net'],
-    ['wg', null],
     ['gool', 'chatgpt.com'],
+    ['gool', 'grok.com'],
     ['gool', 'scopus.com'],
-    ['gool', 'sourceforge.net'],
+    ['wg', null],
+    ['masque-h2', 'chatgpt.com'],
+    ['masque-h2', 'grok.com'],
+    ['masque-h2', 'scopus.com'],
   ], 'rotation is bounded at 3 names per MASQUE attempt, in protocol order');
   assert.equal(t.usingTunnel, false);
 });

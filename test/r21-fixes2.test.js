@@ -144,14 +144,18 @@ function progressEvents(events) {
   return events.filter((e) => e.type === 'progress');
 }
 
-// N1 (a): with the expected total known, every progress event
-// already carries the full denominator - the video-only scope
-// never shows, and the audio phase is ordinary progress.
-test('N1 (a) BBB 240p: with expectedTotal the denominator is the full 39.4 MB from the first event', async () => {
+// N1 (a), updated for 6.2.8: the expectedTotal denominator floor
+// was removed on purpose - a promised total larger than the
+// fetched format pinned the row far below the truth for the whole
+// download (owner report). The denominator is the actual part sum:
+// video-only until the audio part joins and confirms, then the
+// full total, with the join-hold (phase 'audio') covering the
+// peak - never an unexplained fake-99% stall.
+test('N1 (a) BBB 240p: with expectedTotal the denominator follows the part sum to the full 39.4 MB', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r21n1-bbb-'));
   try {
     const { events, done } = await runCanned({
-      outDir, videoTotal: '10.00MiB', audioTotal: '29.40MiB', audioPcts: [10, 50, 100],
+      outDir, videoTotal: '10.00MiB', audioTotal: '29.40MiB', audioPcts: [10, 25, 40, 55, 70, 85, 100],
       mergedName: 'Big Buck Bunny [aqz-KE-bpKQ].mp4', mergedBytes: BBB_FILE_BYTES,
       jobExtra: { expectedTotal: Math.round(BBB_TOTAL_KB * 1024), sizeCap: Math.round(BBB_TOTAL_KB * 1024) },
     });
@@ -159,45 +163,60 @@ test('N1 (a) BBB 240p: with expectedTotal the denominator is the full 39.4 MB fr
     assert.equal(done.size, BBB_FILE_BYTES, 'done carries the landed file size');
     const prog = progressEvents(events);
     assert.ok(prog.length >= 3, `expected progress events, got ${prog.length}`);
+    // No floor: the first shown total is the video part alone,
+    // and no event ever exceeds the full part sum.
+    assert.ok(Math.abs(prog[0].total - BBB_VIDEO_KB) < 1,
+      `the first total is the video part (no expectedTotal floor since 6.2.8), got ${prog[0].total}`);
     for (const e of prog) {
-      // The floor comes from bytes (integer) while the part sum
-      // comes from parsed MiB floats, so they differ by a fraction
-      // of a KiB - within 1 KiB of the full total is the promise.
-      assert.ok(Math.abs(e.total - BBB_TOTAL_KB) < 1, `every event's total is the full expected total, got ${e.total} (live stall showed 10.0 MB first, then 39.4 MB)`);
+      assert.ok(e.total <= BBB_TOTAL_KB + 1, `no event's total exceeds the full part sum, got ${e.total}`);
     }
-    // Mid-audio progress is visible and honest: downloaded past
-    // the video part, pct well under 99.
-    const midAudio = prog.find((e) => e.downloaded > BBB_VIDEO_KB && e.pct < 99);
+    // Once the audio part joins and confirms, the denominator is
+    // the full total (within 1 KiB: bytes vs parsed MiB floats).
+    const last = prog[prog.length - 1];
+    assert.ok(Math.abs(last.total - BBB_TOTAL_KB) < 1, `the final total is the full 39.4 MB, got ${last.total}`);
+    // Mid-audio numbers are honest: downloaded past the video
+    // part against the full denominator.
+    const midAudio = prog.find((e) => e.downloaded > BBB_VIDEO_KB && Math.abs(e.total - BBB_TOTAL_KB) < 1);
     assert.ok(midAudio, `no honest mid-audio event: ${JSON.stringify(prog)}`);
-    assert.ok(midAudio.pct > 25 && midAudio.pct < 70, `mid-audio pct is on the honest slope, got ${midAudio.pct}`);
     // A stall is 99% AFTER the denominator already knows the
-    // full scope (the video phase's own 99% | 10.0/10.0 is the
+    // full scope with no phase explaining it (the join-hold
+    // carries phase 'audio'; the video phase's own 99% is the
     // honest end of the known scope, not a stall).
-    const stall = prog.find((e) => e.pct >= 99 && e.total > BBB_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95);
+    const stall = prog.find((e) => e.pct >= 99 && e.total > BBB_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95 && e.phase !== 'audio');
     assert.ok(!stall, `fake-99% stall event still present: ${JSON.stringify(stall)}`);
+    for (let i = 1; i < prog.length; i++) {
+      assert.ok(prog[i].pct >= prog[i - 1].pct, `pct fell ${prog[i - 1].pct} -> ${prog[i].pct}`);
+    }
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
 });
 
-test('N1 (a) Mario 144p: with expectedTotal the denominator is the full 104.0 MB from the first event', async () => {
+test('N1 (a) Mario 144p: with expectedTotal the denominator follows the part sum to the full 104.0 MB', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r21n1-mario-'));
   try {
     const { events, done } = await runCanned({
-      outDir, videoTotal: '46.30MiB', audioTotal: '57.70MiB', audioPcts: [10, 50, 100],
+      outDir, videoTotal: '46.30MiB', audioTotal: '57.70MiB', audioPcts: [10, 25, 40, 55, 70, 85, 100],
       mergedName: 'Big Buck Bunny [aqz-KE-bpKQ].mp4', mergedBytes: MARIO_FILE_BYTES,
       jobExtra: { expectedTotal: Math.round(MARIO_TOTAL_KB * 1024), sizeCap: Math.round(MARIO_TOTAL_KB * 1024) },
     });
     assert.ok(done && !done.skipped, 'the run completes as a real download');
     const prog = progressEvents(events);
     assert.ok(prog.length >= 3, `expected progress events, got ${prog.length}`);
+    assert.ok(Math.abs(prog[0].total - MARIO_VIDEO_KB) < 1,
+      `the first total is the video part (no expectedTotal floor since 6.2.8), got ${prog[0].total}`);
     for (const e of prog) {
-      assert.ok(Math.abs(e.total - MARIO_TOTAL_KB) < 1, `every event's total is the full expected total, got ${e.total}`);
+      assert.ok(e.total <= MARIO_TOTAL_KB + 1, `no event's total exceeds the full part sum, got ${e.total}`);
     }
-    const midAudio = prog.find((e) => e.downloaded > MARIO_VIDEO_KB && e.pct < 99);
+    const last = prog[prog.length - 1];
+    assert.ok(Math.abs(last.total - MARIO_TOTAL_KB) < 1, `the final total is the full 104.0 MB, got ${last.total}`);
+    const midAudio = prog.find((e) => e.downloaded > MARIO_VIDEO_KB && Math.abs(e.total - MARIO_TOTAL_KB) < 1);
     assert.ok(midAudio, `no honest mid-audio event: ${JSON.stringify(prog)}`);
-    const stall = prog.find((e) => e.pct >= 99 && e.total > MARIO_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95);
+    const stall = prog.find((e) => e.pct >= 99 && e.total > MARIO_VIDEO_KB * 1.05 && e.downloaded < e.total * 0.95 && e.phase !== 'audio');
     assert.ok(!stall, `fake-99% stall event still present: ${JSON.stringify(stall)}`);
+    for (let i = 1; i < prog.length; i++) {
+      assert.ok(prog[i].pct >= prog[i - 1].pct, `pct fell ${prog[i - 1].pct} -> ${prog[i].pct}`);
+    }
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }

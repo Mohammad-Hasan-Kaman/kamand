@@ -113,10 +113,15 @@ test('item 5: search section sits below the link input', () => {
 });
 
 test('item 38 follow-up (#39): header/preview covers share the thumb treatment', () => {
-  assert.ok(count(app, 'class="thumb-img thumb-pending"') >= 5, 'cover imgs carry thumb classes');
+  // 6.1.48: one detail page for every platform - the pl-head
+  // headers are gone, every cover rides .preview-media, and row
+  // thumbs carry a row-thumb prefix before the shared classes.
+  assert.ok(count(app, 'thumb-img thumb-pending') >= 5, 'cover imgs carry thumb classes');
   has(app, "armThumbTimeout(qs('.preview-media img', wrap))", 'preview cover armed');
-  assert.ok(count(app, "armThumbTimeout(qs('.pl-head img', wrap))") >= 2, 'pin/ig/playlist headers armed');
-  has(app, "armThumbTimeout(qs('.preview-media img', wrap));\n  qs('[data-role=\"download\"]', wrap)", 'image card armed');
+  assert.ok(count(app, "armThumbTimeout(qs('.preview-media img', wrap))") >= 5,
+    'every detail-page cover armed (pin/ig/playlist included)');
+  assert.ok(!app.includes("qs('.pl-head img'"), 'the old pl-head headers are gone');
+  has(app, "armThumbTimeout(qs('.preview-media img', wrap));\n  wireSaveDirRow(wrap, platform);\n  qs('[data-role=\"download\"]', wrap)", 'image card armed');
   const css = read('renderer/styles.css');
   has(css, '.preview-media img.thumb-pending, .pl-head img.thumb-pending { opacity: 0; }', 'pending covers hidden in css');
 });

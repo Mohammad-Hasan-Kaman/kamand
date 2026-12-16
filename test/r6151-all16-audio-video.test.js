@@ -1,7 +1,8 @@
 'use strict';
 /**
  * 6.1.50 regression - owner's correction of 2026-12-12: "only
- * audio" and "only picture" on ALL 16 curated popular platforms,
+ * audio" and "only picture" on ALL curated popular platforms
+ * (16 then, 21 since the 6.2.10 TubeGrab-list tiles),
  * not just the 11 video ones of 6.1.49.
  *
  * The matrix, honestly:
@@ -25,18 +26,19 @@ const appSrc = fs.readFileSync(path.join(root, 'renderer', 'app.js'), 'utf8');
 
 const BOTH = ['youtube', 'instagram', 'tiktok', 'pinterest', 'x',
   'spotify', 'applemusic', 'linkedin', 'facebook', 'twitch',
-  'aparat', 'telegram', 'reddit'];
+  'aparat', 'telegram', 'reddit',
+  'vimeo', 'dailymotion', 'bilibili', 'ted', 'archive'];
 const AUDIO_ONLY = ['soundcloud'];
 const NEITHER = ['play', 'github'];
 
-test('the curated grid is exactly the 16 popular platforms', () => {
-  assert.equal(services.SERVICES.length, 16);
+test('the curated grid is exactly the 21 popular platforms', () => {
+  assert.equal(services.SERVICES.length, 21);
   assert.deepEqual(
     services.SERVICES.map((s) => s.id).sort(),
     [...BOTH, ...AUDIO_ONLY, ...NEITHER].sort());
 });
 
-test('13 of 16 declare audio + video-only; SoundCloud audio; Play/GitHub neither', () => {
+test('18 of 21 declare audio + video-only; SoundCloud audio; Play/GitHub neither', () => {
   for (const id of BOTH) {
     const p = providers.getProvider(id);
     assert.equal(p.capabilities.audioExtract, true, `${id} audioExtract`);

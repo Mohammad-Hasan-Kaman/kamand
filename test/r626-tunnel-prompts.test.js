@@ -27,7 +27,16 @@ test('every tunnel attempt settles transport and IP version by flag', () => {
 });
 
 test('main tunnel spawn closes stdin so no prompt can hang it', () => {
-  assert.ok(/_spawnAttempt\(attempt, extra, sni\) \{[\s\S]*?stdio: \['ignore', 'pipe', 'pipe'\]/.test(tunnelSrc));
+  // Since 6.2.20 (5bed759) the spawn itself lives in
+  // _spawnAether (guardian job object); _spawnAttempt delegates
+  // to it, and both spawn forms close stdin.
+  assert.ok(tunnelSrc.includes('const proc = this._spawnAether(args, cwd);'),
+    '_spawnAttempt delegates to _spawnAether');
+  const spawns = tunnelSrc.match(/stdio: \['ignore', 'pipe', 'pipe'\]/g) || [];
+  assert.ok(spawns.length >= 2,
+    'guardian and direct spawns both close stdin');
+  assert.ok(!/stdio: \['pipe'/.test(tunnelSrc),
+    'no tunnel spawn leaves stdin open for a prompt');
 });
 
 test('a route must pass two targets to count as up', () => {

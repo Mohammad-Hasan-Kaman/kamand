@@ -187,8 +187,11 @@ test('packaging: the NSIS installer shows a license page', () => {
   const full = path.join(ROOT, licenseFile);
   assert.ok(fs.existsSync(full), `nsis license file missing: ${licenseFile}`);
   const text = fs.readFileSync(full, 'utf8');
-  assert.ok(text.includes('MIT License'), 'installer license must carry the MIT text');
-  assert.ok(text.includes('Copyright (c) 2026 Mohammad-Hasan Kaman'), 'installer license must carry the copyright line');
+  // GPL-3.0 since the owner's decision of 2026-12-13 (608dad7);
+  // MIT survives only as a bundled-component line (Electron).
+  assert.ok(text.includes('GNU General Public License'), 'installer license must carry the GPL text');
+  assert.ok(text.includes('version 3 of the License'), 'installer license must name GPL version 3');
+  assert.ok(text.includes('Copyright (c) 2026 Mohammad Hasan Kaman'), 'installer license must carry the copyright line');
   assert.ok(text.includes('AGPL-3.0'), 'installer license must name the bundled AGPL component');
   assert.ok(text.includes('THIRD_PARTY_NOTICES.md'), 'installer license must point at the full notices');
 });

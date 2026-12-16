@@ -30,9 +30,16 @@ const pinBody = appSrc.slice(
 
 test('U1: mountPin renders the description with .preview-desc, full text', () => {
   assert.ok(pinBody.length > 0, 'mountPin exists in renderer/app.js');
+  // 6.1.48: mountPin renders through the shared detailHeadHtml,
+  // which owns the .preview-desc description (full text).
+  assert.ok(pinBody.includes('detailHeadHtml(info, plat'),
+    'mountPin renders through the shared detail head');
+  const headStart = appSrc.indexOf('function detailHeadHtml(');
+  assert.ok(headStart >= 0, 'detailHeadHtml exists in renderer/app.js');
+  const headBody = appSrc.slice(headStart, appSrc.indexOf('\n/**', headStart));
   assert.ok(
-    pinBody.includes('<p class="preview-desc bidi">${esc(info.description)}</p>'),
-    'the pin description uses .preview-desc and the full description, like the other cards',
+    headBody.includes("${info.description ? `<p class=\"preview-desc bidi\">${esc(info.description)}</p>` : ''}"),
+    'the detail head uses .preview-desc and the full description, like the other cards',
   );
 });
 
@@ -51,9 +58,15 @@ test('U1: .preview-desc actually clamps to three lines with an ellipsis', () => 
 });
 
 test('U1: every detail card that shows a description now uses .preview-desc', () => {
+  // 6.1.48: three literal .preview-desc descriptions remain -
+  // detailHeadHtml (shared by mountPlaylist, mountIg, mountPin,
+  // mountGithub), mountPreview and mountImage.
   const uses = appSrc.match(/<p class="preview-desc bidi">\$\{esc\(info\.description\)\}<\/p>/g) || [];
-  assert.equal(uses.length, 5,
-    `expected 5 .preview-desc descriptions (mountPreview, mountImage, mountPlaylist, mountIg, mountPin), got ${uses.length}`);
+  assert.equal(uses.length, 3,
+    `expected 3 .preview-desc descriptions (detailHeadHtml, mountPreview, mountImage), got ${uses.length}`);
+  for (const caller of ["detailHeadHtml(info, 'instagram'", 'detailHeadHtml(info, plat', 'detailHeadHtml(info, platform']) {
+    assert.ok(appSrc.includes(caller), `a detail card renders through the shared head: ${caller}`);
+  }
   assert.ok(!appSrc.includes('<p class="page-sub bidi">'),
     'no card renders a description with .page-sub any more');
 });

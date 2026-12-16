@@ -65,8 +65,11 @@ test('item 6: the progress handler stamps every line, and a ticker repaints betw
 });
 
 test('item 6: the stalled counts stay - only the rates go', () => {
-  assert.ok(appSrc.includes('qs(\'[data-f="pct"]\', el).textContent = running ? Math.floor(j.pct || 0) + \'%\' : \'\';'),
-    'the pct count still shows for a running job');
-  assert.ok(appSrc.includes('qs(\'[data-f="sizes"]\', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : \'\';'),
+  // 6.2.24/6.2.31: live and unknown-total rows name their state
+  // instead of a fake pct; a running job with a total still
+  // shows its pct count.
+  assert.ok(appSrc.includes("(noTotal ? '' : (running ? Math.floor(j.pct || 0) + '%' : ''))"),
+    'the pct count still shows for a running job with a total');
+  assert.ok(appSrc.includes('qs(\'[data-f="sizes"]\', el).textContent = j.totalKb ? `${fmtBytes(j.downloadedKb)} / ${fmtBytes(j.totalKb)}` : (j.downloadedKb > 0 ? fmtBytes(j.downloadedKb) : \'\');'),
     'the downloaded/total count still shows for a running job');
 });

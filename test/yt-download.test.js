@@ -32,7 +32,10 @@ test('file downloads on a SOCKS route ride curl, before the aria2 branch (v4.3)'
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'yt.js'), 'utf8');
   const fnAt = src.indexOf('_downloadFile(job, proxy) {');
   assert.notEqual(fnAt, -1);
-  const body = src.slice(fnAt, fnAt + 12000);
+  // The session branch ahead of legacyDownload grew live progress
+  // (6.2.31), pushing the aria lookup past the old 12000-char
+  // window; the sibling session test already reads 30000.
+  const body = src.slice(fnAt, fnAt + 30000);
   const socksAt = body.indexOf("if (proxy && /^socks/i.test(proxy))");
   assert.notEqual(socksAt, -1, 'a SOCKS-route branch must exist');
   assert.ok(body.indexOf('const aria = this.aria2Path();') > socksAt,
@@ -187,8 +190,13 @@ test('download args: direct native fallback (aria2c missing) -> concurrent fragm
   const args = plain._downloadArgs(JOB, '', false, null);
   assert.ok(!args.includes('--external-downloader'));
   assert.equal(args[args.indexOf('--concurrent-fragments') + 1], '16'); // v6.0.0: raised from 12
-  // unchanged format selection and thumbnail behaviour
-  assert.ok(args.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
+  // format selection still pins mp4+m4a, now behind a filesize>0
+  // guard so a sizeless placeholder format never wins; thumbnail
+  // behaviour unchanged
+  assert.ok(args.includes(
+    'bestvideo[ext=mp4][filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
   assert.ok(args.includes('--write-thumbnail'));
 });
 

@@ -157,6 +157,10 @@ function fileNameWithExt(name, ext, provenExt) {
   if (have && !(proven && proven !== have)) return clean;
   const use = proven || want;
   if (!use) return clean;
+  // A name already ending in the wanted extension keeps it, even
+  // when that extension is not a known one (file.bin + bin used
+  // to land as file.bin.bin, stranding its file.bin.part).
+  if (clean.toLowerCase().endsWith(`.${use}`)) return clean;
   const stem = have ? clean.slice(0, clean.length - have.length - 1)
     : clean.replace(/\.(?:php|aspx?|jsp|cfm|pl|py|rb)$/i, '');
   return sanitizeFileName(`${stem || 'download'}.${use}`) || clean;

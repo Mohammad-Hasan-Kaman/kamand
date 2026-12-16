@@ -4,10 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert');
 const S = require('../src/services');
 
-test('catalogue: 16 services, unique ids, providers first', () => {
-  assert.equal(S.SERVICES.length, 16);
+test('catalogue: 21 services, unique ids, providers first', () => {
+  // 21 since 6.2.10 (a0c5f06): the TubeGrab-list tiles joined.
+  assert.equal(S.SERVICES.length, 21);
   const ids = new Set(S.SERVICES.map((s) => s.id));
-  assert.equal(ids.size, 16);
+  assert.equal(ids.size, 21);
   for (const s of S.SERVICES) {
     assert.ok(s.name && s.domain, `service ${s.id} needs name+domain`);
   }
@@ -16,25 +17,30 @@ test('catalogue: 16 services, unique ids, providers first', () => {
     ['youtube', 'instagram', 'tiktok', 'pinterest', 'x', 'play']);
 });
 
-test('catalogue v4.7: only mainstream tiles; LinkedIn and Aparat stay (owner call)', () => {
+test('catalogue: 21 popular tiles; the still-pruned hosts stay supported', () => {
   const ids = S.SERVICES.map((s) => s.id);
   for (const keep of ['linkedin', 'aparat', 'github', 'spotify', 'applemusic',
-    'facebook', 'twitch', 'soundcloud', 'telegram', 'reddit']) {
+    'facebook', 'twitch', 'soundcloud', 'telegram', 'reddit',
+    // Back as tiles in 6.2.10 (TubeGrab list, a0c5f06) after the
+    // v4.7 prune; TED joined with them.
+    'vimeo', 'dailymotion', 'bilibili', 'ted', 'archive']) {
     assert.ok(ids.includes(keep), `${keep} must keep its tile`);
   }
-  for (const gone of ['vimeo', 'dailymotion', 'bilibili', 'vk',
-    'archive', 'bandcamp', 'rumble', 'streamable']) {
+  for (const gone of ['vk', 'bandcamp', 'rumble', 'streamable']) {
     assert.ok(!ids.includes(gone), `${gone} tile pruned in v4.7`);
     assert.equal(S.serviceById(gone), null);
   }
   // Pruned is not unsupported: a pasted link from a pruned host
   // is still engine-known and still opens its own site page.
-  for (const url of ['https://vimeo.com/123', 'https://www.dailymotion.com/video/x',
-    'https://www.bilibili.com/video/BV1', 'https://vk.com/video1',
-    'https://archive.org/details/x', 'https://bandcamp.com/track/x',
+  for (const url of ['https://vk.com/video1',
+    'https://bandcamp.com/track/x',
     'https://rumble.com/x', 'https://streamable.com/x']) {
     assert.equal(S.isKnownHost(url), true, `${url} stays supported`);
     assert.equal(S.serviceForUrl(url), null, `${url} has no tile anymore`);
+  }
+  for (const url of ['https://vimeo.com/123', 'https://www.dailymotion.com/video/x',
+    'https://www.bilibili.com/video/BV1', 'https://archive.org/details/x']) {
+    assert.notEqual(S.serviceForUrl(url), null, `${url} has its tile back`);
   }
 });
 

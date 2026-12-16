@@ -49,10 +49,17 @@ test('parseRelease: assets mapped with name, size and download URL', () => {
   assert.equal(info.type, 'github');
   assert.equal(info.title, 'yt-dlp/yt-dlp');
   assert.equal(info.tag, '2026.10.26');
-  assert.equal(info.assets.length, 2);
+  // 6.2.2: the release's source zip rides after the release
+  // files; the asset without a download URL is still dropped.
+  assert.equal(info.assets.length, 3);
   assert.deepEqual(info.assets[0], {
     name: 'yt-dlp.exe', size: 18425773,
     url: 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe',
+  });
+  assert.deepEqual(info.assets[2], {
+    name: 'yt-dlp-2026.10.26-source.zip', size: 0,
+    url: 'https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.10.26.zip',
+    source: true,
   });
   assert.equal(GH.parseRelease(null, 'u', parsed), null);
 });

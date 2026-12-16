@@ -8,10 +8,14 @@
  * and seeded its speed baseline at 0 while a resumed .part already
  * held bytes (first-tick speed spike, P11 sibling).
  *
- * No network and no real curl: a fake `curl` on PATH writes the
- * .part itself, so the real timer / event code in _downloadFile
- * runs end to end. The fake honours -o <part>; TOTAL/MODE come
- * from the environment.
+ * No network and no real curl: a fake curl writes the .part
+ * itself, so the real timer / event code in _downloadFile runs
+ * end to end. The fake honours -o <part>; TOTAL/MODE come from
+ * the environment. On Windows a script named curl.exe on PATH
+ * cannot run (CreateProcess needs a PE, and the fake-exe shim
+ * only rewrites spawns that name a file path, not the bare
+ * 'curl.exe' the engine spawns), so the harness intercepts the
+ * curl spawn before yt.js loads and runs the fake under node.
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,10 +23,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const cp = require('node:child_process');
+const origSpawn = cp.spawn;
+cp.spawn = function (cmd, args, ...rest) {
+  if ((cmd === 'curl' || cmd === 'curl.exe') && process.env.KT_FAKE_CURL_SCRIPT
+    && Array.isArray(args)) {
+    return origSpawn.call(this, process.execPath,
+      [process.env.KT_FAKE_CURL_SCRIPT, ...args], ...rest);
+  }
+  return origSpawn.call(this, cmd, args, ...rest);
+};
+
 const { YtdlpService } = require('../src/yt');
 
-const FAKE_CURL = `#!/usr/bin/env node
-'use strict';
+const FAKE_CURL = `'use strict';
 const fs = require('node:fs');
 const total = Number(process.env.FAKE_CURL_TOTAL || '102400');
 const mode = process.env.FAKE_CURL_MODE || 'staged';
@@ -50,8 +64,9 @@ process.exit(0);
 
 function installFakeCurl(dir) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-fakecurl-'));
-  const exe = path.join(bin, 'curl');
+  const exe = path.join(bin, 'curl-fake.js');
   fs.writeFileSync(exe, FAKE_CURL, { mode: 0o755 });
+  process.env.KT_FAKE_CURL_SCRIPT = exe;
   return bin;
 }
 
@@ -60,7 +75,7 @@ function runDownload(job, proxy, env) {
   const bin = installFakeCurl(dir);
   const svc = new YtdlpService('/nonexistent-vendor-dir');
   const oldPath = process.env.PATH;
-  process.env.PATH = `${bin}:${oldPath}`;
+  process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
   for (const [k, v] of Object.entries(env || {})) process.env[k] = v;
   const events = [];
   return new Promise((resolve) => {
@@ -68,6 +83,7 @@ function runDownload(job, proxy, env) {
       events.push(e);
       if (e.type === 'done' || e.type === 'error') {
         process.env.PATH = oldPath;
+        delete process.env.KT_FAKE_CURL_SCRIPT;
         for (const k of Object.keys(env || {})) delete process.env[k];
         resolve({ events, dir });
       }
@@ -112,7 +128,7 @@ test('P6/P11: a resumed .part seeds the speed baseline - no first-tick spike', a
   const bin = installFakeCurl(dir);
   const svc = new YtdlpService('/nonexistent-vendor-dir');
   const oldPath = process.env.PATH;
-  process.env.PATH = `${bin}:${oldPath}`;
+  process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
   process.env.FAKE_CURL_TOTAL = '1024000';
   process.env.FAKE_CURL_MODE = 'instant-sleep';
   process.env.FAKE_CURL_APPEND = '1';
@@ -122,6 +138,7 @@ test('P6/P11: a resumed .part seeds the speed baseline - no first-tick spike', a
       evs.push(e);
       if (e.type === 'done' || e.type === 'error') {
         process.env.PATH = oldPath;
+        delete process.env.KT_FAKE_CURL_SCRIPT;
         delete process.env.FAKE_CURL_TOTAL;
         delete process.env.FAKE_CURL_MODE;
         delete process.env.FAKE_CURL_APPEND;

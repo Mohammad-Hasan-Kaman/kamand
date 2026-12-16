@@ -288,7 +288,10 @@ function installInfoFake(vendorDir, argsFile, defaultJson, instant = 'ios', allC
   const dir = path.join(vendorDir, 'yt-dlp');
   fs.mkdirSync(dir, { recursive: true });
   const fake = path.join(dir, 'yt-dlp.exe');
-  const script = '#!/usr/bin/env node\n'
+  // Polyglot sh/node header (see r22-n12-n21): sh runs the fake
+  // on Windows, so it must exec node itself.
+  const script = '#!/bin/sh\n'
+    + '\':\' //; exec node "$0" "$@"\n'
     + 'const fs = require("fs");\n'
     + 'const argv = process.argv.slice(2);\n'
     + `const log = ${JSON.stringify(argsFile)};\n`

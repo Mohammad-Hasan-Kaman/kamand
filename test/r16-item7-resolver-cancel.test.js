@@ -128,9 +128,9 @@ test('r16 item 7: the resolver controller is registered and its catches rethrow 
     'the Pinterest resolver receives the signal');
   assert.ok(ytSrc.includes('const resolved = await this._xInfo(url, proxy, resolverSignal);'),
     'the X resolver receives the signal');
-  assert.ok(ytSrc.includes('_fetchPinPage(url, proxy, signal, maxTimeMs) {'),
-    '_fetchPinPage takes the signal (round 22, pin 244: the fetch also takes the remaining budget)');
-  assert.ok(ytSrc.includes('_fetchJsonCurl(url, proxy, signal) {'),
+  assert.ok(ytSrc.includes('_fetchPinPage(url, proxy, signal, maxTimeMs, cookiesFile) {'),
+    '_fetchPinPage takes the signal (round 22 budget, then the LinkedIn cookies file)');
+  assert.ok(ytSrc.includes('_fetchJsonCurl(url, proxy, signal, headers) {'),
     '_fetchJsonCurl takes the signal');
   assert.ok(ytSrc.includes("if (e && e.message === 'info-cancelled') throw e;"),
     'a resolver catch rethrows the cancel instead of swallowing it');

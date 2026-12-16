@@ -53,7 +53,10 @@ test('F2: an Instagram 403 row says the link expired, other rows keep their word
   // A 403 on another platform is not Instagram's expired link.
   const yt = terminalErrorText({ platform: 'youtube' }, CURL_403);
   assert.ok(!yt.includes('منقضی'), 'a YouTube 403 must not borrow the Instagram wording');
-  assert.ok(/403/.test(yt), 'a YouTube 403 still shows its own text');
+  // 6.2.28: no raw engine sentence stays the queue row's answer -
+  // a YouTube 403 gets the plain failure text, no curl/403 jargon.
+  assert.equal(yt, T.downloadFailed, 'a YouTube 403 shows the plain failure text');
+  assert.ok(!/curl|403/.test(yt), 'no raw curl/403 wording remains');
   // An Instagram failure that is not a 403 keeps its own text.
   assert.ok(!/منقضی/.test(terminalErrorText({ platform: 'instagram' }, 'socket hang up')));
 });

@@ -25,7 +25,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
-const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+// Normalize CRLF: the block slice below keys on '\n}\n',
+// which a CRLF checkout never contains - the slice came back
+// empty and every name in it read as undefined.
+const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const Q = require('../src/queue');
 
 /** Run the renderer's concurrency block with stubbed surroundings. */

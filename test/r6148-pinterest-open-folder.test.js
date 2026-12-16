@@ -63,7 +63,10 @@ test('chunk size is omitted for Pinterest and HLS, kept for plain HTTP', () => {
     'the relaxed selector runs first - the pinned mp4+m4a one matches nothing on Pinterest');
   const ytArgs = plain._downloadArgs({ kind: 'video', url: 'https://www.youtube.com/watch?v=x', formatId: 'best', outDir: '/tmp/dl' }, '', false, null);
   assert.ok(ytArgs.includes('--http-chunk-size'), 'plain downloads keep chunked reads');
-  assert.ok(ytArgs.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
+  // 6.2.8: the pinned selector gained filesize>0 fallbacks ahead
+  // of the plain pinned pair, so a sized format wins the row.
+  assert.ok(ytArgs.includes('bestvideo[ext=mp4][filesize>0]+bestaudio[ext=m4a]/bestvideo[filesize>0]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'),
+    'plain downloads keep the pinned mp4+m4a selector with its filesize fallbacks');
 });
 
 test('a walled run earns the route ladder before the aria retry', () => {

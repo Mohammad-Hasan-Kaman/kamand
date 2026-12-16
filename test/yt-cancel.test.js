@@ -68,7 +68,17 @@ let stateDir;
 let oldPath;
 
 function writeExe(file, content) {
-  fs.writeFileSync(file, content);
+  // The fake-exe shim routes every shebang file through Git's sh, so
+  // a #!/usr/bin/env node fake would be parsed as shell. Install
+  // each fake as a sh wrapper that execs its Node body from a
+  // companion file - same behaviour on Windows and Linux alike.
+  const body = content.replace(/^#!.*\n/, '');
+  const companion = file + '.fake.js';
+  fs.writeFileSync(companion, body);
+  const node = process.execPath.replace(/\\/g, '/');
+  const script = '#!/bin/sh\n'
+    + `exec '${node}' '${companion.replace(/\\/g, '/')}' "$@"\n`;
+  fs.writeFileSync(file, script);
   fs.chmodSync(file, 0o755);
 }
 

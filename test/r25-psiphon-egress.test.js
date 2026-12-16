@@ -42,7 +42,7 @@ const {
 } = require('../src/yt');
 const TunnelManager = require('../src/tunnel');
 const { getI18n } = require('../src/i18n');
-const { checkVendor, REQUIRED, REQUIRED_TEXT } = require('../scripts/check-vendor');
+const { checkVendor, REQUIRED, REQUIRED_TEXT, REQUIRED_LOCAL } = require('../scripts/check-vendor');
 
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
@@ -346,16 +346,33 @@ test('r25 (4): ensurePsiphon returns empty without the Psiphon core or the binar
 });
 
 test('r25 (4): stop() kills only the spawned Psiphon process', async () => {
-  const t = new TunnelManager('/nonexistent-vendor');
-  const killed = [];
-  t.psiphonProc = { exitCode: null, pid: 424242, kill: (sig) => killed.push(sig) };
-  t.psiphonPort = 1820;
-  t._psiphonReady = true;
-  t.stop();
-  assert.deepEqual(killed, ['SIGTERM'], 'only the owned pid is signalled');
-  assert.equal(t.psiphonPort, 0);
-  assert.equal(t._psiphonReady, false);
-  assert.equal(t.psiphonProxyUrl(), '');
+  // On Windows the owned process tree dies by taskkill /PID /T
+  // (6.2.20 guardian round), not by a SIGTERM to the handle, so
+  // prove it with real children: the owned one dies, an
+  // unrelated one keeps running.
+  const { spawn } = require('node:child_process');
+  const idle = () => spawn(process.execPath,
+    ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+  const owned = idle();
+  const bystander = idle();
+  try {
+    const t = new TunnelManager('/nonexistent-vendor');
+    t.psiphonProc = owned;
+    t.psiphonPort = 1820;
+    t._psiphonReady = true;
+    const exited = new Promise((r) => owned.on('exit', r));
+    t.stop();
+    await Promise.race([exited,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('owned process still alive')), 10000))]);
+    assert.equal(bystander.exitCode, null, 'only the owned pid is killed');
+    assert.equal(t.psiphonProc, null);
+    assert.equal(t.psiphonPort, 0);
+    assert.equal(t._psiphonReady, false);
+    assert.equal(t.psiphonProxyUrl(), '');
+  } finally {
+    try { owned.kill(); } catch (_) {}
+    try { bystander.kill(); } catch (_) {}
+  }
 });
 
 test('r25 (4): adoptExisting never adopts the manager\'s own Psiphon port', async () => {
@@ -371,8 +388,10 @@ test('r25 (4): adoptExisting never adopts the manager\'s own Psiphon port', asyn
 });
 
 test('r25 (4): the Psiphon attempts chain Psiphon in the tunnel, never reverse', () => {
-  assert.ok(tunnelSrc.includes("{ id: 'psiphon', args: ['--psiphon'], label: 'Psiphon in tunnel' }"));
-  assert.ok(tunnelSrc.includes("{ id: 'psiphon-only', args: ['--psiphon-only'], label: 'Psiphon' }"));
+  // 6.2.6: the attempts carry the explicit -4 transport flag, so
+  // Aether 2.5.0 never stops at an interactive prompt.
+  assert.ok(tunnelSrc.includes("{ id: 'psiphon', args: ['--psiphon', '-4'], label: 'Psiphon in tunnel' }"));
+  assert.ok(tunnelSrc.includes("{ id: 'psiphon-only', args: ['--psiphon-only', '-4'], label: 'Psiphon' }"));
   assert.ok(!/args: \['--psiphon-reverse'\]/.test(tunnelSrc), 'reverse keeps the WARP egress and helps nothing');
   const startup = /const ATTEMPTS = \[[\s\S]*?\];/.exec(tunnelSrc);
   assert.ok(startup && !startup[0].includes('--psiphon'), 'Psiphon is not in the startup ladder');
@@ -446,6 +465,35 @@ test('r25 (5): the vendor guard requires the Psiphon core and its license texts'
   // fetch-binaries.js writes, with the real hash of each fake file.
   const crypto = require('crypto');
   const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+  // 6.1.45: the guard also verifies the bundled Psiphon server
+  // list (signed, compressed, entry floor) and its stamp, and
+  // 6.2.20 added the locally built guardian to REQUIRED_LOCAL.
+  // Build a complete fixture: our own signing key (the guard
+  // takes it injectably), a signed list over the size floor, a
+  // usable stamp, and an MZ guardian.
+  assert.ok(REQUIRED_LOCAL.some(([rel]) => rel === 'guardian/kamand-guardian.exe'),
+    'the guardian is required');
+  for (const [rel, min] of REQUIRED_LOCAL) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    const buf = Buffer.alloc(min + 16, 0);
+    buf[0] = 0x4d; buf[1] = 0x5a;
+    fs.writeFileSync(full, buf);
+  }
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pubB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const entries = Array.from({ length: 60 },
+    () => crypto.randomBytes(1000).toString('hex')).join('\n');
+  const signature = crypto.sign('sha256', Buffer.from(entries, 'utf8'),
+    { key: privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }).toString('base64');
+  const packed = require('node:zlib').deflateSync(Buffer.from(JSON.stringify({
+    data: entries,
+    signature,
+    signingPublicKeyDigest: crypto.createHash('sha256').update(pubB64, 'ascii').digest('base64'),
+  }), 'utf8'));
+  assert.ok(packed.length >= 50000, 'the packed list clears the size floor');
+  fs.writeFileSync(path.join(dir, 'psiphon_servers.dat'), packed);
+  fs.writeFileSync(path.join(dir, 'psiphon_servers.stamp'), '1760000000\n');
   const manifest = {
     appVersion: '6.1.29',
     generatedBy: 'scripts/fetch-binaries.js',
@@ -460,7 +508,7 @@ test('r25 (5): the vendor guard requires the Psiphon core and its license texts'
     })),
   };
   fs.writeFileSync(path.join(dir, 'vendor-manifest.json'), JSON.stringify(manifest));
-  assert.deepEqual(checkVendor(dir), [], 'a complete vendor passes');
+  assert.deepEqual(checkVendor(dir, { psiphonSigningKey: pubB64 }), [], 'a complete vendor passes');
 });
 
 test('r25 (5): the renderer maps the Reddit refusal to a human message in every language', () => {

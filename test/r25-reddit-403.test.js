@@ -90,10 +90,13 @@ test('r25-1: friendlyError maps a bare Reddit 403 to the login wording, raw text
 test('r25-1: another host\'s 403 never borrows the Reddit wording', () => {
   const out = friendlyError(BARE_403, 'https://www.youtube.com/watch?v=x');
   assert.notEqual(out, T.redditLoginNeeded);
-  assert.ok(out.startsWith(T.fetchFailed + ' — '), 'it falls back to the generic failure');
+  // 6.2.28: the raw extractor sentence never stays the answer -
+  // another host's 403 is the plain generic failure, no raw text.
+  assert.equal(out, T.fetchFailed, 'it falls back to the plain generic failure');
+  assert.ok(!/403|Blocked|ERROR/.test(out), 'no raw HTTP code or engine wording remains');
   assert.equal(
     friendlyError('ERROR: something 403', 'https://example.com/v/1'),
-    T.fetchFailed + ' — ' + 'ERROR: something 403');
+    T.fetchFailed);
 });
 
 test('r25-1: the login wording exists in every language', () => {

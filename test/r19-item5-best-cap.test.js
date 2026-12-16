@@ -61,10 +61,15 @@ test('item 5: a complete best (2160p shown) is unchanged', () => {
     `selector must cap at the true top height, got: ${sel}`);
 });
 
-test('item 5: a best job with no requested height keeps the old default', () => {
+test('item 5: a best job with no requested height keeps the sized default', () => {
   const svc = makeSvc();
   const sel = formatArg(svc, { ...BASE_JOB });
-  assert.equal(sel, 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
+  // 6.2.8 (c213b40): sized formats first ([filesize>0]) so the
+  // progress denominator is honest; the old plain form remains
+  // as the last fallback before /best.
+  assert.equal(sel, 'bestvideo[ext=mp4][filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best');
 });
 
 test('item 5: an explicit format pick still wins over the cap', () => {

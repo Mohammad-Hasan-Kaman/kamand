@@ -61,8 +61,15 @@ test('v501 scan outcome: attemptScan routes its verdict through pagescan.scanOut
     'the attempt result is decided by the pure outcome helper, not an inline items.length gate');
   assert.match(mainJs, /hasLoginLink: pagescan\.hasLoginLink\(html, finalUrl\)/,
     'the login-link signal is fed into the helper');
-  assert.match(mainJs, /return \{ title: parsed\.title, items: outcome\.items, needsLogin: outcome\.needsLogin \};/,
-    'the attempt returns exactly what the helper decided');
+  // 6.2.17: a signed-in LinkedIn session overrides the helper's
+  // needsLogin, so the attempt returns the helper's items with
+  // the (possibly cleared) flag instead of the raw verdict.
+  assert.match(mainJs, /let needsLogin = outcome\.needsLogin;/,
+    'the flag starts as exactly what the helper decided');
+  assert.match(mainJs, /if \(needsLogin && pagescan\.isLinkedInHost\(/,
+    'only a LinkedIn sign-in shape can clear it');
+  assert.match(mainJs, /return \{ title: parsed\.title, items: outcome\.items, needsLogin \};/,
+    'the attempt returns the helper items and the final flag');
 });
 
 test('v501 follow naming: followed items are named by the activity anchor', () => {
@@ -206,7 +213,9 @@ test('v501 scan-login diagnostics: the login window lifecycle is traced under th
 });
 
 test('v501 remembered sign-ins: the pair is stored encrypted, keyed by the form host', () => {
-  assert.match(mainJs, /session, safeStorage \} = require\('electron'\)/,
+  // 6.2.31 added clipboard/screen to the same destructure; the
+  // pin is that safeStorage comes from electron, not its place.
+  assert.match(mainJs, /const \{[^}]*\bsafeStorage\b[^}]*\} = require\('electron'\);/,
     'the main process takes safeStorage from electron');
   assert.match(mainJs, /state\.get\('scanLoginCreds', null\)/,
     'the saved pairs live in the settings store under scanLoginCreds');

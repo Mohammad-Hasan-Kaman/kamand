@@ -139,7 +139,10 @@ function installFakeFfmpeg(dir) {
   // A stand-in ffmpeg: writes a non-empty .gif to its last arg,
   // or (FAKE_FFMPEG_FAIL=1) creates the empty output real ffmpeg
   // leaves behind and dies with its own last line on stderr.
-  const script = '#!/usr/bin/env node\n'
+  // Polyglot sh/node header: the Windows test shim runs shebang
+  // fakes through sh, which cannot run a node shebang directly.
+  const script = '#!/bin/sh\n'
+    + '\':\' //; exec node "$0" "$@"\n'
     + 'const fs = require("fs");\n'
     + 'const out = process.argv[process.argv.length - 1];\n'
     + 'if (process.env.FAKE_FFMPEG_FAIL === "1") {\n'
@@ -270,11 +273,13 @@ test('N13: an itag this extraction does not know falls back instead of failing t
   assert.ok(/itag=136/.test(link), 'the copy still returns the 720p stream');
 });
 
-test('N13: the renderer passes the chosen height and clears a stale clipboard on failure', () => {
-  assert.ok(app.includes('K.getStreamUrl(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl), chosen.formatId, chosen.height || 0)'),
+test('N13: the renderer passes the chosen height and leaves the clipboard alone on failure', () => {
+  assert.ok(app.includes('K.getStreamUrl(info.url || sourceUrl, routeArgFor(sourceUrl), opts, chosen.formatId, chosen.height || 0)'),
     'the copy call must carry the chosen height for the fallback');
-  assert.ok(app.includes("await navigator.clipboard.writeText('')"),
-    'a failed copy must clear the clipboard, not leave the old link');
+  // 6.2.31: a failed copy no longer erases whatever the user had
+  // copied before - the clipboard is left alone on failure.
+  assert.ok(!app.includes("navigator.clipboard.writeText('')"),
+    'a failed copy must not clear the clipboard');
   assert.ok(app.includes("copyBtn.textContent = T.fetchingInfo || ''"),
     'the button must say it is fetching while the signed URL resolves');
 });
@@ -482,7 +487,8 @@ function installInfoFake(vendorDir, argsFile, defaultJson, instant = 'ios', allC
   const dir = path.join(vendorDir, 'yt-dlp');
   fs.mkdirSync(dir, { recursive: true });
   const fake = path.join(dir, 'yt-dlp.exe');
-  const script = '#!/usr/bin/env node\n'
+  const script = '#!/bin/sh\n'
+    + '\':\' //; exec node "$0" "$@"\n'
     + 'const fs = require("fs");\n'
     + 'const argv = process.argv.slice(2);\n'
     + `const log = ${JSON.stringify(argsFile)};\n`

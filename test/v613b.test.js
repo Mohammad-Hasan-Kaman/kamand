@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { YtdlpService, decodeConsoleText } = require('../src/yt');
+const { YtdlpService, decodeConsoleText, hlsDownloaderArgs } = require('../src/yt');
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
@@ -49,14 +49,27 @@ const JOB = {
 const plain = new YtdlpService('/nonexistent-vendor-dir');
 
 test('v613b format: the default video selector still pins mp4+m4a', () => {
-  const args = plain._downloadArgs(JOB, '', false, null);
-  assert.ok(args.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
+  // JOB is a Pinterest pin: since 6.1.47 it takes the relaxed form
+  // on the FIRST run (its only audio track is mp4, so the pinned
+  // selector was a guaranteed format error). The pin itself lives
+  // on for every other site, now with a filesize>0 guard first so
+  // a sizeless placeholder format never wins over the real one.
+  const pinArgs = plain._downloadArgs(JOB, '', false, null);
+  assert.ok(pinArgs.includes('bestvideo+bestaudio/best'),
+    'Pinterest starts relaxed, no doomed pinned attempt');
+  const args = plain._downloadArgs(
+    { ...JOB, url: 'https://www.youtube.com/watch?v=x' }, '', false, null);
+  assert.ok(args.includes(
+    'bestvideo[ext=mp4][filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[filesize>0]+bestaudio[ext=m4a]'
+    + '/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
 });
 
 test('v613b format: the relaxed retry drops the ext pins (Pinterest audio is mp4)', () => {
   const args = plain._downloadArgs(JOB, '', false, null, null, true);
   assert.ok(args.includes('bestvideo+bestaudio/best'));
-  assert.ok(!args.includes('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'));
+  assert.ok(!args.some((a) => String(a).includes('[ext=')),
+    'the relaxed selector carries no ext pin at all');
 });
 
 test('v613b format: explicit picks and quality caps are never relaxed', () => {
@@ -95,7 +108,17 @@ test('v613b format: the range-conflict retry is wired (source)', () => {
   assert.ok(src.includes('sawRangeConflict'), 'the range-conflict memory must exist');
   assert.ok(src.includes('/Conflicting range/i'), 'the range error must be recognised');
   assert.ok(src.includes('if (sawRangeConflict && !ffmpegHls)'), 'the retry must fire once on a range conflict');
-  assert.ok(src.includes("args.push('--hls-prefer-ffmpeg')"), 'the retry must ask yt-dlp for the ffmpeg HLS downloader');
+  // 6.2.24: the flag itself moved into hlsDownloaderArgs (a proxied
+  // run must prefer the NATIVE downloader, or ffmpeg bypasses the
+  // tunnel); _downloadArgs spreads the helper's verdict.
+  assert.ok(src.includes('args.push(...hlsDownloaderArgs(proxy, preferFfmpegHls))'),
+    'the arg builder must take the HLS downloader from the helper');
+  assert.deepEqual(hlsDownloaderArgs('socks5h://127.0.0.1:1819', true),
+    ['--hls-prefer-ffmpeg'], 'the range-conflict retry forces ffmpeg, tunnel or not');
+  assert.deepEqual(hlsDownloaderArgs('socks5h://127.0.0.1:1819', false),
+    ['--hls-prefer-native'], 'a plain proxied run stays native so it rides the tunnel');
+  assert.deepEqual(hlsDownloaderArgs('', false), [],
+    'a direct run keeps yt-dlp\'s own default');
 });
 
 /* ------------------------------------------------------- trim 200 ---- */

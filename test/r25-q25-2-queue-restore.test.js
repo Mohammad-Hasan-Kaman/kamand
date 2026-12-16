@@ -113,7 +113,9 @@ test('Q25-2: the boot loop sanitizes, renders per-row in try/catch, and still re
   assert.ok(appSrc.includes('Q.sanitizeRestoredQueue(savedQ, insertSeq)'),
     'the boot restore must sanitize queueV3 through Q.sanitizeRestoredQueue');
   // A row that still fails to render is dropped on its own.
-  assert.ok(/for \(const j of restored\.jobs\) \{\s*try \{\s*jobs\.set\(j\.id, j\);\s*renderQueueItem\(j\);/.test(appSrc),
+  // (6.2.28 added a platform re-stamp inside the same try, before
+  // the set - the set + render still live inside the per-row try.)
+  assert.ok(/for \(const j of restored\.jobs\) \{\s*try \{[\s\S]*?jobs\.set\(j\.id, j\);\s*renderQueueItem\(j\);/.test(appSrc),
     'each restored row must be set + rendered inside its own try');
   assert.ok(appSrc.includes('jobs.delete(j.id); skippedQ++;'),
     'a row that fails to render must be dropped from jobs and counted');

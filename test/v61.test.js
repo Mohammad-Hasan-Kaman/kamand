@@ -318,15 +318,25 @@ process.exit(0);
 `;
 let fakeVendor;
 let oldPath;
+// The fake-exe shim routes every shebang file through Git's sh, so a
+// #!/usr/bin/env node fake would be parsed as shell. Install each
+// fake as a sh wrapper that execs its Node body from a companion
+// file - same behaviour, runnable on Windows and Linux alike.
+function writeFakeExe(file, content) {
+  const body = content.replace(/^#!.*\n/, '');
+  const companion = file + '.fake.js';
+  fs.writeFileSync(companion, body);
+  const node = process.execPath.replace(/\\/g, '/');
+  const script = '#!/bin/sh\n'
+    + `exec '${node}' '${companion.replace(/\\/g, '/')}' "$@"\n`;
+  fs.writeFileSync(file, script);
+  fs.chmodSync(file, 0o755);
+}
 before(() => {
   fakeVendor = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-v61-vendor-'));
   fs.mkdirSync(path.join(fakeVendor, 'yt-dlp'), { recursive: true });
-  const bin = path.join(fakeVendor, 'yt-dlp', 'yt-dlp.exe');
-  fs.writeFileSync(bin, FAKE_YT);
-  fs.chmodSync(bin, 0o755);
-  const tk = path.join(fakeVendor, 'taskkill');
-  fs.writeFileSync(tk, FAKE_TASKKILL);
-  fs.chmodSync(tk, 0o755);
+  writeFakeExe(path.join(fakeVendor, 'yt-dlp', 'yt-dlp.exe'), FAKE_YT);
+  writeFakeExe(path.join(fakeVendor, 'taskkill'), FAKE_TASKKILL);
   oldPath = process.env.PATH;
   process.env.PATH = fakeVendor + path.delimiter + oldPath;
 });

@@ -176,16 +176,58 @@ test('P2: a fragments-only folder reads as no resume state (pin-498 shape)', asy
     // resume state.
     const partsEvs = events.filter((e) => e.type === 'parts');
     assert.deepEqual(partsEvs, [], 'no parts event at all for a fragments-only folder');
-    // 4. Fragments-only is not "has something to resume": the
-    // chunk-size flag stays on (the old all-folders glob
-    // dropped it whenever any .part existed).
+    // 4. Since 6.1.47 a Pinterest run never carries
+    // --http-chunk-size at all (chunked reads corrupt its
+    // byte-range HLS), fragments or not - so the chunk flag can
+    // no longer prove the fragments were not read as resume
+    // state here. The plain-HTTP scenario below proves that
+    // half: fragments-only keeps the flag, a real .part (next
+    // test) drops it.
     const argv = fs.readFileSync(argsFile, 'utf8');
-    assert.ok(argv.includes('--http-chunk-size'),
-      'a fragments-only run keeps --http-chunk-size');
+    assert.ok(!argv.includes('--http-chunk-size'),
+      'a Pinterest run omits --http-chunk-size (6.1.47)');
     // 5. The fix is non-destructive: the fragments are still
     // there, byte-identical, for diagnosis or HLS recovery.
     assert.equal(frags.length, 24, 'the fixture really holds 24 fragments');
     for (const f of frags) assert.equal(fs.statSync(f).size, 1000, `${path.basename(f)} untouched`);
+    // 6. The same fragments-only shape on a plain-HTTP job:
+    // nothing to resume, so --http-chunk-size stays on (the old
+    // all-folders glob dropped it whenever any .part existed,
+    // fragments included) and no parts event fires.
+    const outDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-p2-fragonly-yt-'));
+    const vendor2 = fs.mkdtempSync(path.join(os.tmpdir(), 'r25-p2-fragonly-yt-vendor-'));
+    try {
+      const folder2 = path.join(outDir2, `Me at the zoo [${VID}]`);
+      fs.mkdirSync(folder2, { recursive: true });
+      for (let i = 1; i <= 6; i += 1) {
+        fs.writeFileSync(path.join(folder2, `Me at the zoo [${VID}].f298.mp4.part-Frag${i}.part`),
+          Buffer.alloc(1000, 0xAB));
+      }
+      const final2 = path.join(folder2, `Me at the zoo [${VID}].mp4`);
+      const argsFile2 = path.join(outDir2, 'argv.txt');
+      installFakeYtDlpEx(vendor2, {
+        stdout: [
+          `[download] Destination: ${final2}`,
+          '[download] 100% of   4.77MiB at    1.00MiB/s ETA 00:00',
+        ],
+        extra: `truncate -s 5000000 ${JSON.stringify(final2)}`,
+        argsFile: argsFile2,
+      });
+      const svc2 = new YtdlpService(vendor2, { jsRuntime: '' });
+      svc2._probeMedia = probeStub();
+      const events2 = collectEvents(svc2);
+      const endP2 = waitForEvent(svc2, (e) => e.type === 'done' || e.type === 'error');
+      svc2.download(makeJob(outDir2, { requestedHeight: 720, expectedTotal: 5000000 }));
+      await endP2;
+      assert.deepEqual(events2.filter((e) => e.type === 'parts'), [],
+        'no parts event for a plain-HTTP fragments-only folder');
+      const argv2 = fs.readFileSync(argsFile2, 'utf8');
+      assert.ok(argv2.includes('--http-chunk-size'),
+        'a fragments-only plain-HTTP run keeps --http-chunk-size');
+    } finally {
+      fs.rmSync(outDir2, { recursive: true, force: true });
+      fs.rmSync(vendor2, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.rmSync(vendor, { recursive: true, force: true });

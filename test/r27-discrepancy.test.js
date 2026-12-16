@@ -17,7 +17,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 
 const { YtdlpService } = require('../src/yt');
 
@@ -66,8 +65,8 @@ test('r27 discrepancy: a skip reports the run folder file, not the probe file', 
     fs.mkdirSync(otherFolder, { recursive: true });
     const runFile = path.join(runFolder, `Pin Title [${VID}] [${WANT}p].mp4`);
     const otherFile = path.join(otherFolder, `Pin Title 2 [${VID}] [${WANT}p].mp4`);
-    execFileSync('truncate', ['-s', String(RUN_FILE_BYTES), runFile]);
-    execFileSync('truncate', ['-s', String(OTHER_FILE_BYTES), otherFile]);
+    fs.writeFileSync(runFile, ''); fs.truncateSync(runFile, RUN_FILE_BYTES);
+    fs.writeFileSync(otherFile, ''); fs.truncateSync(otherFile, OTHER_FILE_BYTES);
     // The fake yt-dlp skips on the run folder's file, as the real
     // one did for pin 498.
     installFakeYtDlp(vendor, [`[download] ${runFile} has already been downloaded`]);

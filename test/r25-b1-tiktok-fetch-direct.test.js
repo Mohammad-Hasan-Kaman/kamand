@@ -172,7 +172,9 @@ test('r25 B1: main wires allowDirectFallback from the connection mode', () => {
     'the direct leg is gated on the hook and on not having tried direct yet');
   // The direct leg is the bare direct route only: it attempts
   // '' (no proxy of any kind), not a Psiphon or tunnel proxy.
-  const leg = ytSrc.slice(ytSrc.indexOf('The direct route (round 25, B1)'), ytSrc.indexOf('// One fresh tunnel draw'));
-  assert.ok(leg.includes("r = await attempt('');"),
-    'the direct leg attempts the bare direct route');
+  const leg = ytSrc.slice(ytSrc.indexOf('The direct route (round 25, B1)'), ytSrc.indexOf('// The country exit'));
+  // 6.2.1: after an egress refusal the direct leg is a bounded
+  // 30 s probe, so it cannot eat the country-exit/Psiphon budget.
+  assert.ok(leg.includes("r = await attempt('', sawEgressRejection ? 30000 : undefined);"),
+    'the direct leg attempts the bare direct route, bounded after an egress refusal');
 });

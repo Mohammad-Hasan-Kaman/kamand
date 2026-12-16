@@ -78,9 +78,11 @@ test('r12 item 3: every path that hides the detail status also clears its text',
   // info came back empty for an unsupported host (twice: the
   // null-info path and the catch path), the login offer (twice:
   // the swallowed wall in the null-info path and the thrown wall
-  // in the catch path, round 13), and success.
+  // in the catch path, round 13), and success. A seventh
+  // hide+clear site is the search status line (v6.1.39,
+  // mountScanResults) - a different element, same discipline.
   const cleared = (app.match(/status\.hidden = true; status\.textContent = '';/g) || []).length;
-  assert.equal(cleared, 6, 'six hide sites clear the text');
+  assert.equal(cleared, 7, 'seven hide sites clear the text');
   assert.ok(!/status\.hidden = true;\n/.test(app),
     'no bare hide-without-clear remains in the renderer');
 });

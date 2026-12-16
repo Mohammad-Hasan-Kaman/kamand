@@ -33,6 +33,11 @@ const PIN = 'https://www.pinterest.com/pin/498140408800084351/';
 const PIN_ID = '498140408800084351';
 const PIN_TITLE = 'Pinterest video #498140408800084351';
 
+// The stateful fakes below are sh/node polyglots: the test shim
+// routes every #! file through Git sh (CreateProcess cannot run a
+// script named .exe), so line 2 re-execs the file under node while
+// reading as a plain comment to node itself.
+
 // A stand-in yt-dlp: prints the canned stdout/stderr lines, runs
 // the extra shell commands, exits with the given code. argv is
 // appended to argsFile when given.
@@ -195,7 +200,7 @@ test('N25b F3: a silent ffmpeg-HLS retry holds the row instead of zeroing it', a
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`
@@ -289,7 +294,7 @@ test('N25b F3b: a silent ffmpeg-HLS retry with no Destination line still holds t
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`
@@ -379,7 +384,7 @@ test('N25b F3c: a silent-looking ffmpeg-HLS retry moves the row on the ffmpeg re
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`
@@ -462,7 +467,7 @@ test('N25b F3d: a stuck HLS progress line must not starve the disk ticker', asyn
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`
@@ -534,7 +539,7 @@ test('N25b F3e: a silent ffmpeg-HLS retry climbs the row on its fragment files',
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`
@@ -614,7 +619,7 @@ test('N25b F3f: a silent ffmpeg-HLS retry steps the row on ffmpeg input openings
     const dir = path.join(vendor, 'yt-dlp');
     fs.mkdirSync(dir, { recursive: true });
     const fake = path.join(dir, 'yt-dlp.exe');
-    const script = '#!/usr/bin/env node\n'
+    const script = '#!/bin/sh\n' + '// 2>/dev/null; exec node \"$0\" \"$@\"\n'
       + 'const fs = require("fs");\n'
       + `const dest = ${JSON.stringify(dest)};\n`
       + `const folder = ${JSON.stringify(folder)};\n`

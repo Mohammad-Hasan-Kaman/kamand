@@ -236,7 +236,7 @@ test('v50 home: the connection line lives on Home too (P2)', () => {
 
 test('v50 rename: Kamand is the display name; the data folder keeps its name', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.match(pkg.version, /^6\.1\.\d+$/, 'the 6.1.x line (v6.0.0 was a major bump at the owner\'s order; v6.1.0 is its fix-and-feature successor; patch bumps do not re-pin this test)');
+  assert.match(pkg.version, /^6\.2\.\d+$/, 'the 6.2.x line (6.2.0 feature bump after 6.1.x; patch bumps do not re-pin this test)');
   assert.equal(pkg.productName, 'Kamand', 'the display name changed');
   assert.equal(pkg.build.productName, 'Kamand');
   assert.equal(pkg.name, 'kamantube', 'the package name did NOT change');

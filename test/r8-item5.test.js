@@ -55,7 +55,8 @@ const path = require('node:path');
 
 const { YtdlpService } = require('../src/yt');
 
-const FAKE_YT = `#!/usr/bin/env node
+const FAKE_YT = `#!/bin/sh
+// 2>/dev/null; exec node "$0" "$@"
 const fs = require('fs');
 const args = process.argv.slice(2);
 if (args.includes('--skip-download')) process.exit(0); // subtitle pass

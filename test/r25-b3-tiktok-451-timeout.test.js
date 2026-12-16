@@ -189,8 +189,11 @@ test('r25 B3: the three budget sites share one helper and the tail conversion st
     'attempt, raceHook entry and checkLeft all throw the shared helper');
   assert.ok(body.includes("if (deadline && firstErr && firstErr.message === 'exec-timeout') throw new Error('info-timeout');"),
     'the ladder tail still converts exec-timeout to info-timeout');
-  assert.ok(body.includes("if (firstErr && firstErrProxy && /HTTP Error 451\\b/i.test(String(firstErr.message || ''))) return firstErr;"),
-    'only a 451 diagnosed on a proxied route is preserved');
+  // The preserved cause widened with the country-exit ladder: a
+  // 451 or any egress rejection diagnosed on a proxied route.
+  assert.ok(body.includes("if (firstErr && firstErrProxy && (/HTTP Error 451\\b/i.test(String(firstErr.message || ''))")
+    && body.includes('|| isEgressRejection(firstErr.message, url))) return firstErr;'),
+    'only a 451/egress rejection diagnosed on a proxied route is preserved');
   assert.ok(body.includes("if (!firstErr) { firstErr = e; firstErrProxy = p || ''; }"),
     'the ladder records which route produced the first error');
 });

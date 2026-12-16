@@ -199,7 +199,7 @@ test('r17 item 1b: main verifies the fresh draw changed the egress, with one ext
     'the fresh path never archives the WARP identity');
 });
 
-test('r17 item 1c: friendlyError strips the IPC prefix and keeps 500 chars of the raw message', () => {
+test('r17 item 1c: friendlyError strips the IPC prefix; unknown errors stay plain (6.2.28)', () => {
   const T = {
     fetchFailed: 'FETCH FAILED',
     blockedMsg: '', igAccountNeeded: '', playPaid: '', playNotFound: '',
@@ -222,10 +222,11 @@ test('r17 item 1c: friendlyError strips the IPC prefix and keeps 500 chars of th
   // errors nobody mapped.
   assert.equal(out, 'TIKTOK BLOCKED', 'the TikTok 451 maps to the human wording');
   assert.ok(!out.includes('451'), 'no raw HTTP code remains in the mapped message');
-  // A long raw message: 500 chars kept, the rest cut.
+  // 6.2.28: an unmapped raw message is never shown at all -
+  // the plain line is the whole answer, however long the raw is.
   const long = `Error invoking remote method 'yt:info': ${'x'.repeat(600)}`;
-  assert.equal(friendlyError(long, TIKTOK).length, 'FETCH FAILED — '.length + 500,
-    'exactly 500 chars of raw message are shown');
+  assert.equal(friendlyError(long, TIKTOK), 'FETCH FAILED',
+    'unknown errors collapse to the plain line, no raw text leaks');
   // The timeout mapping still works with the prefix on.
   assert.equal(friendlyError("Error invoking remote method 'yt:info': info-timeout", TIKTOK), 'TIMEOUT',
     'info-timeout maps to its own text even with the IPC prefix');

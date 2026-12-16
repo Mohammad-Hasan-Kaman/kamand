@@ -55,8 +55,12 @@ test('r16 item 1a: an empty info result shows the kept error, not the bare fetch
     'the empty-info branch shows the kept info error through friendlyError');
   assert.ok(!app.includes("? friendlyError(lastInfoErr && lastInfoErr.message, url) : T.fetchFailed;"),
     'no regex-gated branch leaves other errors on the bare line');
-  assert.ok(app.includes("return T.fetchFailed + ' — ' + m.slice(0, 500);"),
-    'friendlyError still appends the raw message (capped at 500 chars) for unknown errors');
+  // 6.2.28 (57f8b33): the raw extractor sentence never stays
+  // the answer - an unknown error collapses to the plain line.
+  assert.ok(app.includes('return T.fetchFailed;'),
+    'friendlyError falls back to the plain fetch-failed line');
+  assert.ok(!app.includes("T.fetchFailed + ' — ' + m.slice(0, 500)"),
+    'the raw message is no longer appended for unknown errors');
   // Round 17, item 1c: the IPC prefix is stripped before any
   // matching or cutting, so it cannot eat the message budget.
   assert.ok(app.includes("replace(/^Error invoking remote method '[^']+':\\s*/, '')"),

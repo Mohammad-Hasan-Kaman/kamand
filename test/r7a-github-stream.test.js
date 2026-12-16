@@ -62,8 +62,11 @@ test('github parseRelease: the parsed 200 shapes into the detail info', () => {
   const info = github.parseRelease(JSON.parse(RELEASE_BODY), 'https://github.com/o/r/releases/latest', { owner: 'o', repo: 'r', tag: null });
   assert.equal(info.type, 'github');
   assert.equal(info.title, 'o/r');
-  assert.equal(info.assets.length, 1);
+  // 6.2.2: the tag's source zip rides after the release files.
+  assert.equal(info.assets.length, 2);
   assert.equal(info.assets[0].url, 'https://example.com/app-setup.exe');
+  assert.equal(info.assets[1].name, 'r-v1.0.0-source.zip');
+  assert.equal(info.assets[1].source, true);
 });
 
 /* ------------------------------------------------- streammatch.noMatchInfo */

@@ -20,8 +20,8 @@
  *  - Item 4 (tunnel cold start): a broken MASQUE-H2 route burned
  *    5 x 25 s = ~136 s before the fallback; the verify budget is
  *    now 15 s (a working route verifies in ~1-4 s) while the try
- *    count stays 5 - MASQUE-H3 once needed ~5 verifies before it
- *    started passing traffic, so the patience lives in the count.
+ *    count stayed 5 then (MASQUE-H3 once needed ~5 verifies before
+ *    it started passing traffic); 6.2.6 later cut it to 3.
  * No binary is ever spawned here except through the existing fake
  * vendor dir, _probeMedia is stubbed where a probe is needed, and
  * the one live-data test skips unless the real PIN1 fragments and
@@ -179,7 +179,13 @@ test('v614 hls: recovery rebuilds the PIN1 file from its real fragments', async 
   const rec = await svc._recoverHlsFragments({ job: { kind: 'video', duration: 15 }, outDir, lastDest: dest });
   assert.equal(rec.ok, true, `expected recovery, got: ${JSON.stringify(rec)}`);
   assert.equal(rec.fragments, 18);
-  assert.ok(rec.size > 11000000 && rec.size < 12000000, `size ${rec.size}`);
+  // 6.1.47: every PIN1 fragment on disk holds its segment six
+  // times over (the range-conflict retries appended it again and
+  // again; the init fragments three times), so the honest rebuild
+  // is the ~1.93 MB single-copy file - the old 11-12 MB figure was
+  // the repeated-segment file itself. Duration below is the
+  // completeness proof.
+  assert.ok(rec.size > 1800000 && rec.size < 2000000, `size ${rec.size}`);
   assert.ok(Math.abs(rec.duration - 15.019) < 0.05, `duration ${rec.duration}`);
   assert.equal(fs.statSync(dest).size, rec.size, 'the failed file is replaced by the rebuild');
   assert.equal(fs.readdirSync(outDir).filter((n) => /\.part-Frag\d+\.part$/i.test(n)).length, 0, 'consumed fragments are gone');
@@ -205,7 +211,9 @@ test('v614 tunnel: a broken route gets exactly MAX_SLOW_TRIES verifies at the 15
   const r = await t.runAttempt({ id: 'masque-h2', args: ['--masque', '--h2'], label: 'MASQUE · HTTP/2' }, 120000);
   const elapsed = Date.now() - t0;
   assert.equal(r.ok, false);
-  assert.equal(budgets.length, 5, `expected 5 verifies, got ${budgets.length}`);
+  // 6.2.6 cut MAX_SLOW_TRIES from 5 to 3 alongside the tunnel
+  // rework (explicit transport flags, 2-of-3-target connect).
+  assert.equal(budgets.length, 3, `expected 3 verifies, got ${budgets.length}`);
   assert.ok(budgets.every((ms) => ms === 15000), `budgets: ${budgets.join(',')}`);
   assert.ok(elapsed < 30000, `took ${elapsed} ms - must not burn the 120 s attempt timeout`);
 });
@@ -223,7 +231,7 @@ test('v614 tunnel: a working route verifies on the first try and connects at onc
 test('v614 tunnel: the tuning constants are named, not magic numbers (source)', () => {
   const src = read('src/tunnel.js');
   assert.ok(src.includes('VERIFY_TIMEOUT_MS = 15000'), 'the 15 s verify budget must be a named constant');
-  assert.ok(src.includes('MAX_SLOW_TRIES = 5'), 'the 5-try patience must be a named constant');
+  assert.ok(src.includes('MAX_SLOW_TRIES = 3'), 'the 3-try patience (6.2.6) must be a named constant');
   assert.ok(src.includes('verifyProxy(proxy, VERIFY_TIMEOUT_MS)'), 'runAttempt must use the named budget');
   assert.ok(src.includes('slowTries >= MAX_SLOW_TRIES'), 'runAttempt must use the named try count');
   assert.ok(!src.includes('verifyProxy(proxy, 25000)'), 'no 25 s verify budget may remain');
@@ -246,7 +254,8 @@ test('v614 play: the About text promises no APKPure mirror in any language', () 
     const about = getI18n(lang).aboutText;
     assert.ok(about && about.length > 100, `${lang}: about text present`);
     assert.ok(!/APKPure/i.test(about), `${lang}: must not promise an APKPure mirror`);
-    // fa names it in Persian (گوگل‌پلی); the rest use the Latin name.
-    assert.ok(/(Google Play|گوگل‌پلی)/i.test(about) && /APK/.test(about), `${lang}: must still describe the Play APK download`);
+    // fa names it in Persian (گوگل‌پلی); de hyphenates it
+    // (Google-Play-Link); the rest use the Latin name.
+    assert.ok(/(Google[ -]Play|گوگل‌پلی)/i.test(about) && /APK/.test(about), `${lang}: must still describe the Play APK download`);
   }
 });
