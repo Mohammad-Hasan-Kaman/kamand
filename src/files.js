@@ -61,6 +61,107 @@ function sanitizeFileName(name) {
   return n;
 }
 
+/* 6.2.31: a page-scan pick is often named by its link text
+ * ("lecture notes") while the real file hides behind a script
+ * address (view.php?id=...) - the landed file then had NO
+ * extension and would not open. The extension must come from
+ * the answer itself: Content-Disposition first, then the final
+ * address, then Content-Type. These pure helpers decide it. */
+const CONTENT_TYPE_EXTS = {
+  'application/pdf': 'pdf',
+  'application/zip': 'zip', 'application/x-zip-compressed': 'zip',
+  'application/x-rar-compressed': 'rar', 'application/vnd.rar': 'rar',
+  'application/x-7z-compressed': '7z',
+  'application/x-tar': 'tar', 'application/gzip': 'gz',
+  'application/x-gzip': 'gz', 'application/x-bzip2': 'bz2',
+  'application/x-xz': 'xz',
+  'application/epub+zip': 'epub',
+  'application/x-mobipocket-ebook': 'mobi',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.android.package-archive': 'apk',
+  'application/x-msdownload': 'exe', 'application/x-msi': 'msi',
+  'application/x-apple-diskimage': 'dmg',
+  'application/x-iso9660-image': 'iso',
+  'application/x-bittorrent': 'torrent',
+  'application/json': 'json',
+  'text/plain': 'txt', 'text/csv': 'csv', 'text/markdown': 'md',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/x-matroska': 'mkv',
+  'video/quicktime': 'mov', 'video/x-msvideo': 'avi',
+  'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac',
+  'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/wav': 'wav',
+  'audio/x-wav': 'wav', 'audio/flac': 'flac',
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif',
+  'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/avif': 'avif',
+  'font/ttf': 'ttf', 'font/otf': 'otf',
+};
+
+/** Extension a Content-Type names ('' when it names none). */
+function extFromContentType(contentType) {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  return CONTENT_TYPE_EXTS[ct] || '';
+}
+
+/** The filename a Content-Disposition header carries ('' when none). */
+function dispositionFileName(header) {
+  const h = String(header || '');
+  const star = /filename\*\s*=\s*(?:[^']*'[^']*')?([^;]+)/i.exec(h);
+  if (star) {
+    let v = star[1].trim().replace(/^"|"$/g, '');
+    try { v = decodeURIComponent(v); } catch (_) { /* keep raw */ }
+    if (v) return v.split(/[\\/]/).pop() || '';
+  }
+  const plain = /filename\s*=\s*"([^"]+)"/i.exec(h)
+    || /filename\s*=\s*([^;]+)/i.exec(h);
+  if (plain) {
+    let v = plain[1].trim().replace(/^"|"$/g, '');
+    try { v = decodeURIComponent(v); } catch (_) { /* keep raw */ }
+    return v.split(/[\\/]/).pop() || '';
+  }
+  return '';
+}
+
+/** Extensions that name a real file (not a script endpoint). */
+const KNOWN_FILE_EXTS = new Set([
+  ...FILE_EXTS,
+  'mp4', 'webm', 'mkv', 'mov', 'avi', 'm4v', 'ts',
+  'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'flac',
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'avif', 'bmp',
+  'srt', 'vtt', 'ass', 'log', 'pcap', 'ova', 'vmdk', 'img',
+]);
+
+/** The real-file extension of a NAME ('' when none/script). */
+function knownExtOfName(name) {
+  const n = String(name || '');
+  const dot = n.lastIndexOf('.');
+  if (dot <= 0) return '';
+  const ext = n.slice(dot + 1).toLowerCase();
+  return KNOWN_FILE_EXTS.has(ext) ? ext : '';
+}
+
+/**
+ * Give a landing name its real extension. A name that already
+ * carries a known extension keeps it, unless the server's own
+ * disposition name proves a different one. A script extension
+ * (view.php) or no extension takes the proven extension.
+ */
+function fileNameWithExt(name, ext, provenExt) {
+  const clean = sanitizeFileName(name) || 'download';
+  const want = String(ext || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const proven = String(provenExt || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const have = knownExtOfName(clean);
+  if (have && !(proven && proven !== have)) return clean;
+  const use = proven || want;
+  if (!use) return clean;
+  const stem = have ? clean.slice(0, clean.length - have.length - 1)
+    : clean.replace(/\.(?:php|aspx?|jsp|cfm|pl|py|rb)$/i, '');
+  return sanitizeFileName(`${stem || 'download'}.${use}`) || clean;
+}
+
 /** The file name a direct download should land under. */
 function fileNameFromUrl(url) {
   let name = '';
@@ -840,6 +941,6 @@ async function deleteDuplicateFiles(dir, deleteGroups) {
   return { deleted, skipped, bytes };
 }
 
-const filesApi = { FILE_EXTS, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, isIntermediateMedia, pinnedTitleMax, cappedPinTitle, partBracketIds, realVideoId, isOrphanPart, videoIdsFromUrl, canonicalJobUrl, sameJobUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders, deleteDuplicateFiles };
+const filesApi = { FILE_EXTS, CONTENT_TYPE_EXTS, extFromContentType, dispositionFileName, knownExtOfName, fileNameWithExt, urlExtension, classifyFileUrl, fileNameFromUrl, sanitizeFileName, extractUrls, pasteAction, pickDownloadDir, subDirPath, composeJobDir, contentFolderName, playlistFolderName, titleFromSlug, isStreamUrl, soundCloudKind, matchFolderById, isLibraryIntermediate, isIntermediateMedia, pinnedTitleMax, cappedPinTitle, partBracketIds, realVideoId, isOrphanPart, videoIdsFromUrl, canonicalJobUrl, sameJobUrl, findOrphanParts, deleteOrphanParts, planFolderConsolidation, consolidateFolders, deleteDuplicateFiles };
 if (typeof module !== 'undefined' && module.exports) module.exports = filesApi;
 if (typeof window !== 'undefined') window.KamanFiles = filesApi;

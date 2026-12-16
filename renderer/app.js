@@ -544,6 +544,7 @@ function enqueue(input) {
       jobOwnerName(input, url, platformKey),
       fileSubDir),
     fileName: input.fileName || '',
+    fileExt: input.fileExt || '',
     // Completion evidence (v6.1.0): the source's duration for
     // media, the exact promised size for store files - the
     // engine's landing checks hold the file to both.
@@ -856,6 +857,7 @@ async function pump() {
             webLogin: j.webLogin || undefined,
             outDir: j.outDir || downloadsDir,
             fileName: j.fileName || undefined,
+            fileExt: j.fileExt || undefined,
             // Page-scan jobs must reach the engine flagged, or their
             // files download cookieless and shielded sites answer
             // with an HTML page instead of the file (v4.9).
@@ -1464,7 +1466,14 @@ function paintJobProgress(j) {
   // painter now hides both unless the job is downloading/merging,
   // and the terminal branches below clear the stored values too.
   const running = j.status === 'downloading' || j.status === 'merging';
-  qs('[data-f="fill"]', el).style.width = (j.pct || 0) + '%';
+  // 6.2.31: bytes flowing with no known total is not 0% - the
+  // bar moves indeterminate and the sizes line carries the
+  // downloaded amount until a total exists.
+  const noTotal = running && j.status === 'downloading'
+    && j.downloadedKb > 0 && !(j.totalKb > 0);
+  const fillEl = qs('[data-f="fill"]', el);
+  fillEl.classList.toggle('indeterminate', !!noTotal);
+  fillEl.style.width = noTotal ? '' : (j.pct || 0) + '%';
   // Round 19, item 6: a merging job's numbers are frozen by
   // definition - the bytes are all in, only the final file is
   // being built - so the row shows no pct, sizes, speed or ETA
@@ -1504,7 +1513,7 @@ function paintJobProgress(j) {
   // whole live download because no progress event ever came).
   qs('[data-f="pct"]', el).textContent = running && j.phase === 'live' && !(j.totalKb > 0)
     ? (T.downloadingLive || 'در حال ضبط پخش زنده…')
-    : (running ? Math.floor(j.pct || 0) + '%' : '');
+    : (noTotal ? '' : (running ? Math.floor(j.pct || 0) + '%' : ''));
   // Round 21, N1 (b): while the audio part downloads after a
   // late join, the row names the phase instead of a bare pct -
   // the number just dropped honestly off its old peak, and a
@@ -1972,7 +1981,7 @@ function mountPreview(mount, info, sourceUrl) {
         <button class="btn btn-primary" data-role="download">${icon('dl')}<span>${esc(T.download)}</span></button>
         <button class="btn" data-role="audio">${esc(T.audioOnly)}</button>
         ${hasVideoContent ? `<button class="btn" data-role="video">${esc(T.videoOnly)}</button>` : ''}
-        ${info.directMap ? '' : `<button class="btn" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button>`}
+        <button class="btn" data-role="copyurl">${esc(T.copyStreamUrl || '')}</button>
       </div>
     </div>`;
   mount.appendChild(wrap);
@@ -2138,9 +2147,11 @@ function mountPreview(mount, info, sourceUrl) {
   });
   // Copy direct link (v4.1): resolves the signed stream URL of the
   // currently chosen format through the engine (-g equivalent). The
-  // URL is signed and expires - the toast says so. Not offered for
-  // resolver-mapped media (Aparat), whose stream URL the engine
-  // already holds and yt-dlp cannot re-probe.
+  // URL is signed and expires - the toast says so. 6.2.31:
+  // resolver-mapped media (Aparat, Bilibili, Pinterest...) offer
+  // it too - the map already holds the direct address, so the
+  // button simply copies the chosen height's entry instead of
+  // hiding (the owner found no button at all there).
   const copyBtn = qs('[data-role="copyurl"]', wrap);
   if (copyBtn) copyBtn.addEventListener('click', async () => {
     copyBtn.disabled = true;
@@ -2152,16 +2163,42 @@ function mountPreview(mount, info, sourceUrl) {
     const oldLabel = copyBtn.textContent;
     copyBtn.textContent = T.fetchingInfo || '';
     try {
-      const link = await K.getStreamUrl(sourceUrl, routeArgFor(sourceUrl), accountOpts(sourceUrl), chosen.formatId, chosen.height || 0);
-      await navigator.clipboard.writeText(link);
+      let link = '';
+      if (info.directMap) {
+        const keys = Object.keys(info.directMap);
+        const pick = info.directMap[chosen.height]
+          || info.directMap[keys.sort((a, b) => Number(b) - Number(a))[0]];
+        link = typeof pick === 'string' ? pick : (pick && pick.url) || '';
+      }
+      if (!link) {
+        // The same account choice and scan session the download
+        // itself would use (base() carries both) - copy used to
+        // run anonymous and fail where the download worked.
+        const opts = {
+          ...((sessSel && sessSel.value === 'off') ? {} : (accountOpts(sourceUrl) || {})),
+          ...(detailScanHosts.has(scanHostOf(sourceUrl)) ? { fromScan: true } : {}),
+        };
+        link = await K.getStreamUrl(info.url || sourceUrl, routeArgFor(sourceUrl), opts, chosen.formatId, chosen.height || 0);
+      }
+      if (!link) throw new Error('no direct URL');
+      // Main-process clipboard first (no focus/gesture expiry
+      // after the seconds-long resolve); renderer as fallback.
+      if (K.copyText) await K.copyText(link);
+      else await navigator.clipboard.writeText(link);
       toast(T.streamUrlCopied || '');
-    } catch (_) {
-      // A failed copy must not leave the previous link in the
-      // clipboard to be pasted as if it were this one (the
-      // hunt's D4 read was the stale B1 URL, itag 18, after a
-      // failed 720p copy) - clear it, then say so.
-      try { await navigator.clipboard.writeText(''); } catch (_) { /* clipboard unavailable */ }
-      toast(T.streamUrlFailed || '');
+    } catch (e) {
+      // 6.2.31: a failed copy leaves the clipboard alone (it
+      // used to erase whatever the user had copied before) and
+      // a login wall says so plainly instead of the generic
+      // failure - Vimeo's copy died exactly that way.
+      const m = String((e && e.message) || e || '');
+      if (/vimeo\.com/i.test(sourceUrl) && /only works when logged-in|login|sign in|cookies/i.test(m)) {
+        toast(T.vimeoLoginNeeded || T.streamUrlFailed || '');
+      } else if (/login required|sign in|cookies|only works when logged-in/i.test(m)) {
+        toast(T.loginNeededHint || T.streamUrlFailed || '');
+      } else {
+        toast(T.streamUrlFailed || '');
+      }
     } finally {
       copyBtn.textContent = oldLabel;
       copyBtn.disabled = false;
@@ -4484,7 +4521,7 @@ function mountScanResults(mount, r, pageUrl) {
           url: it.url, title: it.name, kind: 'file',
           platform: P.detect(pageUrl) || 'web', originUrl: pageUrl,
           formatId: 'file', formatLabel: kindLabel(it.kind),
-          fileName: it.name, fromScan: true,
+          fileName: it.name, fileExt: it.ext || '', fromScan: true,
           ownerName, ...(dir ? { subDir: dir } : {}),
         });
       if (j && !dupJobs.has(j)) n++;

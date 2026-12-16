@@ -125,7 +125,7 @@ button, select { cursor: pointer; }
 .brand-img { width: 36px; height: 36px; border-radius: 9px; flex: 0 0 auto; }
 .brand-img.big { width: 76px; height: 76px; border-radius: 18px; }
 .brand-name { font-size: 17px; font-weight: 700; letter-spacing: .2px; line-height: 1.2; }
-.brand-sub { font-size: 11.5px; color: var(--text-faint); }
+.brand-sub { font-size: 11.5px; line-height: 1.6; color: var(--text-faint); }
 .nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .nav-platform .platform-dot { margin-top: 0; }
 .nav-group {
@@ -357,6 +357,9 @@ textarea {
 }
 .bar { height: 6px; background: var(--bg-inset); border-radius: 4px; overflow: hidden; margin-top: 7px; }
 .bar-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 4px; transition: width .25s ease; }
+/* 6.2.31: unknown total - a moving segment, not a 0% fill. */
+.bar-fill.indeterminate { width: 40%; animation: bar-slide 1.2s ease-in-out infinite alternate; }
+@keyframes bar-slide { from { margin-inline-start: 0; } to { margin-inline-start: 60%; } }
 .bar-wide { flex: 1; margin-top: 0; }
 .row-between { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .overall { display: flex; align-items: center; gap: 10px; flex: 1; font-size: 12.5px; color: var(--text-dim); }
@@ -685,7 +688,7 @@ fieldset.card legend {
 .lib-tabs { margin-bottom: 16px; }
 /* Page-scan card on Home (v4.7): the scan is a titled card with
  * its action on the side, not a small button under the paste box. */
-.scan-card { display: flex; align-items: center; gap: 16px; margin-top: 18px; }
+.scan-card { display: flex; align-items: center; gap: 16px; margin-top: 12px; padding: 13px 16px; }
 .scan-card-main { flex: 1; min-width: 0; }
 .scan-card .note { margin: 0; }
 .scan-card .btn { flex: 0 0 auto; }
@@ -698,10 +701,14 @@ fieldset.card legend {
  * the icon (56px) plus gaps leave the name about 75px there. At
  * 200px the same width holds four columns, each name gets about
  * 120px, and every service name fits whole. */
-.pop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 2px 0 10px; }
+.pop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 9px; margin: 2px 0 8px; }
+/* 6.2.31: Home fits without fullscreen - the popular section
+   heading and the page top give back their extra air here. */
+[data-page-panel="home"] .section-h { margin: 12px 0 8px; }
+[data-page-panel="home"] .page-sub { margin-bottom: 10px; }
 .pop-tile {
-  display: flex; align-items: center; gap: 12px; text-align: start;
-  padding: 12px 14px; background: var(--bg-raise); border: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px; text-align: start;
+  padding: 9px 12px; background: var(--bg-raise); border: 1px solid var(--border);
   border-radius: 12px; cursor: pointer; color: var(--text); font-family: var(--font);
 }
 .pop-tile:hover { border-color: var(--border-strong); background: var(--hover); }

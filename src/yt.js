@@ -608,6 +608,79 @@ function fixBogusImageExt(file) {
   } catch (_) { return file; }
 }
 
+/**
+ * 6.2.31: the real format of a landed file from its first
+ * bytes, for the page-scan picks whose link text named them
+ * and whose script address named nothing - they landed with
+ * NO extension and would not open (the owner's Ravin PDF,
+ * 5,448,116 bytes of %PDF under a bare Persian title). The
+ * disposition/content-type name is preferred upstream; this
+ * sniff is the last honest witness. Pure, exported for tests.
+ */
+function sniffFileExt(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  const img = sniffImageExt(b);
+  if (img) return img;
+  if (b.length >= 5 && b.toString('ascii', 0, 5) === '%PDF-') return 'pdf';
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b
+    && (b[2] === 0x03 || b[2] === 0x05 || b[2] === 0x07)) return 'zip';
+  if (b.length >= 7 && b.toString('ascii', 0, 7) === 'Rar!\x1a\x07') return 'rar';
+  if (b.length >= 6 && b[0] === 0x37 && b[1] === 0x7a && b[2] === 0xbc
+    && b[3] === 0xaf && b[4] === 0x27 && b[5] === 0x1c) return '7z';
+  if (b.length >= 3 && b[0] === 0x1f && b[1] === 0x8b) return 'gz';
+  if (b.length >= 12 && b.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = b.toString('ascii', 8, 12);
+    if (/^(M4A |M4B |mp4a)$/.test(brand)) return 'm4a';
+    if (/^(qt  )$/.test(brand)) return 'mov';
+    return 'mp4';
+  }
+  if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'mkv';
+  if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF'
+    && b.toString('ascii', 8, 12) === 'AVI ') return 'avi';
+  if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF'
+    && b.toString('ascii', 8, 12) === 'WAVE') return 'wav';
+  if (b.length >= 4 && b.toString('ascii', 0, 4) === 'OggS') return 'ogg';
+  if (b.length >= 4 && b.toString('ascii', 0, 4) === 'fLaC') return 'flac';
+  if (b.length >= 3 && b.toString('ascii', 0, 3) === 'ID3') return 'mp3';
+  if (b.length >= 2 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0) return 'mp3';
+  if (b.length >= 2 && b[0] === 0x4d && b[1] === 0x5a) return 'exe';
+  return '';
+}
+
+/**
+ * Rename a landed file that carries no real extension (or a
+ * script one) to the extension its bytes prove. A name with a
+ * known extension is never touched here. Never overwrites.
+ */
+function fixExtensionlessFile(file) {
+  try {
+    if (!file || files.knownExtOfName(path.basename(file))) return file;
+    const fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(16);
+    const n = fs.readSync(fd, head, 0, 16, 0);
+    fs.closeSync(fd);
+    const ext = sniffFileExt(head.subarray(0, n));
+    if (!ext) return file;
+    const dir = path.dirname(file);
+    const stem = path.basename(file).replace(/\.(?:php|aspx?|jsp|cfm|image)$/i, '');
+    let target = path.join(dir, `${stem}.${ext}`);
+    for (let i = 2; fs.existsSync(target); i++) target = path.join(dir, `${stem} (${i}).${ext}`);
+    fs.renameSync(file, target);
+    return target;
+  } catch (_) { return file; }
+}
+
+/** Remaining time as mm:ss (h:mm:ss past an hour); '' when unknown. */
+function etaText(seconds) {
+  const s = Math.round(Number(seconds) || 0);
+  if (!(s > 0) || !Number.isFinite(s)) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  return `${h > 0 ? h + ':' : ''}${mm}:${String(sec).padStart(2, '0')}`;
+}
+
 function sumPartTotals(parts, partDests, excludeThumb) {
   const seen = new Set();
   let tot = 0;
@@ -1577,6 +1650,7 @@ class YtdlpService extends EventEmitter {
     const capSel = h > 0 ? `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]` : 'bestvideo+bestaudio/best';
     const primary = !formatId || formatId === 'best' ? 'bestvideo+bestaudio/best'
       : formatId === 'audio' ? 'bestaudio/best'
+      : formatId === 'video-only' ? 'bestvideo/best'
       : `${formatId}+bestaudio[ext=m4a]/${formatId}+bestaudio/${capSel}`;
     const byHeight = h > 0 ? `bestvideo[height<=${h}][protocol=https]+bestaudio/best` : null;
     const isManifest = (u) => /manifest\.googlevideo\.com|\.m3u8(\?|$)/i.test(String(u || ''));
@@ -1609,26 +1683,47 @@ class YtdlpService extends EventEmitter {
       // original error if that fails too, so the ladder still
       // gets its turn. isRetryable is the splitter on purpose -
       // isNoFormats stays out of it (see its note above).
-      let line = '';
+      // 6.2.31: on SoundCloud and Dailymotion the ONLY direct
+      // address the site offers is an HLS manifest (.m3u8) -
+      // rejecting it made "copy direct link" fail outright on
+      // those popular platforms while the card itself worked.
+      // A plain https file still wins when one exists (the
+      // height fallback hunts for it); the manifest is kept as
+      // the honest direct link when it is all there is. The
+      // selector ladder also covers a format id this extraction
+      // does not know (native-resolver ids, a stale pick).
+      const selectors = [...new Set([
+        primary, byHeight, capSel,
+        'bestvideo+bestaudio/best', 'best', 'bestaudio/best',
+      ].filter(Boolean))];
+      let manifest = '';
       let primaryErr = null;
-      try {
-        line = await resolve(routeProxy, primary);
-      } catch (e) {
-        // 6.2.29: an egress refusal (Bilibili 412) is a route
-        // verdict too - rethrow so the ladder moves on instead
-        // of burning the height fallback on the refused egress.
-        if (isRetryable(e && e.message, isYouTubeHost(url))
-          || isEgressRejection(e && e.message, url)) throw e;
-        primaryErr = e;
-      }
-      if ((!line || isManifest(line)) && byHeight) {
+      for (let i = 0; i < selectors.length; i++) {
+        let line = '';
         try {
-          const fb = await resolve(routeProxy, byHeight);
-          if (fb && !isManifest(fb)) line = fb;
-        } catch (_) { /* keep the primary answer (or its absence) */ }
+          line = await resolve(routeProxy, selectors[i]);
+        } catch (e) {
+          if (i === 0) {
+            // 6.2.29: an egress refusal (Bilibili 412) is a route
+            // verdict too - rethrow so the ladder moves on instead
+            // of burning the fallbacks on the refused egress.
+            if (isRetryable(e && e.message, isYouTubeHost(url))
+              || isEgressRejection(e && e.message, url)) throw e;
+            primaryErr = e;
+          }
+          continue;
+        }
+        if (!line) continue;
+        if (!isManifest(line)) return line;
+        if (!manifest) manifest = line;
+        // A manifest in hand: only the https height hunt is
+        // still worth one more call, not the whole ladder.
+        if (byHeight && selectors[i] !== byHeight
+          && selectors.indexOf(byHeight) > i) continue;
+        break;
       }
-      if (!line || isManifest(line)) throw primaryErr || new Error('no direct URL in yt-dlp output');
-      return line;
+      if (manifest) return manifest;
+      throw primaryErr || new Error('no direct URL in yt-dlp output');
     };
     return this._withTunnelFallback(run, proxy, isYouTubeHost(url), url);
   }
@@ -7328,10 +7423,18 @@ class YtdlpService extends EventEmitter {
     if (!/\.(mp4|webm|mkv|mov|m4v|m4a|mp3|opus|weba|aac|ogg)$/i.test(dest)) {
       dest = fixBogusImageExt(dest);
     }
-    const done = () => send({
-      type: 'done', title: job.title, dir: outDir,
-      file: path.basename(dest),
-    });
+    // 6.2.31: a page-scan pick named by its link text landed
+    // extensionless and would not open. The bytes are the last
+    // witness when neither the name nor the answer named a type.
+    dest = fixExtensionlessFile(dest);
+    const done = () => {
+      let size = 0;
+      try { size = fs.statSync(dest).size; } catch (_) { /* size stays 0 */ }
+      send({
+        type: 'done', title: job.title, dir: outDir,
+        file: path.basename(dest), size,
+      });
+    };
     if (!/\.(mp4|webm|mkv|mov|m4v)$/i.test(dest)) { done(); return; }
     let probe = null;
     try { probe = await this._probeMedia(dest); } catch (_) { probe = null; }
@@ -7429,6 +7532,33 @@ class YtdlpService extends EventEmitter {
    * tunnel cannot be - aria2c has no SOCKS support, so the transfer
    * then goes direct), else a plain node https stream.
    */
+  /**
+   * 6.2.31: the finished file's path once the answer's own
+   * naming is known. Content-Disposition beats the final
+   * address, which beats Content-Type; a name that already
+   * carries a known extension keeps it unless the disposition
+   * proves another. Never overwrites a landed file.
+   */
+  _landedDest(outDir, name, meta) {
+    const m = meta || {};
+    const dispName = files.dispositionFileName(m.contentDisposition);
+    const proven = files.knownExtOfName(dispName);
+    const ext = proven
+      || files.knownExtOfName('x.' + files.urlExtension(m.finalUrl || ''))
+      || files.extFromContentType(m.contentType);
+    const finalName = files.fileNameWithExt(name, ext, proven);
+    let dest = path.join(outDir, finalName);
+    if (finalName !== name && fs.existsSync(dest)) {
+      const dot = finalName.lastIndexOf('.');
+      const stem = dot > 0 ? finalName.slice(0, dot) : finalName;
+      const suffix = dot > 0 ? finalName.slice(dot) : '';
+      for (let i = 2; fs.existsSync(dest); i++) {
+        dest = path.join(outDir, `${stem} (${i})${suffix}`);
+      }
+    }
+    return dest;
+  }
+
   _downloadFile(job, proxy) {
     const outDir = job.outDir || process.env.USERPROFILE;
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -7436,8 +7566,13 @@ class YtdlpService extends EventEmitter {
     // mirror routes (APKPure) and CDN URLs (Instagram, GitHub
     // assets) name nothing useful - the card that created the job
     // knows the real file name.
-    const wanted = job.fileName ? files.sanitizeFileName(job.fileName) || files.fileNameFromUrl(job.url)
+    const wantedRaw = job.fileName ? files.sanitizeFileName(job.fileName) || files.fileNameFromUrl(job.url)
       : files.fileNameFromUrl(job.url);
+    // 6.2.31: the scan pick's own extension (or the address's)
+    // rides the landing name from the start, so the .part, the
+    // queue row and the finished file all carry it.
+    const wanted = files.fileNameWithExt(wantedRaw,
+      job.fileExt || files.urlExtension(job.url));
     const id = job.id || `j${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     if (this._jobs.has(id)) return id;
     const name = this._uniqueLandingName(outDir, wanted);
@@ -7480,22 +7615,31 @@ class YtdlpService extends EventEmitter {
       const controller = new AbortController();
       const handle = { kill: () => { try { controller.abort(); } catch (_) { /* ignore */ } } };
       this._jobs.set(id, handle);
-      let lastSize = 0;
-      let lastAt = Date.now();
+      // 6.2.31: progress is measured over a window, not per
+      // chunk - one small chunk in 2 ms read as 33 MB/s next to
+      // a 500 KB/s average, and no remaining time was ever sent.
+      let winSize = 0;
+      let winAt = Date.now();
+      let fetchMeta = null;
       (async () => {
         try {
-          await this._fetchViaSession(job.url, part, {
+          fetchMeta = await this._fetchViaSession(job.url, part, {
             signal: controller.signal,
             onProgress: (received, total) => {
               const now = Date.now();
-              const speedKb = Math.max(0, Math.round(((received - lastSize) / 1024) / Math.max(0.001, (now - lastAt) / 1000)));
-              lastSize = received; lastAt = now;
+              const doneAll = total > 0 && received >= total;
+              if (!doneAll && now - winAt < 500) return;
+              const secs = Math.max(0.001, (now - winAt) / 1000);
+              const speedBps = Math.max(0, (received - winSize) / secs);
+              winSize = received; winAt = now;
               send({
                 type: 'progress',
                 pct: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0,
                 downloaded: Math.round(received / 1024),
                 total: Math.round(total / 1024),
-                speed: speedKb,
+                speed: Math.round(speedBps / 1024),
+                eta: total > received && speedBps > 0
+                  ? etaText((total - received) / speedBps) : '',
               });
             },
           });
@@ -7521,12 +7665,13 @@ class YtdlpService extends EventEmitter {
           // file stays on disk as .part - recoverable by hand -
           // but the queue row has to say so, not claim "done"
           // for a file the Downloads page cannot even list.
+          const landed = this._landedDest(outDir, name, fetchMeta);
           let renameErr = null;
-          try { fs.renameSync(part, dest); } catch (e) { renameErr = e; }
+          try { fs.renameSync(part, landed); } catch (e) { renameErr = e; }
           if (renameErr) {
             send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
           } else {
-            await this._finishFileDownload(dest, job, proxy, send, outDir);
+            await this._finishFileDownload(landed, job, proxy, send, outDir);
           }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
@@ -7582,6 +7727,9 @@ class YtdlpService extends EventEmitter {
         '--ssl-revoke-best-effort',
         '--proxy', String(proxy).replace(/^socks5:\/\//i, 'socks5h://'),
         ...headerArgs,
+        // 6.2.31: keep the answer's headers - the disposition
+        // name and content type name the finished file's type.
+        '-D', part + '.headers',
         '-o', part, '--', job.url,
       ];
       const child = spawn(process.platform === 'win32' ? 'curl.exe' : 'curl',
@@ -7615,7 +7763,7 @@ class YtdlpService extends EventEmitter {
           const speedKb = Math.max(0, Math.round(((st.size - lastSize) / 1024) / Math.max(0.001, (now - lastAt) / 1000)));
           lastSize = st.size; lastAt = now;
           const downloadedKb = Math.round(st.size / 1024);
-          send({ type: 'progress', pct: totalKb > 0 ? Math.min(99, Math.round((downloadedKb / totalKb) * 100)) : 0, downloaded: downloadedKb, total: totalKb, speed: speedKb });
+          send({ type: 'progress', pct: totalKb > 0 ? Math.min(99, Math.round((downloadedKb / totalKb) * 100)) : 0, downloaded: downloadedKb, total: totalKb, speed: speedKb, eta: totalKb > downloadedKb && speedKb > 0 ? etaText((totalKb - downloadedKb) / speedKb) : '' });
         } catch (_) { /* the .part file appears once data flows */ }
       }, 700);
       child.on('error', (err) => {
@@ -7638,12 +7786,25 @@ class YtdlpService extends EventEmitter {
           // Same rule as the session branch (v5.0): a failed
           // rename is an error, never a "done" - the file stays
           // as .part on disk for the user to recover by hand.
+          let meta = null;
+          try {
+            const dump = fs.readFileSync(part + '.headers', 'utf8');
+            const blocks = dump.split(/\r?\n\r?\n/).filter((b) => /^HTTP\//i.test(b.trim()));
+            const last = blocks[blocks.length - 1] || '';
+            const grab = (h) => {
+              const m = new RegExp('^' + h + ':\\s*(.+)$', 'im').exec(last);
+              return m ? m[1].trim() : '';
+            };
+            meta = { contentDisposition: grab('content-disposition'), contentType: grab('content-type') };
+          } catch (_) { /* headers are a naming hint, not a gate */ }
+          try { fs.rmSync(part + '.headers', { force: true }); } catch (_) { /* ignore */ }
+          const landed = this._landedDest(outDir, name, meta);
           let renameErr = null;
-          try { fs.renameSync(part, dest); } catch (e) { renameErr = e; }
+          try { fs.renameSync(part, landed); } catch (e) { renameErr = e; }
           if (renameErr) {
             send({ type: 'error', message: `rename-failed: ${(renameErr && renameErr.message) || renameErr}` });
           } else {
-            await this._finishFileDownload(dest, job, proxy, send, outDir);
+            await this._finishFileDownload(landed, job, proxy, send, outDir);
           }
         } else {
           try { fs.rmSync(part, { force: true }); } catch (_) { /* ignore */ }
@@ -7766,6 +7927,7 @@ class YtdlpService extends EventEmitter {
     const startedAt = Date.now();
     let received = 0;
     let total = 0;
+    let nodeMeta = null;
     // P5 (round 25): speed counts this attempt's bytes only.
     // received still carries the resumed prefix, which inflates it.
     let freshKb = 0;
@@ -7792,6 +7954,11 @@ class YtdlpService extends EventEmitter {
           }
           const append = res.statusCode === 206 && resumeAt > 0;
           if (res.statusCode !== 200 && !append) { res.resume(); fail(`HTTP ${res.statusCode}`, true); return; }
+          nodeMeta = {
+            finalUrl: u,
+            contentType: res.headers['content-type'] || '',
+            contentDisposition: res.headers['content-disposition'] || '',
+          };
           const len = parseInt(res.headers['content-length'] || '0', 10);
           received = append ? resumeAt / 1024 : 0;
           freshKb = 0;
@@ -7810,14 +7977,17 @@ class YtdlpService extends EventEmitter {
             received += c.length / 1024;
             freshKb += c.length / 1024;
             const now = Date.now();
-            if (total > 0 && now - lastSentAt >= 250) {
+            if (now - lastSentAt >= 250) {
               lastSentAt = now;
               const secs = Math.max(1, (now - startedAt) / 1000);
+              const speedKb = freshKb / secs;
               send({
                 type: 'progress',
-                pct: Math.min(99, (received / total) * 100),
+                pct: total > 0 ? Math.min(99, (received / total) * 100) : 0,
                 downloaded: received, total,
-                speed: freshKb / secs, eta: '',
+                speed: speedKb,
+                eta: total > received && speedKb > 0
+                  ? etaText((total - received) / speedKb) : '',
               });
             }
           });
@@ -7837,11 +8007,12 @@ class YtdlpService extends EventEmitter {
               }
               const verdict = await this._verifyFile(part, job, name);
               if (!verdict.ok) { fail(verdict.message); return; }
-              try { fs.renameSync(part, dest); } catch (e) { fail(`rename-failed: ${String(e && e.message || e)}`, true); return; }
+              const landed = this._landedDest(outDir, name, nodeMeta);
+              try { fs.renameSync(part, landed); } catch (e) { fail(`rename-failed: ${String(e && e.message || e)}`, true); return; }
               settled = true;
               this._jobs.delete(id);
               if (ctl.canceled) return;
-              await this._finishFileDownload(dest, job, proxy, send, outDir);
+              await this._finishFileDownload(landed, job, proxy, send, outDir);
             });
           });
           ws.on('error', (e) => fail(String(e && e.message || e), true));
@@ -8069,4 +8240,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, hlsDownloaderArgs, parseFfmpegStats, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, bilibiliCanonicalUrl, bilibiliVideoId, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, sniffFileExt, fixExtensionlessFile, etaText, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, hlsDownloaderArgs, parseFfmpegStats, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, bilibiliCanonicalUrl, bilibiliVideoId, guessedHeightFor, createTotalStabilizer, sumPartTotals };

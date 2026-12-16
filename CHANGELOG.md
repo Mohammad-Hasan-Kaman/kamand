@@ -4,6 +4,39 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.31] - 2026-12-16
+
+- "Copy direct link" works on the popular platforms again. On
+  SoundCloud and Dailymotion the only direct address the site
+  offers is an HLS playlist (.m3u8); the app used to reject it
+  and report failure, and now copies it when no plain file
+  exists. Resolver-mapped media (Aparat, Bilibili, Pinterest)
+  shows the button too and copies the resolved address. The
+  copy uses the same account choice and signed-in session as
+  the download, writes through the main-process clipboard, no
+  longer erases the clipboard on failure, and a login wall
+  (Vimeo) says so plainly in every language.
+- The app opens with every Home section visible: the window
+  now sizes itself to the screen's work area and the popular
+  tiles are compact, so the web-page files card no longer
+  hides below the fold until fullscreen.
+- Files picked from a web page land with their real
+  extension. A pick named by its link text behind a script
+  address (a course PDF, say) used to land extensionless and
+  would not open; the extension now comes from the scan, the
+  answer's own file name, its final address or content type,
+  and the file's first bytes as the last witness.
+- Page-file downloads show honest progress: speed measured
+  over a window instead of per chunk, a remaining-time
+  estimate, bytes with a moving bar while the total is
+  unknown (never a fake 0%), and the finished row carries
+  the real file size.
+- New slogan in all seven languages, under the app name and
+  on the About page, and a rewritten About text. The site
+  count now matches the app's own catalogue: 1,169 entries
+  across 869 domains, so Home says "800+ sites" instead of
+  the old, unproven 1700.
+
 ## [6.2.4] - 2026-12-13
 
 - Returning to Automatic simultaneous downloads now shows and

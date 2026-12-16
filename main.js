@@ -4,7 +4,7 @@
  * Electron app: window + IPC wiring between renderer and the
  * tunnel (Aether) and yt-dlp services.
  */
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, session, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, session, safeStorage, clipboard, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -456,11 +456,20 @@ function createWindow(isDev) {
     splashWin.once('ready-to-show', () => { splashPaintedAt = Date.now(); traceStartup('splash-painted'); });
   }
 
+  // 6.2.31: the fixed 1250x820 window hid Home's page-scan
+  // card below the fold - the owner had to fullscreen the app
+  // to see every Home section. Open sized to the screen's work
+  // area instead (capped, so a large monitor still gets a
+  // window, not a wall), with the compact Home layout below.
+  const work = screen.getPrimaryDisplay().workAreaSize;
+  const winW = Math.min(1400, Math.max(860, work.width - 32));
+  const winH = Math.min(920, Math.max(640, work.height - 32));
   win = new BrowserWindow({
-    width: 1250,
-    height: 820,
-    minWidth: 860,
-    minHeight: 640,
+    width: Math.min(winW, work.width),
+    height: Math.min(winH, work.height),
+    minWidth: Math.min(860, work.width),
+    minHeight: Math.min(640, work.height),
+    center: true,
     show: false,
     title: 'Kamand',
     icon: nativeImage.createFromPath(path.join(__dirname, 'renderer', 'assets', 'app-icon.png')),
@@ -2297,11 +2306,32 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   }
   return yt.download(job, withProxy(proxy));
 });
+// 6.2.31: the copy button writes through the main process.
+// The renderer's navigator.clipboard needs a focused document
+// and a fresh user gesture; resolving a signed link takes
+// seconds, so by write time both could be gone and the copy
+// silently failed. Electron's clipboard has neither condition.
+ipcMain.handle('clipboard:write', (_e, text) => {
+  clipboard.writeText(String(text || ''));
+  return true;
+});
 ipcMain.handle('yt:getUrl', async (_e, url, proxy, opts, formatId, height) => {
   assertNotBlocked(url);
   url = await resolveLinkedInShort(url);
   await settleRoute(proxy);
+  // 6.2.31: same tunnel-up wait and scan-session cookies as
+  // yt:info - copy used to fail where the card itself worked.
+  if (!proxy && tunnel && routeOrder().length === 0 && tunnel.ensureRunning) {
+    await waitForTunnelUp(30000);
+  }
   opts = await resolveSessionOpts(opts || null);
+  if (opts && opts.fromScan) {
+    if (!opts.cookiesFile) {
+      const f = await scanCookiesFile(url).catch(() => null);
+      if (f) opts.cookiesFile = f;
+    }
+    delete opts.fromScan;
+  }
   const urlAttempt = (o) => {
     if (proxy === 'direct-first') return withRouteFallback((p) => yt.directUrl(url, p, o, formatId, height), null, directFirstAttempts());
     if (proxy) return yt.directUrl(url, withProxy(proxy), o, formatId, height);
@@ -2496,9 +2526,17 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     const cr = pagescan.parseContentRange(res.headers.get('content-range'));
     const rangeTotal = cr ? cr.total : 0;
     const action = pagescan.webFileResumeAction(partSize, res.status, rangeTotal, cr ? cr.start : undefined);
+    // 6.2.31: the answer names the file's type - disposition,
+    // final address and content type ride back so the engine
+    // can land the pick with its real extension.
+    const answerMeta = {
+      finalUrl: res.url || url,
+      contentType: res.headers.get('content-type') || '',
+      contentDisposition: res.headers.get('content-disposition') || '',
+    };
     if (res.status === 416) {
       if (action === 'done') {
-        return { size: partSize };
+        return { size: partSize, ...answerMeta };
       }
       try { fs.rmSync(partPath, { force: true }); } catch (_) { /* ignore */ }
       throw new Error('range refused');
@@ -2595,7 +2633,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
       // resume order, not a failure of the job.
       throw new Error(`incomplete download: ${received} of ${expected} bytes arrived`);
     }
-    return { size: received };
+    return { size: received, ...answerMeta };
   } finally {
     if (watchdog) clearTimeout(watchdog);
     clearTimeout(hardCap);
