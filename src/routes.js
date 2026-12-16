@@ -53,6 +53,13 @@ const ROUTE_DEFAULTS = {
   // (graphql.api.dailymotion.com) while the tunnel answers in
   // seconds - same call as Twitch above, platform default wins.
   dailymotion: 'auto',
+  // Bilibili (6.2.29): the measured table calls it direct, but
+  // live on the owner's connection the direct leg times out
+  // (www.bilibili.com, probed 2026-12-16) while the tunnel
+  // answers at once (with its 412 egress refusal, which the
+  // engine ladder then walks past) - same call as Dailymotion
+  // and Twitch above, platform default wins.
+  bilibili: 'auto',
   aparat: 'direct',
 };
 

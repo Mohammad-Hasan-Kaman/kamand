@@ -1069,6 +1069,7 @@ function terminalErrorText(j, em) {
     return T.errIgLinkExpired || em.slice(0, 240);
   }
   if (/reddit-egress-blocked/.test(em)) return T.errRedditBlocked || em.slice(0, 240);
+  if (/bilibili-egress-blocked/.test(em)) return T.siteRefusedPlain || em.slice(0, 240);
   // Twitch (6.2.23): the offline-channel sentence in the user's
   // words, never the raw extractor line on the queue row.
   if (/not currently live/i.test(em)) return T.errTwitchOffline || em.slice(0, 240);
@@ -3775,6 +3776,7 @@ function friendlyError(raw, url) {
   if (/tunnel-unavailable/.test(m)) return T.errTunnelNotReady || m;
   if (/451|Unavailable For Legal Reasons/.test(m) && (/TikTok/i.test(m) || /tiktok/i.test(String(url || '')))) return T.errTikTokBlocked || m;
   if (/reddit-egress-blocked/.test(m)) return T.errRedditBlocked || m;
+  if (/bilibili-egress-blocked/.test(m)) return T.siteRefusedPlain || m;
   if (/No video formats found/i.test(m)) {
     return (/Pinterest/i.test(m) || /pinterest/i.test(String(url || '')))
       ? (T.errNoVideoFormats || m)

@@ -221,11 +221,22 @@ function isSoftWall(msg, youtube) {
 function isEgressRejection(msg, url) {
   const m = String(msg || '');
   if (/HTTP Error 451\b/i.test(m) || /unavailable for legal reasons/i.test(m)) return true;
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').replace(/\.+$/, '').toLowerCase(); } catch (_) { host = ''; }
+  // 6.2.29: Bilibili answers HTTP 412 (Precondition Failed, its
+  // risk-control page) to egresses it refuses - probed live
+  // 2026-12-16 on BV1xx411c7mD: direct timed out, the tunnel
+  // egress got 412 on www and api alike, also under
+  // --impersonate chrome, so it is the exit IP, not the client
+  // or the video. The 412 was not an egress signal here, so the
+  // ladder died on the normal route and the country exit and
+  // Psiphon behind it were never tried. It earns the rest of
+  // the ladder in the uniform order, like the 403 arms below.
+  if (/\b412\b/.test(m) && (/(^|\.)bilibili\.com$/.test(host)
+    || /(^|\.)bilibili\.tv$/.test(host) || host === 'b23.tv' || host.endsWith('.b23.tv'))) return true;
   if (!/\b403\b/.test(m)) return false;
   if (/not available in your (country|region)/i.test(m)
     || /geo[- ]?blocked/i.test(m) || /geographic/i.test(m)) return true;
-  let host = '';
-  try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
   if (/(^|\.)reddit\.com$/.test(host) || host === 'v.redd.it' || host === 'old.reddit.com') return true;
   // 6.1.49: X 403s the WARP-IR tunnel egress on metadata
   // ("Unable to download JSON metadata: HTTP Error 403" -
@@ -360,6 +371,7 @@ function parseFfmpegStats(line) {
 function shouldOmitHttpChunkSize(job, dlUrl) {
   if (!job) return false;
   if (isPinterestUrl(job.url) || isPinterestUrl(dlUrl)) return true;
+  if (bilibiliVideoId(job.url)) return true; // CDN range reads refuse chunked resumes (6.2.29 live)
   if (/hls/i.test(String(job.formatId || ''))) return true;
   return /\.(m3u8|mpd)(\?|#|$)/i.test(String(dlUrl || job.url || ''));
 }
@@ -398,7 +410,13 @@ function socketTimeoutForUrl(url, fallback) {
 function isKnownEgressRefusedHost(url) {
   let host = '';
   try { host = new URL(String(url || '')).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { host = ''; }
-  return /(^|\.)tiktok\.com$/.test(host);
+  // 6.2.29: Bilibili joins the seed - its documented refusal is
+  // the 412 above, but on the owner's connection the direct
+  // route hangs instead of answering, so a ladder that only
+  // ever times out must still earn the alternate egress.
+  return /(^|\.)tiktok\.com$/.test(host)
+    || /(^|\.)bilibili\.com$/.test(host) || /(^|\.)bilibili\.tv$/.test(host)
+    || host === 'b23.tv' || host.endsWith('.b23.tv');
 }
 
 /** Round 27, P1-1: a timeout (or stall) failure of a run. */
@@ -1325,7 +1343,8 @@ class YtdlpService extends EventEmitter {
     // timeout guarantees for transport and exec-timeout
     // failures are untouched.
     const spentError = () => {
-      if (firstErr && firstErrProxy && /HTTP Error 451\b/i.test(String(firstErr.message || ''))) return firstErr;
+      if (firstErr && firstErrProxy && (/HTTP Error 451\b/i.test(String(firstErr.message || ''))
+        || isEgressRejection(firstErr.message, url))) return firstErr;
       return new Error('info-timeout');
     };
     const attempt = async (p, capMs) => {
@@ -1550,6 +1569,7 @@ class YtdlpService extends EventEmitter {
   // height the button showed is passed in by the renderer -
   // without it there is no fallback to aim at.
   async directUrl(url, proxy, opts, formatId, height) {
+    url = bilibiliCanonicalUrl(url) || url;
     const h = Number(height) || 0;
     // Round 26 (6.1.41): same tail as the download selector -
     // a picked format that does not resolve must fall back to
@@ -1594,7 +1614,11 @@ class YtdlpService extends EventEmitter {
       try {
         line = await resolve(routeProxy, primary);
       } catch (e) {
-        if (isRetryable(e && e.message, isYouTubeHost(url))) throw e;
+        // 6.2.29: an egress refusal (Bilibili 412) is a route
+        // verdict too - rethrow so the ladder moves on instead
+        // of burning the height fallback on the refused egress.
+        if (isRetryable(e && e.message, isYouTubeHost(url))
+          || isEgressRejection(e && e.message, url)) throw e;
         primaryErr = e;
       }
       if ((!line || isManifest(line)) && byHeight) {
@@ -1705,6 +1729,7 @@ class YtdlpService extends EventEmitter {
     // the info - and the download that follows it - runs on the
     // real clip instead of the Cloudflare-walled aggregator.
     url = streamschartsClipUrl(url) || url;
+    url = bilibiliCanonicalUrl(url) || url;
     // Aparat: the stock extractor is broken against Aparat's current
     // pages (verified 2026-11-09) - resolve through Aparat's own JSON
     // API instead. A resolver failure falls through to the stock path,
@@ -1757,6 +1782,21 @@ class YtdlpService extends EventEmitter {
       } catch (e) {
         if (e && e.message === 'info-cancelled') {
           this._infoCtls.delete(resolverCtl); throw e;
+        }
+        /* fall through to the stock extractor */
+      }
+    }
+    if (bilibiliVideoId(url)) {
+      try {
+        const resolved = await this._bilibiliApiInfo(url, proxy, resolverSignal, deadline);
+        if (resolved) { this._infoCtls.delete(resolverCtl); return resolved; }
+      } catch (e) {
+        if (e && (e.message === 'info-timeout' || e.message === 'info-cancelled')) {
+          this._infoCtls.delete(resolverCtl); throw e;
+        }
+        if (isEgressRejection(e && e.message, url)) {
+          this._infoCtls.delete(resolverCtl);
+          throw new Error('bilibili-egress-blocked (HTTP 412)');
         }
         /* fall through to the stock extractor */
       }
@@ -2101,6 +2141,7 @@ class YtdlpService extends EventEmitter {
   }
 
   async playlist(url, proxy, opts) {
+    url = bilibiliCanonicalUrl(url) || url;
     // Round 14, item 3: same overall budget as info() - a playlist
     // fetch on a dead route hung across the ladder's routes the
     // same way, and the detail page probes it right after info.
@@ -2148,6 +2189,7 @@ class YtdlpService extends EventEmitter {
   // title }] only; any failure yields [] and the rows keep
   // their URL fallback.
   async playlistTitles(url, proxy, opts) {
+    url = bilibiliCanonicalUrl(url) || url;
     const deadline = Date.now() + 180000;
     const ctl = new AbortController();
     this._infoCtls.add(ctl);
@@ -2640,6 +2682,129 @@ class YtdlpService extends EventEmitter {
   }
 
   /**
+   * Bilibili through its own JSON API (6.2.29). The stock
+   * extractor downloads the watch page first, and Bilibili's
+   * risk control answers that page HTTP 412 on every egress
+   * the app has (direct times out; tunnel IR, country GB and
+   * the chain all probed 412 on 2026-12-16, also under
+   * --impersonate chrome and with cookies) - so the ladder
+   * alone can never land a Bilibili video. The API is a
+   * different door: with a buvid3/b_nut cookie pair (the pair
+   * the localized page sets for any visitor) the view and
+   * playurl endpoints answer 200 on those same egresses, and
+   * fnval=1 returns one progressive mp4 per quality. The
+   * fetch rides the same route ladder as everything else
+   * (normal, country exit, Psiphon only on refusal); a 412
+   * here is the egress refusal the ladder walks past. Returns
+   * the info shape with a directMap, or null on a miss (the
+   * caller falls through to the stock extractor).
+   */
+  async _bilibiliApiInfo(url, proxy, signal, deadline) {
+    const vid = bilibiliVideoId(url);
+    if (!vid) return null;
+    return this._withTunnelFallback(async (routeProxy) => {
+      const r = await this._bilibiliApiOnce(url, vid, routeProxy, signal);
+      if (!r) throw new Error('Connection timed out');
+      return r;
+    }, proxy, false, url, deadline);
+  }
+
+  async _bilibiliApiOnce(url, vid, proxy, signal) {
+    const buvid = crypto.randomUUID().toUpperCase() + 'infoc';
+    const headers = [
+      `Cookie: buvid3=${buvid}; b_nut=${Math.floor(Date.now() / 1000)}`,
+      'Referer: https://www.bilibili.com/',
+    ];
+    const idParam = vid.startsWith('BV') ? `bvid=${vid}` : `aid=${vid.slice(2)}`;
+    const viewRes = await this._fetchJsonCurl(
+      `https://api.bilibili.com/x/web-interface/view?${idParam}`, proxy, signal, headers);
+    if (!viewRes) return null;
+    if (viewRes.status === 412) throw new Error('HTTP Error 412: Precondition Failed');
+    if (viewRes.status !== 200) return null;
+    let view = null;
+    try { view = JSON.parse(viewRes.body); } catch (_) { return null; }
+    if (!view || view.code !== 0 || !view.data || !view.data.cid) return null;
+    const d = view.data;
+    let pageNo = 1;
+    try { pageNo = parseInt(new URL(url).searchParams.get('p'), 10) || 1; } catch (_) { pageNo = 1; }
+    const pages = Array.isArray(d.pages) && d.pages.length ? d.pages : [{ cid: d.cid, part: '', duration: d.duration }];
+    const page = pages[Math.min(Math.max(pageNo, 1), pages.length) - 1] || pages[0];
+    const cid = page.cid || d.cid;
+    // One playurl call per advertised quality; anonymous
+    // answers cap below the advertised list (720p on the
+    // owner's video, 2026-12-16), so a quality only enters
+    // the card when the answer really carries it.
+    const probe = await this._fetchJsonCurl(
+      `https://api.bilibili.com/x/player/playurl?${idParam}&cid=${cid}&qn=112&fnval=1&fourk=1`,
+      proxy, signal, headers);
+    if (!probe) return null;
+    if (probe.status === 412) throw new Error('HTTP Error 412: Precondition Failed');
+    if (probe.status !== 200) return null;
+    let first = null;
+    try { first = JSON.parse(probe.body); } catch (_) { return null; }
+    if (!first || first.code !== 0 || !first.data) return null;
+    const accept = Array.isArray(first.data.accept_quality) && first.data.accept_quality.length
+      ? first.data.accept_quality : [first.data.quality];
+    const byHeight = new Map();
+    const take = (play) => {
+      const q = play && play.data && play.data.quality;
+      const height = BILIBILI_QN_HEIGHT[q] || 0;
+      const durl = play && play.data && Array.isArray(play.data.durl) ? play.data.durl[0] : null;
+      if (!height || !durl || !durl.url || byHeight.has(height)) return;
+      byHeight.set(height, { url: durl.url, size: Number(durl.size) || 0 });
+    };
+    take(first);
+    for (const qn of accept) {
+      if (qn === first.data.quality) continue;
+      const res = await this._fetchJsonCurl(
+        `https://api.bilibili.com/x/player/playurl?${idParam}&cid=${cid}&qn=${qn}&fnval=1&fourk=1`,
+        proxy, signal, headers).catch(() => null);
+      if (!res || res.status !== 200) continue;
+      try { take(JSON.parse(res.body)); } catch (_) { /* a bad quality answer is skipped */ }
+    }
+    if (!byHeight.size) return null;
+    const heights = [...byHeight.keys()].sort((a, b) => b - a);
+    const directMap = {};
+    for (const h of heights) directMap[h] = byHeight.get(h).url;
+    const title = pages.length > 1 && page.part ? `${d.title} - ${page.part}` : String(d.title || vid);
+    return {
+      type: 'video',
+      id: vid,
+      url,
+      title,
+      uploader: (d.owner && d.owner.name) || '',
+      views: (d.stat && d.stat.view) || 0,
+      duration: page.duration || d.duration || 0,
+      thumb: d.pic || '',
+      uploadDate: d.pubdate ? new Date(d.pubdate * 1000).toISOString().slice(0, 10).replace(/-/g, '') : '',
+      description: d.desc || '',
+      subtitles: [],
+      autoSubtitles: [],
+      qualities: heights.map((h) => ({
+        formatId: `bilibili-${h}`, height: h, fps: 30, ext: 'mp4',
+        size: byHeight.get(h).size, hdr: false,
+      })),
+      audio: null,
+      resolvedFrom: 'bilibili-api',
+      directMap,
+      bestHeight: heights[0],
+    };
+  }
+
+  /** Refresh a Bilibili job's direct map at download start:
+   *  the CDN links are signed and short-lived, and a restored
+   *  job carries none - the same choke point Aparat uses. */
+  async _refreshBilibiliDirectMap(job, proxy) {
+    if (!job || !bilibiliVideoId(job.url)) return false;
+    try {
+      const info = await this._bilibiliApiInfo(job.url, proxy, null, Date.now() + 300000);
+      if (!info || !info.directMap) return false;
+      job.directMap = info.directMap;
+      return true;
+    } catch (_) { return false; }
+  }
+
+  /**
    * Plain-text GET with system curl (the same transport _fetchPinPage
    * uses: curl speaks the SOCKS tunnel natively, node https does
    * not). Returns the body text, or null on any failure. Used for
@@ -2799,10 +2964,11 @@ class YtdlpService extends EventEmitter {
    * post is gone or protected, a 429 says the mirror is limiting
    * this egress.
    */
-  _fetchJsonCurl(url, proxy, signal) {
+  _fetchJsonCurl(url, proxy, signal, headers) {
     const exe = process.platform === 'win32' ? 'curl.exe' : 'curl';
     const args = ['-sS', '-L', '--max-time', '20',
       '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'];
+    for (const h of headers || []) args.push('-H', String(h));
     if (proxy) args.push('-x', String(proxy));
     args.push('-w', '\n%{http_code}', String(url));
     return new Promise((resolve, reject) => {
@@ -3290,7 +3456,7 @@ class YtdlpService extends EventEmitter {
     if (!map || typeof map !== 'object') return null;
     const heights = Object.keys(map).map(Number).filter((n) => Number.isFinite(n)).sort((a, b) => b - a);
     if (!heights.length) return null;
-    const m = /^(?:aparat|reddit-mpd|linkedin)-(\d+)$/.exec(String(job.formatId || ''));
+    const m = /^(?:aparat|reddit-mpd|linkedin|bilibili)-(\d+)$/.exec(String(job.formatId || ''));
     if (m && map[m[1]]) return map[m[1]];
     // A quality cap (the playlist pick-list's selector) takes the
     // highest height at or under it; without one, the highest.
@@ -3515,6 +3681,12 @@ class YtdlpService extends EventEmitter {
     // double spaces, and the round-19 folder fix only covers
     // app-built names, not yt-dlp's template.
     args.push(...this._pinTitleArgs(job, outDir, qualityVariant, dlUrl));
+    if (dlUrl && bilibiliVideoId(job.url)) {
+      // Bilibili's CDN only serves the signed file to requests
+      // carrying the site referer (6.2.29 live: bare generic
+      // download died mid-file and every resume was refused).
+      args.push('--add-header', 'Referer:https://www.bilibili.com/');
+    }
 
     if (dlUrl) {
       // Resolved direct file (Aparat): the URL IS the file; no format
@@ -3839,7 +4011,7 @@ class YtdlpService extends EventEmitter {
     // Same aggregator resolution as info(): a paste-and-go or
     // queue-restored job can carry the raw aggregator URL.
     if (job && job.url) {
-      const resolved = streamschartsClipUrl(job.url);
+      const resolved = streamschartsClipUrl(job.url) || bilibiliCanonicalUrl(job.url);
       if (resolved) job.url = resolved;
     }
     // Round 29 (6.1.42): a direct image URL misclassified as
@@ -3885,6 +4057,9 @@ class YtdlpService extends EventEmitter {
     if (aparat.isAparatUrl(job.url)
       && (!job.directMap || aparat.aparatDirectMapExpired(job.directMap))) {
       await this._refreshAparatDirectMap(job);
+    }
+    if (bilibiliVideoId(job.url)) {
+      await this._refreshBilibiliDirectMap(job, proxy);
     }
     let dlUrl = this._directUrlFor(job);
 
@@ -5524,7 +5699,14 @@ class YtdlpService extends EventEmitter {
               // in one code the renderer maps to a human message.
               const finalErr = (reddit.isRedditMediaUrl(job.url) && egressRej)
                 ? 'reddit-egress-blocked (HTTP 403)'
-                : (lastError || `exited with code ${code}`);
+                // 6.2.29: same for Bilibili - every ladder route
+                // was refused (412), so the row reports the plain
+                // site-refused message and the queue stops
+                // instead of re-queueing the whole ladder forever.
+                : (egressRej && /\b412\b/.test(lastError || '')
+                    && /(^|\.)bilibili\.(com|tv)$|(^|\.)b23\.tv$/i.test((() => { try { return new URL(job.url).hostname; } catch (_) { return ''; } })()))
+                  ? 'bilibili-egress-blocked (HTTP 412)'
+                  : (lastError || `exited with code ${code}`);
               send({ type: 'error', message: finalErr });
             };
             const tryFreshOrFail = () => {
@@ -7844,6 +8026,39 @@ class YtdlpService extends EventEmitter {
  * clips.twitch.tv/<slug> extracts fine. Returns the real clip URL,
  * or null when the link carries no usable clip slug.
  */
+/**
+ * 6.2.29: Bilibili serves localized paths (/zh-Hans/video/BV...,
+ * the owner's own link, probed live 2026-12-16) that yt-dlp's
+ * BiliBili extractor does not match - extraction falls to the
+ * Generic extractor, which reads the page's player.html embed
+ * as the "video" (id 'player', format html), so the download
+ * can never land and the queue retries it forever. The same
+ * video on the canonical /video/BV... path extracts through
+ * BiliBili (and answers the 412 egress refusal the ladder now
+ * walks). Strip a leading locale segment before a known
+ * Bilibili section; anything else is left exactly as pasted.
+ * Returns the canonical URL, or null when nothing changes.
+ */
+const BILIBILI_QN_HEIGHT = { 120: 2160, 116: 1080, 112: 1080, 80: 1080, 74: 720, 64: 720, 32: 480, 16: 360, 6: 240 };
+
+/** The Bilibili video id (BV.../av...) of a watch URL, or null. */
+function bilibiliVideoId(url) {
+  let u = null;
+  try { u = new URL(String(url || '')); } catch (_) { return null; }
+  if (!/(^|\.)bilibili\.com$/i.test(u.hostname)) return null;
+  const m = /\/video\/(BV[0-9A-Za-z]+|av\d+)/i.exec(u.pathname);
+  return m ? m[1] : null;
+}
+
+function bilibiliCanonicalUrl(url) {
+  let u = null;
+  try { u = new URL(String(url || '')); } catch (_) { return null; }
+  if (!/(^|\.)bilibili\.com$/i.test(u.hostname)) return null;
+  const m = /^\/(?:zh-Hans|zh-Hant|zh|en|ja|ko|es|pt|fr|de|ru|ar|fa|id|th|vi|ms|tr|it|nl|pl|uk)\/((?:video|bangumi|cheese|audio|read|live|festival|medialist|list|space|account|watchlater|favorites|dynamic|search|v|opas)\/.*)$/i.exec(u.pathname);
+  if (!m) return null;
+  return 'https://www.bilibili.com/' + m[1] + u.search;
+}
+
 function streamschartsClipUrl(url) {
   let u = null;
   try { u = new URL(String(url || '')); } catch (_) { return null; }
@@ -7854,4 +8069,4 @@ function streamschartsClipUrl(url) {
   return 'https://clips.twitch.tv/' + slug;
 }
 
-module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, hlsDownloaderArgs, parseFfmpegStats, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, guessedHeightFor, createTotalStabilizer, sumPartTotals };
+module.exports = { YtdlpService, sniffImageExt, fixBogusImageExt, isThumbnailDest, PLAYER_CLIENTS, INFO_TIMEOUT_MS, decodeConsoleText, isBotWall, isMedia403, isSoftWall, isEgressRejection, impersonationForUrl, isDirectImageUrl, isAudiusUrl, isPinterestUrl, shouldOmitHttpChunkSize, hlsDownloaderArgs, parseFfmpegStats, socketTimeoutForUrl, isKnownEgressRefusedHost, isTimeoutFailure, isTransportError, isRetryable, isNoFormats, isInfoRetryable, isYouTubeHost, rotationClients, estimateFormatSize, streamschartsClipUrl, bilibiliCanonicalUrl, bilibiliVideoId, guessedHeightFor, createTotalStabilizer, sumPartTotals };

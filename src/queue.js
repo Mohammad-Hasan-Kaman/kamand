@@ -180,6 +180,13 @@ function isRetryableFailure(message, jobOrPlatform) {
   const platform = typeof jobOrPlatform === 'string' ? jobOrPlatform
     : (jobOrPlatform && jobOrPlatform.platform);
   if (platform === 'instagram' && /\b403\b/.test(String(message || ''))) return false;
+  // 6.2.29: an egress-blocked final code means the engine
+  // already walked the whole route ladder (normal, country
+  // exit, Psiphon, fresh draw) and every egress was refused -
+  // re-queueing would only walk it again forever. Same for a
+  // raw Bilibili 412 that reaches the queue without the code.
+  if (/egress-blocked/i.test(String(message || ''))) return false;
+  if (platform === 'bilibili' && /\b412\b/.test(String(message || ''))) return false;
   return true;
 }
 
