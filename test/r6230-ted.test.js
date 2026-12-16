@@ -21,6 +21,6 @@ test('ted/soundcloud/facebook/telegram ride auto, not measured-direct', () => {
 
 test('linkedin/archive stay measured-direct, aparat direct-first', () => {
   assert.strictEqual(routes.policyForUrl('https://www.linkedin.com/x', providers.detect, sitedata.routeForUrl), 'measured-direct');
-  assert.strictEqual(routes.policyForUrl('https://archive.org/details/x', providers.detect, sitedata.routeForUrl), 'measured-direct');
+  assert.strictEqual(routes.policyForUrl('https://archive.org/details/x', providers.detect, sitedata.routeForUrl), 'auto');
   assert.strictEqual(routes.policyForUrl('https://www.aparat.com/v/x', providers.detect, sitedata.routeForUrl), 'direct-first');
 });

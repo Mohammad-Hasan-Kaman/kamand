@@ -2568,7 +2568,14 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     // to a blocked host must not download blocked content.
     if (providers.isBlocked(res.url || url)) throw new Error('blocked by the built-in filter');
     const bodyLen = Number(res.headers.get('content-length')) || 0;
-    const total = append ? (rangeTotal || partSize + bodyLen) : bodyLen;
+    // 6.2.36: a compressed answer's content-length counts the
+    // compressed bytes, while Chromium hands over the decoded
+    // body - comparing the two left a 1 KB LICENSE.txt stuck
+    // at 99% forever (measured live 2026-12-16), the resumable
+    // loop re-asking for a tail that could never match. With
+    // an encoding on the answer the length names no total.
+    const encoded = /gzip|deflate|br/i.test(res.headers.get('content-encoding') || '');
+    const total = append ? (rangeTotal || partSize + bodyLen) : (encoded ? 0 : bodyLen);
     // The size the finished part MUST hold (v6.1.0): known
     // whenever the server named a total - a range total, or a
     // plain content length. A body that ends early against a
@@ -2580,7 +2587,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
     // chunked answer names no total; nothing to check against).
     const expected = append
       ? (rangeTotal || (bodyLen ? partSize + bodyLen : 0))
-      : bodyLen;
+      : (encoded ? 0 : bodyLen);
     const out = fs.createWriteStream(partPath, { flags: append ? 'a' : 'w' });
     // Write errors are captured from the START (v5.0.4, team
     // review): the old loop awaited 'drain' with no 'error'
@@ -2630,7 +2637,7 @@ async function fetchWebFileOnce(url, partPath, { signal, onProgress } = {}) {
       if (outErr) { reject(outErr); return; }
       out.end(() => (outErr ? reject(outErr) : resolve()));
     });
-    if (expected > 0 && received !== expected) {
+    if (expected > 0 && received < expected) {
       // The bytes on disk are exactly the part's size (the
       // write stream has ended), so the resumable loop's next
       // attempt continues from `received` - this throw is a

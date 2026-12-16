@@ -4,6 +4,18 @@ All notable changes to Kamand are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [6.2.36] - 2026-12-16
+
+- YouTube quality sizes are sane again: a client reporting
+  bitrate in bit/s no longer renders a 601 GB row.
+- A compressed page-scan file no longer sticks at 99%.
+- An arXiv abstract page lists its PDF instead of offering
+  a login for a public paper.
+- Archive.org downloads ride the automatic route; its media
+  host times out direct.
+- An invalid YouTube id answers not-found after two routes
+  instead of walking the whole ladder for minutes.
+
 ## [6.2.33] - 2026-12-16
 
 - Telegram photo posts download again: the post's embed page

@@ -66,8 +66,14 @@ const ROUTE_DEFAULTS = {
   // through the tunnel, and SoundCloud/Facebook/Telegram direct
   // time out at 20 s while the tunnel answers in ~2 s - same call
   // as Twitch/Dailymotion/Bilibili above, platform default wins.
-  // LinkedIn and Archive.org stay measured-direct: direct was
-  // measured fast (0.9 s / 1.1 s) the same day.
+  // LinkedIn stays measured-direct: direct was measured fast
+  // (0.9 s) the same day.
+  // Archive.org (6.2.36): the card answers direct in ~1 s, but
+  // the media host times out direct on the owner's connection
+  // (measured live 2026-12-16: 7 direct download attempts timed
+  // out, the same job completed through the tunnel in auto) -
+  // same call as TED above, platform default wins.
+  archive: 'auto',
   ted: 'auto',
   soundcloud: 'auto',
   facebook: 'auto',

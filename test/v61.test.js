@@ -157,7 +157,7 @@ test('P0 scan: main.js fetchWebFileOnce carries the size check and the range par
   const body = main.slice(at, at + 9000);
   assert.match(body, /parseContentRange/, 'the Content-Range is parsed whole');
   assert.match(body, /incomplete download/, 'a short body against a known total throws');
-  assert.match(body, /received !== expected/, 'the finished size is compared to the promised size');
+  assert.match(body, /received < expected/, 'a short body against a known total throws (6.2.36: a longer decoded body is complete)');
   assert.match(body, /range mismatch/, 'a shifted tail is refused');
 });
 

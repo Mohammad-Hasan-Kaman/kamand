@@ -990,11 +990,27 @@ function guessedHeightFor(formatId) {
 
 function estimateFormatSize(f, durationSec) {
   if (!f) return { size: 0, estimated: false };
-  if (f.filesize) return { size: f.filesize, estimated: false };
-  if (f.filesize_approx) return { size: f.filesize_approx, estimated: false };
-  const tbr = Number(f.tbr) || 0;
   const dur = Number(durationSec) || 0;
-  if (tbr > 0 && dur > 0) return { size: Math.round((tbr * 1000 / 8) * dur), estimated: true };
+  // 6.2.36: some player clients report tbr in bit/s, not the
+  // kbit/s yt-dlp documents (measured live 2026-12-16 on
+  // aqz-KE-bpKQ: the 2160p row read 601.40 GB for a 596 s
+  // video). No real rendition runs past ~200 Mbit/s, so a
+  // larger tbr is bit/s and is scaled down before use.
+  let tbr = Number(f.tbr) || 0;
+  if (tbr > 200000) tbr /= 1000;
+  const byBitrate = (tbr > 0 && dur > 0)
+    ? Math.round((tbr * 1000 / 8) * dur) : 0;
+  const known = Number(f.filesize) || Number(f.filesize_approx) || 0;
+  if (known > 0) {
+    // A stated size wildly beyond what the bitrate and duration
+    // can hold is the same unit slip in another field; the
+    // bitrate product is the honest number then.
+    if (byBitrate > 0 && known > byBitrate * 20) {
+      return { size: byBitrate, estimated: true };
+    }
+    return { size: known, estimated: false };
+  }
+  if (byBitrate > 0) return { size: byBitrate, estimated: true };
   return { size: 0, estimated: false };
 }
 
@@ -1373,6 +1389,13 @@ class YtdlpService extends EventEmitter {
   async _withTunnelFallback(fn, proxy, youtube, url, deadline) {
     const tried = new Set([proxy || '']);
     let firstErr = null;
+    // 6.2.36: "Video unavailable" on YouTube is a soft wall, so
+    // it earns another route - but when two distinct routes
+    // (each already a full client rotation) answer it, the
+    // video is gone, not walled. Measured live 2026-12-16: an
+    // invalid id walked the whole ladder for 241 s before the
+    // plain not-found message. Two routes is the verdict.
+    let unavailableRoutes = 0;
     let firstErrProxy = '';
     // Round 25: whether any attempt so far failed because the
     // platform refused this egress - the only signal that earns
@@ -1428,6 +1451,10 @@ class YtdlpService extends EventEmitter {
       try {
         return { ok: true, value: await fn(p, budget) };
       } catch (e) {
+        if (youtube && /video unavailable/i.test(String((e && e.message) || ''))) {
+          unavailableRoutes += 1;
+          if (unavailableRoutes >= 2) throw e;
+        }
         if (!isInfoRetryable(e && e.message, youtube, url)) throw e;
         if (isEgressRejection(e && e.message, url)) { sawEgressRejection = true; this._noteEgressBlocked(url); }
         if (!firstErr) { firstErr = e; firstErrProxy = p || ''; }

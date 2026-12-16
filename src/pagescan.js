@@ -41,6 +41,14 @@ function scanExtOf(url) {
   let path = '';
   let search = '';
   try { const u = new URL(String(url || '')); path = u.pathname; search = u.search; } catch (_) { return ''; }
+  // 6.2.36: arXiv's PDF link carries no extension
+  // (arxiv.org/pdf/1706.03762), so the scan found only page
+  // images next to a login link and offered a login for a
+  // public paper (measured live 2026-12-16).
+  try {
+    const u0 = new URL(String(url || ''));
+    if (/(^|\.)arxiv\.org$/i.test(u0.hostname) && /^\/pdf\//i.test(u0.pathname)) return 'pdf';
+  } catch (_) { /* fall through */ }
   let name = path.split('/').pop() || '';
   // An encoded dot (lec%2Emp4) hides the extension from the raw
   // segment (v5.0.4, team review): decode before looking for it.

@@ -58,7 +58,7 @@ test('routes: a service id without a platform default keeps its measured route',
   assert.equal(R.policyForUrl('https://soundcloud.com/marshmellomusic/alone', P.detect, routeOf), 'auto');
   // No platform default: the measured route still stands.
   assert.equal(R.policyForUrl('https://www.linkedin.com/posts/x', P.detect, routeOf), 'measured-direct');
-  assert.equal(R.policyForUrl('https://archive.org/details/x', P.detect, routeOf), 'measured-direct');
+  assert.equal(R.policyForUrl('https://archive.org/details/x', P.detect, routeOf), 'auto');
   assert.equal(R.policyForUrl('https://www.aparat.com/v/j96oqjv', P.detect, routeOf), 'direct-first');
   // Platforms with their own default keep it, whatever the table says.
   assert.equal(R.policyForUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', P.detect, routeOf), 'auto');
