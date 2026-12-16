@@ -5,18 +5,22 @@
 
 **Your Media. Your Control. Anywhere.**
 
-Kamand is a desktop downloader for Windows that puts YouTube, Pinterest,
-Instagram, TikTok and X behind one interface and one download queue. Paste a
-link and the platform is detected automatically; any other site supported by
+> کمندت را بینداز، رسانه‌ات را بگیر — throw your lasso, catch your media.
+
+Kamand is a desktop downloader for Windows. 21 popular platforms — YouTube,
+Pinterest, TikTok, X, Instagram and more — have their own section inside the
+app, and the download engine reaches more than 1,700 sites. Paste a link and
+the platform is detected automatically; any other site supported by
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a generic fallback.
 
-On restricted networks (Iranian IPs), Kamand can route traffic through the
-[Aether](https://github.com/CluvexStudio/Aether) WARP core automatically —
-direct connections stay direct, and the choice is made per site, not just
-per country.
+Kamand bypasses sanctions and filtering by itself: on restricted networks
+(Iranian IPs) it routes its own traffic through the
+[Aether](https://github.com/CluvexStudio/Aether) WARP core automatically, so
+no separate VPN or filter-breaker is needed for downloads. Direct connections
+stay direct, and the choice is made per site, not just per country.
 
 ```text
-Platforms   YouTube · Pinterest · Instagram · TikTok · X · any yt-dlp site
+Platforms   21 popular platforms in-app · more than 1,700 sites in total
 Interface   9 sections · 7 languages · dark / light / system themes
 Releases    Windows installer only (Kamand-Setup-<version>.exe)
 License     GPL-3.0 (third-party components keep their own licenses)
