@@ -93,10 +93,10 @@ test('slogan, home count and About agree in all seven languages', () => {
   for (const lang of i18n.langs) {
     const t = i18n.getI18n(lang);
     assert.equal(t.tagline, t.slogan, `${lang} tagline is the slogan`);
-    assert.ok(!/1700|۱۷۰۰|١٧٠٠/.test(t.homeTitle), `${lang} homeTitle drops 1700`);
-    assert.ok(/800|۸۰۰|٨٠٠/.test(t.homeTitle), `${lang} homeTitle says 800+`);
+    assert.ok(/1700|۱۷۰۰|١٧٠٠/.test(t.homeTitle), `${lang} homeTitle says 1700+`);
+    assert.ok(/1700|1,700|1.700|1 700|۱۷۰۰|١٧٠٠/.test(t.aboutText), `${lang} about says 1700+ sites`);
     assert.ok(t.aboutText.length > 500, `${lang} about is complete`);
-    assert.ok(!/1700|۱۷۰۰|١٧٠٠/.test(t.aboutText), `${lang} about drops 1700`);
+    assert.ok(/تحریم|sanctions|Sanktionen|العقوبات|sanciones|санкции|制裁/.test(t.aboutText), `${lang} about names sanctions/filtering bypass`);
   }
   assert.equal(i18n.getI18n('fa').tagline, 'کمندت را بینداز، رسانه‌ات را بگیر');
 });
