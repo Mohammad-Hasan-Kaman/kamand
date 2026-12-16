@@ -2218,8 +2218,13 @@ ipcMain.handle('yt:download', async (_e, job, proxy) => {
   // in-flight bring-up up to 30 s to settle first. In 'auto'
   // mode the route order already falls back to direct, so this
   // waits only when the tunnel is the only route.
-  if (!proxy && tunnel && state.get('tunnelMode', 'auto') === 'tunnel'
-    && routeOrder().length === 0 && tunnel.ensureRunning) {
+  // 6.2.30: auto mode too - a download spawned while the tunnel
+  // was still coming up locked onto the slow direct route for
+  // the whole file (TED measured ~320 KiB/s direct vs ~3.6 MiB/s
+  // tunnel). waitForTunnelUp returns at once when no bring-up is
+  // in flight, so a settled-down tunnel still falls back direct.
+  if (!proxy && tunnel && state.get('tunnelMode', 'auto') !== 'direct'
+    && tunnel.ensureRunning) {
     await waitForTunnelUp(30000);
   }
   // An in-app login rides the job as a flag; it becomes the

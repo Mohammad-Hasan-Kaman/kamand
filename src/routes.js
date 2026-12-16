@@ -60,6 +60,18 @@ const ROUTE_DEFAULTS = {
   // engine ladder then walks past) - same call as Dailymotion
   // and Twitch above, platform default wins.
   bilibili: 'auto',
+  // TED, SoundCloud, Facebook, Telegram (6.2.30): the measured
+  // table calls them direct, but live on the owner's connection
+  // 2026-12-16 TED downloads direct at ~320 KiB/s vs ~3.6 MiB/s
+  // through the tunnel, and SoundCloud/Facebook/Telegram direct
+  // time out at 20 s while the tunnel answers in ~2 s - same call
+  // as Twitch/Dailymotion/Bilibili above, platform default wins.
+  // LinkedIn and Archive.org stay measured-direct: direct was
+  // measured fast (0.9 s / 1.1 s) the same day.
+  ted: 'auto',
+  soundcloud: 'auto',
+  facebook: 'auto',
+  telegram: 'auto',
   aparat: 'direct',
 };
 
