@@ -6,6 +6,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [6.2.36] - 2026-12-16
 
+First public release. Internal builds 6.2.5–6.2.35 were never
+published; their changes ship in this release. The entries below
+record 6.2.34 and 6.2.35 by name; 6.2.5–6.2.30 are folded into this
+release without separate entries.
+
 - YouTube quality sizes are sane again: a client reporting
   bitrate in bit/s no longer renders a 601 GB row.
 - A compressed page-scan file no longer sticks at 99%.
@@ -15,6 +20,16 @@ uses [Semantic Versioning](https://semver.org/).
   host times out direct.
 - An invalid YouTube id answers not-found after two routes
   instead of walking the whole ladder for minutes.
+
+## [6.2.35] - 2026-12-16
+
+- Internal build, not published: full unit suite green on Windows;
+  resume file-extension fix.
+
+## [6.2.34] - 2026-12-16
+
+- Internal build, not published: About names the sanctions/filtering
+  bypass; the "more than 1,700 sites" line restored.
 
 ## [6.2.33] - 2026-12-16
 
@@ -2924,6 +2939,15 @@ over from earlier versions unchanged.
   toggle and its messages. Pasting links into the app's own input
   field, including several at once, is unchanged.
 
+## [4.8.0] - 2026-11-19
+
+- Tagged build (v4.8.0); no separate notes were kept at the time.
+
+## [4.7.0] - 2026-11-18
+
+- Tagged build (v4.7.0); no separate notes were kept at the time.
+  Home grid pruned to genuinely mainstream services.
+
 ## [4.6.0] - 2026-11-16
 
 From the owner's test of v4.5.0: Home should open on the services
@@ -3608,3 +3632,7 @@ that had been validated on real networks was kept and extended.
 [2.2.0]: https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases/tag/v2.2.0
 [2.1.0]: https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases/tag/v2.1.0
 [2.0.0]: https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases/tag/v2.0.0
+
+## [1.0.0] - 2026-07-03
+
+- First tagged version (v1.0.0).

@@ -1,16 +1,27 @@
-KamanTube — Universal Media Downloader
+Kamand — Universal Media Downloader
 Copyright (c) 2026 Mohammad Hasan Kaman
 
-KamanTube's own code is licensed under the MIT License; see the LICENSE
-file in this repository.
+Kamand's own code is licensed under the GNU General Public License
+v3.0 (GPL-3.0); see the LICENSE file in this repository.
 
 This product bundles or references third-party components that remain
 under their own licenses:
 
-  - Aether core (CluvexStudio/Aether) — AGPL-3.0. The official binary is
-    distributed unmodified and executed as an external process.
+  - Aether core (CluvexStudio/Aether) v2.5.0 — AGPL-3.0. The official
+    binary is distributed unmodified and executed as an external
+    process.
+  - Psiphon Tunnel Core (Psiphon-Inc/psiphon-tunnel-core) — GPL-3.0.
+    Official binary, unmodified, chained inside the Aether core as a
+    fallback egress only.
   - yt-dlp (yt-dlp/yt-dlp) — The Unlicense.
   - FFmpeg (GyanD/codexffmpeg essentials build) — GPL.
+  - aria2 (aria2/aria2) — GPL-2.0.
+  - Aurora Store device profiles (whyorean/AuroraStore) — GPL-3.0.
+    Data values only; no Aurora Store code is bundled.
+  - Simple Icons (simple-icons/simple-icons) — CC0-1.0. Platform
+    brand marks in renderer/assets/platforms/.
+  - Vazirmatn font (rastikerdar/vazirmatn) — SIL Open Font License
+    1.1. Bundled in renderer/assets/fonts/.
   - Electron / Chromium / Node.js — MIT / BSD-3-Clause.
   - PattN (patterniha/PattN) — GPL-3.0. Architecture reference only;
     no PattN code is copied, bundled, or required at runtime.

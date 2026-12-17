@@ -12,7 +12,7 @@ if errorlevel 1 goto :fail
 call npm run dist
 if errorlevel 1 goto :fail
 echo.
-echo Build finished. Output in dist_out\
+echo Build finished. Output in the folder set as build.directories.output in package.json
 pause
 exit /b 0
 :fail

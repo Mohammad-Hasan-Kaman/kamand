@@ -2,9 +2,9 @@
   "name": "kamantube",
   "productName": "Kamand",
   "version": "6.2.36",
-  "description": "Kamand, a universal media downloader: YouTube, Pinterest, Instagram, TikTok and X with automatic smart routing",
+  "description": "Kamand — Windows media downloader: 21 popular platforms in-app, more than 1,700 sites, bypasses sanctions and filtering by itself. 7 interface languages.",
   "main": "main.js",
-  "author": "MohammadHasan Kaman",
+  "author": "Mohammad Hasan Kaman",
   "homepage": "https://github.com/Mohammad-Hasan-Kaman/youtube-downloader",
   "license": "GPL-3.0-only",
   "scripts": {

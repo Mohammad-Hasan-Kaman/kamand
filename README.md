@@ -3,9 +3,9 @@
 
 # Kamand — Universal Media Downloader
 
-**Your Media. Your Control. Anywhere.**
+**Cast Your Lasso. Claim Your Media.**
 
-> کمندت را بینداز، رسانه‌ات را بگیر — throw your lasso, catch your media.
+> کمندت را بینداز، رسانه‌ات را بگیر — Cast Your Lasso. Claim Your Media.
 
 Kamand is a desktop downloader for Windows. 21 popular platforms — YouTube,
 Pinterest, TikTok, X, Instagram and more — have their own section inside the
@@ -87,10 +87,11 @@ License     GPL-3.0 (third-party components keep their own licenses)
   .torrent, installers, fonts, documents) downloads the file itself
   into the downloads folder and the library, no quality picker.
 - **Popular services on Home, every supported site by link** — the
-  home page shows one grid of 16 popular services: the six platforms
+  home page shows one grid of 21 popular services: the six platforms
   with dedicated pages (YouTube, Instagram, TikTok, Pinterest, X,
   Google Play) plus GitHub, Spotify, Apple Music, LinkedIn, Facebook,
-  Twitch, SoundCloud, Aparat, Telegram and Reddit. Each tile opens
+  Twitch, SoundCloud, Aparat, Telegram, Reddit, Vimeo, Dailymotion,
+  Bilibili, TED and Archive.org. Each tile opens
   that service's own page (its link box, its search where the
   platform has one, its listing loader, and a sign-in row on the
   platforms that offer an in-app login). There is no giant site
@@ -133,6 +134,18 @@ License     GPL-3.0 (third-party components keep their own licenses)
 | X | Video and image posts, profile media, quality selection, audio extraction |
 | Aparat | Watch links resolved through Aparat's own API (yt-dlp's extractor is broken upstream): title, poster, real quality ladder |
 | Spotify / Apple Music | Track links matched to the same track on YouTube via public metadata, then downloaded from there |
+| GitHub | Release links list their assets; each asset downloads as a file |
+| LinkedIn | Video and image posts, including signed-in media |
+| Facebook | Video posts and reels |
+| Twitch | VODs and clips |
+| SoundCloud | Tracks, with audio download |
+| Telegram | Public post media (video and photos) |
+| Reddit | Video posts, with the audio track merged back in |
+| Vimeo | Videos with real qualities; in-app sign-in where a video needs it |
+| Dailymotion | Videos with real qualities |
+| Bilibili | Videos resolved through Bilibili's own API |
+| TED | Talks with real qualities |
+| Archive.org | Items and their media files |
 | Other sites | Paste a link from any site the engine knows and it opens that site's own page; unsupported sites get a plain "not supported yet" answer with a contact-the-developer button |
 
 ## Smart routing (Aether)
@@ -143,9 +156,11 @@ separate process — following the same pattern as
 configure anything:
 
 1. The app detects your public IP and country and shows both to you.
-2. Routing is automatic — there is no routing setting to pick. The
-   tunnel is started **only when your IP is Iranian**. On an
-   unrestricted network the tunnel never starts.
+2. Routing defaults to automatic: the tunnel is started **only when
+   your IP is Iranian**, and on an unrestricted network it never
+   starts. Settings offers three connection modes — automatic, your
+   own connection (always direct), and the app's own connection
+   (the separate tunnel, used for the app's traffic only).
 3. Protocol order is fixed: **MASQUE over HTTP/2 first**, then MASQUE over
    HTTP/3, then WireGuard, then WireGuard over MASQUE. An attempt only
    counts when real traffic verifiably flows through the local SOCKS5
@@ -156,12 +171,17 @@ configure anything:
    direct. Extraction tries the preferred route first and falls back to
    the other; a download that fails with a geo-block error is retried
    once on the direct route.
-5. **Per-platform routes are the app's own decision,** fixed in the
-   app rather than exposed as a setting: the dedicated platforms
-   follow the automatic behaviour above, while Aparat is always
-   direct — it is an Iranian service, so the tunnel is a detour for
-   it. A site's page shows quietly which route that site is using.
-6. The **WARP identity is created automatically** by Aether on first run,
+5. **Per-platform routes are the app's own decision** inside the
+   chosen mode: the dedicated platforms follow the automatic
+   behaviour above, while Aparat is always direct — it is an
+   Iranian service, so the tunnel is a detour for it. A site's page
+   shows quietly which route that site is using.
+6. **Psiphon is the last resort, never the default.** When a
+   platform refuses the normal tunnel exit (for example TikTok's
+   HTTP 451 or Reddit's 403), the app retries that platform through
+   a second Aether process chained into Psiphon. It is a fallback
+   for that platform only, never the route for all traffic.
+7. The **WARP identity is created automatically** by Aether on first run,
    kept in the app data folder, and reused while it works. A fresh
    identity is registered only when the stored one is refused. The last
    working protocol/endpoint recipe is cached for a quick reconnect, the
@@ -238,13 +258,14 @@ installer.
   uninstaller.
 - **SmartScreen:** builds are currently **not code-signed**, so Windows
   SmartScreen shows an "unknown publisher" warning on first run. That is
-  expected; verify the SHA-256 checksum against the release page if you
+  expected; verify the SHA-256 checksum against the release notes if you
   want to be sure of the file.
 - **License:** the installer shows a license page before installing.
   The license files (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`) are
   installed with the app, in the install folder's `resources` directory.
-- Everything the app needs is bundled: the Aether core, yt-dlp and ffmpeg
-  ship inside the installer. No separate downloads, no setup steps.
+- Everything the app needs is bundled: the Aether core (with the
+  Psiphon tunnel core it chains to), yt-dlp, ffmpeg and aria2 ship
+  inside the installer. No separate downloads, no setup steps.
 
 ## Known limitations
 
@@ -278,12 +299,14 @@ cd youtube-downloader
 build.bat
 ```
 
-`build.bat` fetches the runtime binaries into `vendor\` (Aether, yt-dlp,
-ffmpeg (see `scripts/fetch-binaries.js`). The engines are pinned to fixed
-upstream release tags in `scripts/vendor-pins.json` and every download is
-SHA-256-verified; a `vendor/vendor-manifest.json` records the exact engine
-versions shipped in the installer. It then installs dependencies and builds
-the installer into `dist_out\`. The steps individually:
+`build.bat` fetches the runtime binaries into `vendor\` (Aether with
+Psiphon, yt-dlp, ffmpeg and aria2; see `scripts/fetch-binaries.js`).
+The engines are pinned to fixed upstream release tags in
+`scripts/vendor-pins.json` and every download is SHA-256-verified; a
+`vendor/vendor-manifest.json` records the exact engine versions
+shipped in the installer. It then installs dependencies and builds
+the installer into the output folder set in `package.json`
+(`build.directories.output`). The steps individually:
 
 ```bat
 npm install
@@ -337,6 +360,11 @@ in the app's data folder — see above.
 | [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; Kamand never links or modifies its code. |
 | [PattN](https://github.com/patterniha/PattN) (patterniha) | GPL-3.0 | Architecture reference only: PattN — a fork of [v2rayN](https://github.com/2dust/v2rayN) — integrates the Aether core into a desktop client the same way. No PattN code is copied or bundled. |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | Search, extraction and downloading. Bundled binary. |
+| [Psiphon Tunnel Core](https://github.com/Psiphon-Inc/psiphon-tunnel-core) | GPL-3.0 | Fallback tunnel egress, chained inside Aether; official binary, unmodified. |
+| [aria2](https://github.com/aria2/aria2) | GPL-2.0 | Multi-connection downloads on the direct route. Bundled binary. |
+| [Aurora Store](https://github.com/whyorean/AuroraStore) device profiles | GPL-3.0 | Device-profile data values for the Google Play client; no code bundled. |
+| [Simple Icons](https://github.com/simple-icons/simple-icons) | CC0-1.0 | The six dedicated-platform brand marks in `renderer/assets/platforms/`. |
+| [Vazirmatn](https://github.com/rastikerdar/vazirmatn) | OFL-1.1 | Bundled interface font (`renderer/assets/fonts/`). |
 | [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams and audio extraction. Bundled binary. |
 | [Electron](https://www.electronjs.org/) / Chromium / Node.js | MIT / BSD-3-Clause | Application runtime. |
 

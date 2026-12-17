@@ -27,6 +27,10 @@ external processes; Kamand never links or modifies their code.
   - Aether core (CluvexStudio/Aether) — GNU Affero General Public
     License v3.0 (AGPL-3.0). Corresponding source:
     https://github.com/CluvexStudio/Aether
+  - Psiphon Tunnel Core (Psiphon-Inc/psiphon-tunnel-core) — GNU
+    General Public License v3.0 (GPL-3.0), chained inside the Aether
+    core as a fallback egress only. Source:
+    https://github.com/Psiphon-Inc/psiphon-tunnel-core
   - yt-dlp (yt-dlp/yt-dlp) — The Unlicense (public domain dedication).
     Source: https://github.com/yt-dlp/yt-dlp
   - FFmpeg (GyanD/codexffmpeg essentials build) — GPL. Source:
@@ -37,6 +41,10 @@ external processes; Kamand never links or modifies their code.
     Data values only; no Aurora Store code is bundled.
   - PattN (patterniha/PattN) — GPL-3.0. Architecture reference only;
     no PattN code is copied or bundled.
+  - Simple Icons (simple-icons/simple-icons) — CC0 1.0 Universal
+    (platform brand marks).
+  - Vazirmatn font (rastikerdar/vazirmatn) — SIL Open Font License
+    1.1 (bundled interface font, unmodified).
   - Electron / Chromium / Node.js — MIT / BSD-3-Clause.
 
 Full attributions, the license terms that apply to each component, and

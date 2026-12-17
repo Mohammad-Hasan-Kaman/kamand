@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-KamanTube bundles or references the following open-source projects. The
+Kamand bundles or references the following open-source projects. The
 license terms that apply to each component are summarised below, and the
 unmodified source for each project is available at the linked repository. No source code of these projects was
 modified; the distributed executables are the official release binaries.
@@ -23,7 +23,7 @@ modified; the distributed executables are the official release binaries.
 - **Used for:** the device-profile data in `src/playprofiles.js` - factual
   device property sets (model, build fingerprint, locales, carriers) in the
   shape Aurora Store's open-source auth dispenser expects. Only data values
-  are reproduced, no Aurora Store code. KamanTube's Google Play protocol
+  are reproduced, no Aurora Store code. Kamand's Google Play protocol
   client (`src/gplayapi.js`) is an independent implementation; its wire
   format was cross-checked against the published behaviour of gplaydl
   (https://github.com/mitchfizz05/gplaydl). Play sessions are anonymous
@@ -99,7 +99,7 @@ is satisfied by this permanent link to the unmodified upstream repository.)
 - **Repository:** https://github.com/patterniha/PattN
 - **Used for:** reference architecture only. PattN (a v2rayN fork for
   Windows/Linux/macOS) integrates the Aether core to build WARP configs
-  on the desktop; KamanTube follows the same pattern by orchestrating
+  on the desktop; Kamand follows the same pattern by orchestrating
   the Aether core binary directly. The bundled `psiphon_servers`
   mechanism (6.1.45) likewise follows the approach PattN uses -
   ship the signed list, verify it, hand the entries to Aether -
@@ -148,7 +148,7 @@ For more information, please refer to <https://unlicense.org>.
 - **License:** GNU Lesser General Public License v2.1+ or GPL v2+ (build-dependent)
 - **Repository:** https://ffmpeg.org
 - **Used for:** merging video/audio streams and embedding subtitles/thumbnails.
-- Distribution of the binary build used by KamanTube is governed by the
+- Distribution of the binary build used by Kamand is governed by the
   license of that build (GyanD/codexffmpeg essentials build — GPL). Source:
   https://github.com/GyanD/codexffmpeg
 
@@ -171,8 +171,30 @@ For more information, please refer to <https://unlicense.org>.
 
 ---
 
+---
+
+## Vazirmatn font — rastikerdar/vazirmatn
+- **License:** SIL Open Font License 1.1 (OFL-1.1)
+- **Repository:** https://github.com/rastikerdar/vazirmatn
+- **Used for:** the bundled interface font in
+  `renderer/assets/fonts/` (Vazirmatn and Vazirmatn Field, regular
+  and bold, woff2). The font is distributed unmodified.
+
+---
+
+## Site favicons — `renderer/assets/site-icons/`
+- **What ships:** 826 small favicon files, one per known site domain,
+  harvested from each site's own published icon (see
+  `scripts/harvest-icons.js`).
+- **Terms note:** each icon remains the trademark/property of its
+  site owner. They are bundled solely to identify that site in the
+  interface (nominative use) and are not covered by Kamand's
+  GPL-3.0 license or by any license above.
+
+---
+
 ## Full license texts
 The complete license texts referenced above (AGPL-3.0, GPL-3.0, GPL-2.0,
-LGPL-2.1, MIT, BSD-3-Clause, Unlicense) are NOT reproduced in this file;
+LGPL-2.1, MIT, BSD-3-Clause, Unlicense, CC0-1.0, OFL-1.1) are NOT reproduced in this file;
 the excerpts above are summaries only. The complete texts are available at:
 https://www.gnu.org/licenses/ and https://opensource.org/licenses/

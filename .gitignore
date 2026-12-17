@@ -1,4 +1,5 @@
 # build outputs
+dist/
 dist_out/
 .tmp-vendor/
 vendor/
@@ -10,3 +11,7 @@ node_modules/
 .config/
 
 *.log
+
+# secrets / local env
+.env
+.env.*

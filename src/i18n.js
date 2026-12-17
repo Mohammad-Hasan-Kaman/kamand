@@ -444,7 +444,7 @@ const STRINGS = {
     botCheckHint: 'The site showed a bot check. Open this platform\'s page in the app, press the Log in button and sign in with your account, then try again. Waiting a few minutes can also help.',
     appName: 'Kamand',
     appLoading: 'Loading',
-    tagline: "Throw your lasso. Catch your media.",
+    tagline: "Cast Your Lasso. Claim Your Media.",
     groupMain: 'Main',
     groupLibrary: 'Downloads',
     groupSystem: 'System',

@@ -1,4 +1,4 @@
-# Contributing to KamanTube
+# Contributing to Kamand
 
 Contributions are welcome: bug reports, fixes, translations and code.
 This document covers setup and the few rules that keep the project
@@ -14,13 +14,16 @@ trustworthy.
 - **Verify against the source, not against other downloaders.** When in
   doubt about what yt-dlp can do with a platform, test the bundled
   yt-dlp directly.
-- **No credentials, ever.** The app never asks for or stores passwords,
-  and contributions must keep it that way. Account access stays opt-in
-  (browser session or a user-supplied cookies.txt) and cookie values are
-  never logged.
-- **Bundled binaries stay unmodified.** Aether, yt-dlp and ffmpeg ship
-  as the official release binaries, fetched by `scripts/fetch-binaries.js`.
-  Do not commit binaries, and do not patch them.
+- **No credentials, ever.** The app never asks for or logs passwords,
+  and contributions must keep it that way. Account access is opt-in
+  in-app sign-in on the platform's own page; the one exception is a
+  remembered page-scan sign-in, kept only as an OS-encrypted value.
+  Session and cookie values are never logged.
+- **Bundled binaries stay unmodified.** Aether (with the Psiphon
+  tunnel core it chains to), yt-dlp, ffmpeg and aria2 ship as the
+  official release binaries, fetched by `scripts/fetch-binaries.js`
+  at the tags pinned in `scripts/vendor-pins.json`. Do not commit
+  binaries, and do not patch them.
 
 ## Development setup
 
@@ -47,7 +50,8 @@ Build the installer:
 npm run dist
 ```
 
-Output lands in `dist_out\`. `vendor\`, `node_modules\` and `dist_out\`
+Output lands in the folder set as `build.directories.output` in
+`package.json`. `vendor\`, `node_modules\` and build output folders
 are git-ignored; never commit them.
 
 ## Tests
@@ -57,10 +61,11 @@ npm test
 ```
 
 Unit tests use Node's built-in test runner (`node:test`) — no extra
-dependencies. They cover the pure logic that can run without Electron:
-provider URL detection and the blocklist (`src/providers.js`), i18n key
-symmetry and the RTL set (`src/i18n.js`), and the yt-dlp info-shape
-mapping (`src/yt.js`). New pure logic should come with tests in `test/`.
+dependencies. They cover the logic that can run without Electron
+across `src/` (providers and the blocklist, i18n key symmetry and the
+RTL set, the yt-dlp service, routing, queue, page scan and the
+platform resolvers). New pure logic should come with tests in
+`test/`.
 
 There are also CDP-driven smoke and end-to-end scripts in `scripts/`
 (`v3-smoke.js`, `v3-e2e.js`) that run against a live app instance on
@@ -99,13 +104,13 @@ pull request instead of shipping a partial dictionary.
 - `npm test` must pass, and user-facing changes should update the
   relevant docs (README / CHANGELOG) in the same pull request.
 - Development happens on feature branches. Releases are cut from `main`
-  by the maintainer and are installer-only, with a SHA-256 checksum
-  published next to the installer.
+  by the maintainer and are installer-only, with the installer's
+  SHA-256 checksum published in the release notes.
 
 ## Reporting bugs
 
-Open an issue with: your Windows version, the KamanTube version
-(Settings or Diagnostics shows it), the platform and link type involved,
+Open an issue with: your Windows version, the Kamand version
+(Settings or About shows it), the platform and link type involved,
 what you expected, and what happened. The Diagnostics page (public IP,
 routing mode, protocol, connection log) exists to make this easy —
 include its output, but **remove anything you consider private first**
