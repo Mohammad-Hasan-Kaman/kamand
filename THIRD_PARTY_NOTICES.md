@@ -193,6 +193,30 @@ For more information, please refer to <https://unlicense.org>.
 
 ---
 
+## TubeGrab — lilawmir09/TubeGrab
+- **License:** MIT (its `pot/` PO-token part is GPL-3.0-only; that part is
+  not used or bundled)
+- **Repository:** https://github.com/lilawmir09/TubeGrab
+- **Used for:** reference only. TubeGrab is the downloader Kamand is measured
+  against, and Kamand's popular-platform list was completed from TubeGrab's
+  platform list (the Vimeo, Dailymotion, Bilibili, TED and Archive.org tiles
+  were added from it). No TubeGrab code is copied or bundled, and TubeGrab
+  is not a runtime dependency.
+- **Modifications:** none.
+
+---
+
+## gplaydl and APKPure (Google Play card)
+- **gplaydl** (https://github.com/mitchfizz05/gplaydl, mitchfizz05): Kamand's
+  Google Play protocol client is an independent implementation; its wire
+  format was cross-checked against gplaydl's published behaviour. No code
+  copied or bundled.
+- **APKPure** (https://apkpure.com): the mirror the Google Play card
+  downloads APK files from, named on the card itself. Files are not served
+  by Google.
+
+---
+
 ## Full license texts
 The complete license texts referenced above (AGPL-3.0, GPL-3.0, GPL-2.0,
 LGPL-2.1, MIT, BSD-3-Clause, Unlicense, CC0-1.0, OFL-1.1) are NOT reproduced in this file;

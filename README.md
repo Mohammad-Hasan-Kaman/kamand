@@ -15,7 +15,9 @@ app, and the download engine reaches more than 1,700 sites. Paste a link and
 the platform is detected automatically; any other site supported by
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a generic fallback.
 
-Kamand bypasses sanctions and filtering by itself: on restricted networks
+Kamand is a media downloader, **not a VPN**: it does not change your
+system connection or route other apps' traffic. For its own downloads it
+bypasses sanctions and filtering by itself: on restricted networks
 (Iranian IPs) it routes its own traffic through the
 [Aether](https://github.com/CluvexStudio/Aether) WARP core automatically, so
 no separate VPN or filter-breaker is needed for downloads. Direct connections
@@ -361,6 +363,7 @@ in the app's data folder — see above.
 |---|---|---|
 | [Aether](https://github.com/CluvexStudio/Aether) (CluvexStudio) | AGPL-3.0 | Tunnel core. Official binary, unmodified, run as an external process; Kamand never links or modifies its code. |
 | [PattN](https://github.com/patterniha/PattN) (patterniha) | GPL-3.0 | Architecture reference only: PattN — a fork of [v2rayN](https://github.com/2dust/v2rayN) — integrates the Aether core into a desktop client the same way. No PattN code is copied or bundled. |
+| [TubeGrab](https://github.com/lilawmir09/TubeGrab) (lilawmir09) | MIT (its `pot/` part GPL-3.0-only) | Reference downloader Kamand is measured against; the popular-platform list was completed from TubeGrab's list. No TubeGrab code is copied or bundled. |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | Search, extraction and downloading. Bundled binary. |
 | [Psiphon Tunnel Core](https://github.com/Psiphon-Inc/psiphon-tunnel-core) | GPL-3.0 | Fallback tunnel egress, chained inside Aether; official binary, unmodified. |
 | [aria2](https://github.com/aria2/aria2) | GPL-2.0 | Multi-connection downloads on the direct route. Bundled binary. |
