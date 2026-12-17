@@ -4043,7 +4043,7 @@ function mountUnsupported(mount, url) {
     </div>`;
   mount.appendChild(wrap);
   qs('[data-role="contact"]', wrap).addEventListener('click', () => {
-    K.openExternal('https://github.com/Mohammad-Hasan-Kaman/youtube-downloader').catch(() => {});
+    K.openExternal('https://github.com/Mohammad-Hasan-Kaman/kamand').catch(() => {});
   });
   qs('[data-role="scan"]', wrap).addEventListener('click', () => openScan(url));
 }

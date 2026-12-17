@@ -31,8 +31,8 @@ Requirements: Node.js 20+, npm, Windows for the packaged build (unit
 tests run on any platform).
 
 ```bat
-git clone https://github.com/Mohammad-Hasan-Kaman/youtube-downloader.git
-cd youtube-downloader
+git clone https://github.com/Mohammad-Hasan-Kaman/kamand.git
+cd kamand
 npm install
 npm run fetch:binaries
 ```

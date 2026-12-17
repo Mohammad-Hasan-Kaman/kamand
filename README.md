@@ -165,8 +165,9 @@ configure anything:
    starts. Settings offers three connection modes — automatic, your
    own connection (always direct), and the app's own connection
    (the separate tunnel, used for the app's traffic only).
-3. Protocol order is fixed: **MASQUE over HTTP/2 first**, then MASQUE over
-   HTTP/3, then WireGuard, then WireGuard over MASQUE. An attempt only
+3. Protocol order is fixed: **MASQUE over HTTP/3 first**, then WireGuard
+   over MASQUE (gool), then WireGuard, and MASQUE over HTTP/2 last as a
+   fallback. An attempt only
    counts when real traffic verifiably flows through the local SOCKS5
    proxy.
 4. **Per-site fallback:** the best route depends on the destination.
@@ -252,7 +253,7 @@ bypass it.
 ## Install
 
 Download `Kamand-Setup-<version>.exe` from the
-[Releases](https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases)
+[Releases](https://github.com/Mohammad-Hasan-Kaman/kamand/releases)
 page and run it. Releases are **installer-only** — there is no portable or
 raw executable — and each release publishes a SHA-256 checksum next to the
 installer.
@@ -282,10 +283,6 @@ installer.
   app retries through other player clients (tv, ios, web_safari)
   automatically; signing in on the YouTube page (account access
   above) remains the stronger answer, and disables the rotation.
-- **Pinterest image pins** are recognised and downloaded as images; the
-  engine path is implemented and covered by unit tests, but the live
-  sample pins checked during development all exposed video formats, so a
-  purely image-only pin has not been verified live yet.
 - **TikTok profile listing** can time out on slow or filtered networks.
 - Subtitles come from the subtitle tracks the video itself carries; the
   app lists exactly those languages and no others.
@@ -298,8 +295,8 @@ Requirements: Node.js 20+ and npm, on Windows (the packaged app targets
 Windows; the pure-logic unit tests run anywhere).
 
 ```bat
-git clone https://github.com/Mohammad-Hasan-Kaman/youtube-downloader.git
-cd youtube-downloader
+git clone https://github.com/Mohammad-Hasan-Kaman/kamand.git
+cd kamand
 build.bat
 ```
 

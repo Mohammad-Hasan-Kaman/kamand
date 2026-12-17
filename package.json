@@ -5,7 +5,7 @@
   "description": "Kamand — Windows media downloader: 21 popular platforms in-app, more than 1,700 sites, bypasses sanctions and filtering by itself. 7 interface languages.",
   "main": "main.js",
   "author": "Mohammad Hasan Kaman",
-  "homepage": "https://github.com/Mohammad-Hasan-Kaman/youtube-downloader",
+  "homepage": "https://github.com/Mohammad-Hasan-Kaman/kamand",
   "license": "GPL-3.0-only",
   "scripts": {
     "start": "electron .",

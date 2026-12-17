@@ -145,7 +145,7 @@ if (!gotLock) {
       // the direct IP is walled, the tunnel egress is not) and the
       // call is retried once there. 'direct' mode never starts it.
       // Bounded at 5 minutes: the first forced start takes ~2.5-4.5
-      // minutes (MASQUE h2 fails slow, h3 connects); if it is not
+      // minutes (MASQUE h3 connects first; h2 is only a last fallback); if it is not
       // up by then, the call fails as before and a later call finds
       // the tunnel still starting in the background.
       // fresh=true: the tunnel is already up but its egress IP is

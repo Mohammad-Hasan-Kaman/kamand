@@ -10,8 +10,9 @@
  *  1. Detect the user's public IP / country (shown in the UI).
  *  2. The tunnel is only brought up when the IP is from a blocked country
  *     (default: Iran). Otherwise traffic goes direct.
- *  3. First connection tries MASQUE over HTTP/2 (--h2) first, then HTTP/3,
- *     then WireGuard, then gool. Every attempt is verified end-to-end
+ *  3. First connection tries MASQUE over HTTP/3 (--h3) first, then gool
+ *     (WireGuard over MASQUE), then WireGuard, and MASQUE over HTTP/2
+ *     (--h2) last as a fallback (see _orderedAttempts). Every attempt is verified end-to-end
  *     through the SOCKS5 proxy, not just by port availability.
  *  4. The WARP identity (key) is obtained automatically by Aether on first
  *     registration and kept in the app data folder. It is NEVER deleted
@@ -49,7 +50,7 @@ const PORT_BASE = 1819;
 const VERIFY_TIMEOUT_MS = 15000;
 const MAX_SLOW_TRIES = 3;
 
-/* Protocol attempts, in required order: MASQUE h2 first, then the rest. */
+/* Protocol attempts; _orderedAttempts() sets the try order: h3, gool, wg, h2 last. */
 const ATTEMPTS = [
   { id: 'masque-h2', args: ['--masque', '--h2', '-4'], label: 'MASQUE · HTTP/2', masque: true },
   { id: 'masque-h3', args: ['--masque', '--h3', '-4'], label: 'MASQUE · HTTP/3', masque: true },
@@ -1333,7 +1334,7 @@ class TunnelManager extends EventEmitter {
       }
 
       const cached = state.get('tunnelRecipe');
-      // User requirement: ALWAYS try MASQUE h2 first, then the others.
+      // Attempt order is _orderedAttempts(): MASQUE h3 first, h2 last.
       // The cached recipe is only a hint for --quick-reconnect (already in
       // buildArgs); it must NOT reorder attempts, otherwise a dead cached
       // protocol (e.g. WireGuard endpoints) stalls every launch.

@@ -7,7 +7,7 @@ const creds = fs.readFileSync(require('os').homedir() + '/.git-credentials', 'ut
 const m = creds.match(/https:\/\/Mohammad-Hasan-Kaman:([^@]+)@github\.com/);
 if (!m) { console.error('NO TOKEN'); process.exit(1); }
 const TOKEN = m[1];
-const url = `https://uploads.github.com/repos/Mohammad-Hasan-Kaman/youtube-downloader/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`;
+const url = `https://uploads.github.com/repos/Mohammad-Hasan-Kaman/kamand/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`;
 
 async function tryUpload() {
   const res = await fetch(url, {

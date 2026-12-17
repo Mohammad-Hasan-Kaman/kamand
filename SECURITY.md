@@ -4,7 +4,7 @@
 
 Only the latest release of Kamand receives security fixes. If you are
 running an older version, update first — the installer is published on
-the [Releases](https://github.com/Mohammad-Hasan-Kaman/youtube-downloader/releases)
+the [Releases](https://github.com/Mohammad-Hasan-Kaman/kamand/releases)
 page, and the release notes carry its SHA-256 checksum for
 verification.
 

@@ -9,8 +9,8 @@
  *   - detect the public IP and its country (multiple providers, timeouts)
  *   - decide per destination: direct vs. alternate route
  *   - start the Aether core ONLY for Iranian IPs in automatic mode
- *   - protocol order: MASQUE over HTTP/2 first, then HTTP/3, then
- *     WireGuard variants; every attempt verified end-to-end
+ *   - protocol order: MASQUE over HTTP/3 first, then WireGuard
+ *     over MASQUE (gool), then WireGuard, MASQUE over HTTP/2 last; every attempt verified end-to-end
  *   - keep the WARP identity while it works; re-register only when refused
  *   - cache the last working recipe and reuse it (quick reconnect)
  *   - health monitoring and recovery without ever blocking the UI
