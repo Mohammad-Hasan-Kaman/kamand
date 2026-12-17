@@ -250,6 +250,18 @@ bypass it.
 - **Themes:** dark, light, and follow-system. The light theme (warm paper)
   is designed independently, not inverted from the dark one (ink).
 
+## System requirements
+
+- **Operating system:** Windows 10 or Windows 11, 64-bit.
+- **Processor:** dual-core, 2 GHz or faster.
+- **Memory:** 4 GB RAM minimum; 8 GB recommended.
+- **Disk space:** about 1 GB free for the installation (the installer
+  itself is about 210 MB), plus space for the files you download.
+- **Internet connection** for downloading.
+
+Kamand is a media downloader, not a VPN, and no separate VPN is needed
+for its downloads (see Smart routing above).
+
 ## Install
 
 Download `Kamand-Setup-<version>.exe` from the
