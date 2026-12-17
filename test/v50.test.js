@@ -240,7 +240,7 @@ test('v50 rename: Kamand is the display name; the data folder keeps its name', (
   assert.equal(pkg.productName, 'Kamand', 'the display name changed');
   assert.equal(pkg.build.productName, 'Kamand');
   assert.equal(pkg.name, 'kamantube', 'the package name did NOT change');
-  assert.equal(pkg.author, 'MohammadHasan Kaman', 'no leading space');
+  assert.equal(pkg.author, 'Mohammad Hasan Kaman', 'author name with spaces');
   assert.ok(!('dist:portable' in pkg.scripts), 'installer-only releases: the portable script is gone');
   assert.ok(!/—/.test(pkg.description), 'no em dash in the description');
 

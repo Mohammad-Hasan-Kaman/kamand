@@ -2,7 +2,7 @@
   "name": "kamantube",
   "productName": "Kamand",
   "version": "6.2.36",
-  "description": "Kamand — Windows media downloader: 21 popular platforms in-app, more than 1,700 sites, bypasses sanctions and filtering by itself. 7 interface languages.",
+  "description": "Kamand - Windows media downloader: 21 popular platforms in-app, more than 1,700 sites, bypasses sanctions and filtering by itself. 7 interface languages.",
   "main": "main.js",
   "author": "Mohammad Hasan Kaman",
   "homepage": "https://github.com/Mohammad-Hasan-Kaman/kamand",
@@ -18,7 +18,7 @@
     "appId": "org.kamantube.app",
     "productName": "Kamand",
     "directories": {
-      "output": "E:/Kamand-build/dist_out"
+      "output": "dist_out"
     },
     "artifactName": "${productName}-Setup-${version}.${ext}",
     "files": [
