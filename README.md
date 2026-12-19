@@ -14,7 +14,8 @@ Pinterest, TikTok, X, Instagram and more — have their own section inside the
 app, and the download engine reaches more than 1,700 sites (1,756
 extractors in the bundled yt-dlp, counted 2026-12-16). That is a
 different number from the app's own catalogue of known sites — 1,169
-entries across 869 domains — which is what the in-app directory lists.
+entries across 869 domains — the catalogue the app uses to recognise
+known hosts by link (there is no site directory to scroll through).
 Paste a link and the platform is detected automatically; any other site
 supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a
 generic fallback.
@@ -37,11 +38,14 @@ License     GPL-3.0 (third-party components keep their own licenses)
 ## Features
 
 - **One queue for every platform** — pause and resume (resumes from the
-  partial `.part` file), cancel and retry. Download management is part
-  of the core, not a settings page: up to 3 downloads run at once,
-  always at full speed, and a failed download re-queues itself up to
-  2 times on its own (the attempt shows on its row; cancelled
-  downloads never retry). The queue and the history survive restarts,
+  partial `.part` file), cancel and retry, always at full speed.
+  Simultaneous downloads default to **Automatic** in Settings — the app
+  picks how many run at once from the connection speed it measures —
+  or a fixed number from 1 to 6. A download that fails for a
+  network-class reason re-queues itself with a growing pause and keeps
+  retrying until it finishes or you cancel it (the attempt shows on
+  its row; cancelled downloads never retry, and hard failures — a
+  removed video, a login wall — end at once instead of looping). The queue and the history survive restarts,
   and adding the same link and quality twice is refused instead of
   duplicated. Pasting several links at once enqueues all of them — the
   first opens, the rest queue, and a link that fails becomes a failed
@@ -52,9 +56,11 @@ License     GPL-3.0 (third-party components keep their own licenses)
   estimate marked with `~`. The detail page can also copy the selected
   format's direct stream link (signed, and it expires).
 - **Google Play links** — a Play Store app link opens an app card with
-  a Download APK action. The file comes from APKPure's mirror — the
-  card says so: latest version only, one merged APK, not served by
-  Google.
+  a Download APK action. The files are the very ones Google serves for
+  that app — the base APK, its split APKs and any OBB / asset-pack
+  files, each with the size and SHA-256 Play declares; split APKs are
+  bundled into one `.apks` file. No mirror is involved. Paid apps the
+  anonymous session has not acquired cannot be downloaded.
 - **GitHub release links** — a link to a GitHub release lists its
   assets (names and sizes) from the public API, each downloadable as
   a file. Private repositories read as "not found" to anonymous
@@ -66,8 +72,10 @@ License     GPL-3.0 (third-party components keep their own licenses)
   manual tracks and auto-generated captions in separate groups.
   Subtitles are fetched as their own step after the video lands, so a
   rate-limited captions endpoint (the classic HTTP 429) can no longer
-  fail a finished download. Defaults live in Settings and can be
-  overridden for every single download. Every video downloads into its
+  fail a finished download. Subtitles are chosen per download in the
+  preview — there is no subtitle default in Settings. The thumbnail
+  has a global default in Settings (off unless you turn it on), and
+  the per-download choice always wins over it. Every video downloads into its
   own folder, so the video and its companion files stay together.
 - **Playlists, channels, profiles and boards** — inside each platform's
   own page: load a whole listing, review the entries, pick the quality
@@ -84,7 +92,7 @@ License     GPL-3.0 (third-party components keep their own licenses)
 - **Faster transfers** — on a direct connection, downloads run through
   the bundled aria2c with 16 connections per file (as yt-dlp's external
   downloader, with an automatic fallback to the native downloader);
-  tunnel transfers stay native and use 12 concurrent stream fragments.
+  tunnel transfers stay native and use 16 concurrent stream fragments.
 - **Spotify and Apple Music links** — neither service allows a direct
   download, so the app reads the track from public metadata, finds the
   same track on YouTube, and downloads that (the preview says so).
@@ -100,9 +108,10 @@ License     GPL-3.0 (third-party components keep their own licenses)
   Google Play) plus GitHub, Spotify, Apple Music, LinkedIn, Facebook,
   Twitch, SoundCloud, Aparat, Telegram, Reddit, Vimeo, Dailymotion,
   Bilibili, TED and Archive.org. Each tile opens
-  that service's own page (its link box, its search where the
-  platform has one, its listing loader, and a sign-in row on the
-  platforms that offer an in-app login). There is no giant site
+  that service's own page (its link box and listing loader; in-app
+  search exists on the YouTube page only, and a sign-in row appears
+  on the seven platforms that offer an in-app login — Instagram,
+  YouTube, TikTok, X, Pinterest, Reddit and Vimeo). There is no giant site
   directory to scroll through — but support is just as wide as
   before: paste a link from any site the engine knows and it opens
   that site's own page for the download. A link from a site the app
@@ -127,9 +136,11 @@ License     GPL-3.0 (third-party components keep their own licenses)
 - **Media library** — browse, open and delete the files in your downloads
   folder from inside the app, with each file's thumbnail, and convert a
   downloaded video to an animated GIF where it sits.
-- **Diagnostics** — your public IP and country, the active routing mode and
-  protocol, component versions (app, Electron, yt-dlp, ffmpeg, aria2,
-  Aether) and a live connection log.
+- **Connection state and component versions** — each platform and
+  site page (and Home) shows quietly which connection that service's
+  downloads use, and Settings shows the app, yt-dlp, ffmpeg and
+  Aether versions plus a manual core updater for the bundled engines
+  (yt-dlp, Aether, ffmpeg, aria2). There is no diagnostics page.
 
 ## Platforms
 
@@ -142,13 +153,14 @@ License     GPL-3.0 (third-party components keep their own licenses)
 | X | Video and image posts, profile media, quality selection, audio extraction |
 | Aparat | Watch links resolved through Aparat's own API (yt-dlp's extractor is broken upstream): title, poster, real quality ladder |
 | Spotify / Apple Music | Track links matched to the same track on YouTube via public metadata, then downloaded from there |
+| Google Play | App card with a Download APK action; the base APK, split APKs and any OBB / asset-pack files come from Google's own delivery, splits bundled as one `.apks` |
 | GitHub | Release links list their assets; each asset downloads as a file |
 | LinkedIn | Video and image posts, including signed-in media |
 | Facebook | Video posts and reels |
 | Twitch | VODs and clips |
 | SoundCloud | Tracks, with audio download |
 | Telegram | Public post media (video and photos) |
-| Reddit | Video posts, with the audio track merged back in |
+| Reddit | Video posts, with the audio track merged back in; in-app sign-in where a post needs it |
 | Vimeo | Videos with real qualities; in-app sign-in where a video needs it |
 | Dailymotion | Videos with real qualities |
 | Bilibili | Videos resolved through Bilibili's own API |
@@ -163,12 +175,16 @@ separate process — following the same pattern as
 [PattN](https://github.com/patterniha/PattN) (see Credits). You never
 configure anything:
 
-1. The app detects your public IP and country and shows both to you.
+1. The app detects your public IP and country to decide whether the
+   internal route is needed at all.
 2. Routing defaults to automatic: the tunnel is started **only when
    your IP is Iranian**, and on an unrestricted network it never
-   starts. Settings offers three connection modes — automatic, your
-   own connection (always direct), and the app's own connection
-   (the separate tunnel, used for the app's traffic only).
+   starts. Settings offers three connection modes — **Automatic**,
+   **My own connection** (direct), and **The app's own connection**
+   (the separate tunnel, used for the app's traffic only). One
+   exception applies in every mode: Iranian sites (every `.ir` host,
+   plus Aparat) connect direct first, with the app's separate
+   connection only as the fallback when direct fails.
 3. Protocol order is fixed: **MASQUE over HTTP/3 first**, then WireGuard
    over MASQUE (gool), then WireGuard, and MASQUE over HTTP/2 last as a
    fallback. An attempt only
@@ -182,8 +198,9 @@ configure anything:
    once on the direct route.
 5. **Per-platform routes are the app's own decision** inside the
    chosen mode: the dedicated platforms follow the automatic
-   behaviour above, while Aparat is always direct — it is an
-   Iranian service, so the tunnel is a detour for it. A site's page
+   behaviour above, while Iranian sites — every `.ir` host, plus
+   Aparat — go direct first in every connection mode, with the
+   separate connection only as fallback. A site's page
    shows quietly which route that site is using.
 6. **Psiphon is the last resort, never the default.** When a
    platform refuses the normal tunnel exit (for example TikTok's
@@ -204,9 +221,9 @@ anonymous extraction. Kamand's answer is an in-app sign-in on the
 platform's own page, and it is the only account mechanism there is:
 there is no account setting anywhere in the app.
 
-Each dedicated platform page carries one slim sign-in row — the
-sign-in state and a Log in button — on the platforms that restrict
-anonymous downloads. The button opens the platform's real login page
+Exactly seven platforms offer an in-app sign-in — Instagram,
+YouTube, TikTok, X, Pinterest, Reddit and Vimeo. Each of their pages
+carries one slim sign-in row: the sign-in state and a Log in button. The button opens the platform's real login page
 in a window inside the app, in that platform's own private session.
 You type your password on the platform's own page; the app never
 sees, receives or stores it. When the sign-in lands, the window
@@ -217,14 +234,15 @@ downloads use from then on:
   posts, reels, stories and profile pictures, including full
   carousels. Highlights are not supported; the reference
   implementation this mirrors does not resolve them either.
-- For YouTube, TikTok, X and Pinterest, the session is converted into
+- For YouTube, TikTok, X, Pinterest, Reddit and Vimeo, the session
+  is converted into
   a cookies file in the app's own data folder and fed to yt-dlp —
   the same session material a browser holds after signing in.
 
 Page scan offers the same sign-in for any login-gated page (see Page
 scan above). Signing out from the same row clears that platform's
-session. Sites outside the dedicated platforms get no account access
-of their own.
+session. No other platform or site gets account access of its own
+(the page-scan sign-in below is the only other case).
 
 For the platform sign-ins above, the app **never asks for, stores,
 or logs a password** — sign-in happens on the platform's own page,
@@ -239,7 +257,7 @@ platform page's Log in button instead of failing silently.
 
 ## Site blocking
 
-Kamand ships with a built-in blocklist of adult sites (128 domains,
+Kamand ships with a built-in blocklist of adult sites (129 domains,
 subdomains included) that is **always on**; downloads, previews and
 playlist loads from those hosts are refused. There is no setting for it:
 the filter cannot be switched off or edited from inside the app.
@@ -248,7 +266,8 @@ bypass it.
 
 ## Languages and themes
 
-- **7 languages, switchable live with no restart:** فارسی (fa), English,
+- **7 languages, switchable live with no restart** from the language
+  selector in the top bar (it is not a Settings row): فارسی (fa), English,
   Deutsch, العربية (ar), Español, Русский, 中文 (zh). Persian and Arabic
   render fully right-to-left; the layout direction flips with the language.
 - **Themes:** dark, light, and follow-system. The light theme (warm paper)
@@ -271,8 +290,8 @@ for its downloads (see Smart routing above).
 Download `Kamand-Setup-<version>.exe` from the
 [Releases](https://github.com/Mohammad-Hasan-Kaman/kamand/releases)
 page and run it. Releases are **installer-only** — there is no portable or
-raw executable — and each release publishes a SHA-256 checksum next to the
-installer.
+raw executable — and each release's notes publish the installer's
+SHA-256 checksum.
 
 - **Windows 10/11, x64.** The installer is per-user by default, offers a
   Start Menu shortcut and an optional desktop shortcut, and includes an
@@ -364,8 +383,8 @@ vendor/            runtime binaries, fetched — not in git
 ## Privacy
 
 Kamand collects nothing and has no server of its own: no accounts, no
-analytics, no telemetry. Your public IP is fetched only to show it to you
-and to decide whether the tunnel is needed. Settings, queue and history
+analytics, no telemetry. Your public IP and country are fetched only
+to decide whether the internal route is needed. Settings, queue and history
 are stored locally in the app's data folder. A sign-in session, when you
 make one, is captured in the app's own login window and stored locally
 in the app's data folder — see above.
@@ -381,6 +400,7 @@ in the app's data folder — see above.
 | [Psiphon Tunnel Core](https://github.com/Psiphon-Inc/psiphon-tunnel-core) | GPL-3.0 | Fallback tunnel egress, chained inside Aether; official binary, unmodified. |
 | [aria2](https://github.com/aria2/aria2) | GPL-2.0 | Multi-connection downloads on the direct route. Bundled binary. |
 | [Aurora Store](https://github.com/whyorean/AuroraStore) device profiles | GPL-3.0 | Device-profile data values for the Google Play client; no code bundled. |
+| [gplaydl](https://github.com/mitchfizz05/gplaydl) (mitchfizz05) | — | The Google Play client's wire protocol was implemented from the flow gplaydl documents; reimplemented independently, no code copied. |
 | [Simple Icons](https://github.com/simple-icons/simple-icons) | CC0-1.0 | The six dedicated-platform brand marks in `renderer/assets/platforms/`. |
 | [Vazirmatn](https://github.com/rastikerdar/vazirmatn) | OFL-1.1 | Bundled interface font (`renderer/assets/fonts/`). |
 | [FFmpeg](https://ffmpeg.org) (GyanD/codexffmpeg essentials build) | GPL | Merging streams and audio extraction. Bundled binary. |
