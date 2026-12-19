@@ -9,6 +9,8 @@
 
 > کمندت را بینداز، رسانه‌ات را بگیر — Cast Your Lasso. Claim Your Media.
 
+**Video tutorial (Persian):** [Watch on YouTube](https://youtu.be/ewXRPnT6Hh8)
+
 Kamand is a desktop downloader for Windows. 21 popular platforms — YouTube,
 Pinterest, TikTok, X, Instagram and more — have their own section inside the
 app, and the download engine reaches more than 1,700 sites (1,756
