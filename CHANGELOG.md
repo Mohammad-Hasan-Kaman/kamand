@@ -29,7 +29,9 @@ release without separate entries.
 ## [6.2.34] - 2026-12-16
 
 - Internal build, not published: About names the sanctions/filtering
-  bypass; the "more than 1,700 sites" line restored.
+  bypass; the "more than 1,700 sites" line restored after counting
+  1,756 extractors in the bundled yt-dlp. The 1,169-entry / 869-domain
+  catalogue of known sites is a separate, smaller number.
 
 ## [6.2.33] - 2026-12-16
 
@@ -88,7 +90,8 @@ release without separate entries.
   on the About page, and a rewritten About text. The site
   count now matches the app's own catalogue: 1,169 entries
   across 869 domains, so Home says "800+ sites" instead of
-  the old, unproven 1700.
+  the old, unproven 1700. (Superseded in 6.2.34: the extractor
+  count was measured at 1,756 and Home again says 1700+.)
 
 ## [6.2.4] - 2026-12-13
 

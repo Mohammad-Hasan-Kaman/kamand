@@ -11,9 +11,13 @@
 
 Kamand is a desktop downloader for Windows. 21 popular platforms — YouTube,
 Pinterest, TikTok, X, Instagram and more — have their own section inside the
-app, and the download engine reaches more than 1,700 sites. Paste a link and
-the platform is detected automatically; any other site supported by
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a generic fallback.
+app, and the download engine reaches more than 1,700 sites (1,756
+extractors in the bundled yt-dlp, counted 2026-12-16). That is a
+different number from the app's own catalogue of known sites — 1,169
+entries across 869 domains — which is what the in-app directory lists.
+Paste a link and the platform is detected automatically; any other site
+supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp) works through a
+generic fallback.
 
 Kamand is a media downloader, **not a VPN**: it does not change your
 system connection or route other apps' traffic. For its own downloads it
@@ -25,7 +29,7 @@ stay direct, and the choice is made per site, not just per country.
 
 ```text
 Platforms   21 popular platforms in-app · more than 1,700 sites in total
-Interface   9 sections · 7 languages · dark / light / system themes
+Interface   5 main pages (Home, Queue, Library, Settings, About) · 7 languages · dark / light / system themes
 Releases    Windows installer only (Kamand-Setup-<version>.exe)
 License     GPL-3.0 (third-party components keep their own licenses)
 ```
@@ -351,7 +355,7 @@ src/tunnel.js      Aether orchestration: detection, protocols, health checks
 src/yt.js          yt-dlp service: search, info, playlists, downloads
 src/i18n.js        all UI strings for the 7 languages + RTL rules
 src/state.js       persistent settings (JSON in the user data folder)
-renderer/          the interface (9 sections, vanilla JS + CSS)
+renderer/          the interface (5 main pages, vanilla JS + CSS)
 scripts/           binary fetching, release upload, CDP smoke/e2e checks
 test/              unit tests (node:test)
 vendor/            runtime binaries, fetched — not in git
