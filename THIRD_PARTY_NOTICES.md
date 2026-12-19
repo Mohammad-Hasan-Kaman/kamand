@@ -206,14 +206,13 @@ For more information, please refer to <https://unlicense.org>.
 
 ---
 
-## gplaydl and APKPure (Google Play card)
+## gplaydl (Google Play card)
 - **gplaydl** (https://github.com/mitchfizz05/gplaydl, mitchfizz05): Kamand's
   Google Play protocol client is an independent implementation; its wire
   format was cross-checked against gplaydl's published behaviour. No code
-  copied or bundled.
-- **APKPure** (https://apkpure.com): the mirror the Google Play card
-  downloads APK files from, named on the card itself. Files are not served
-  by Google.
+  copied or bundled. The APK files themselves are the ones Google's own
+  delivery serves (base APK, split APKs, OBB / asset-pack files); no
+  third-party mirror is involved.
 
 ---
 
